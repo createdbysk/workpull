@@ -46,45 +46,48 @@ its initial priority, on Workpull's instruction, via
 the backend hook. Adopt assigns the ticket the state
 compatible with Workpull.
 
-Workpull does not adopt a ticket already in progress.
-If Workpull adopts a ticket, it goes to the first
-state. The adopter should then move the ticket to
-the correct state, based on the capacity constraints.
-
-Future story, for later, not now: adopt a ticket
-already in progress, and move it to the correct
-state. That is an advanced move, and is tricky.
+A ticket already in progress is adopted into the
+state matching its progress, subject to that state's
+capacity, not into the first state. When the
+matching state is at its work limit, adoption is
+refused and nothing is written. See design 021.
 
 ## Event 1b: Ticket Adopted by Workpull
 
-- State: First state, example Backlog
+- State: First state, example Backlog, or the state
+  matching the ticket's progress when the ticket is
+  already in progress
 - Claim: None, no actor holds it
 - Priority: Initial priority assigned, on Workpull's
   instruction, via the backend hook
-- WIP: Counts against the first state
+- WIP: Counts against the state the ticket enters
 
 A backend ticket exists, created in the native backend
 system. Not all backend tickets end up in Workpull.
 Workpull adopts a ticket by its backend ticket id,
 brings it into Workpull, and assigns it its initial
 priority. Adopt assigns the ticket the state compatible
-with Workpull, the first state.
+with Workpull: the first state, or the matching state
+when the ticket is already in progress.
 
-Workpull does not adopt a ticket already in progress.
-If Workpull adopts a ticket, it goes to the first
-state. The adopter should then move the ticket to
-the correct state, based on the capacity constraints.
+A ticket already in progress enters in its matching
+state, subject to that state's capacity. When the
+matching state is at its work limit, adoption is
+refused: no state, no priority, nothing written. A
+ticket that is not in progress enters in the first
+state, ungated. See design 021.
 
-The first ticket adopted gets the first priority key.
-Each later ticket adopted gets a key after the last
-key, in adoption order, with no neighbours needed
-for the first ticket.
+The first ticket adopted gets the first priority
+key. Each later ticket adopted gets a key after
+the maximum key among currently adopted tickets,
+in adoption order, with no neighbours needed for
+the first ticket.
 
 Contract: the backend assigns a priority to a newly
-adopted ticket that would make it lower priority
-than every other ticket ever adopted into the
-system. Adoption order is priority order, until a
-prioritize move changes it.
+adopted ticket after the maximum key among the
+tickets currently adopted. Adoption order among live
+tickets is priority order, until a prioritize move
+changes it.
 
 ## Event 2: Ticket Prioritized
 
