@@ -375,7 +375,10 @@ def _adopted(store: GithubStore) -> list[tuple[Issue, Record]]:
     for issue in store.list_issues():
         if state_of(issue) is None:
             continue
-        adopted.append((issue, _require_record(issue)))
+        record = parse_record(issue.body)
+        if record is None:
+            continue
+        adopted.append((issue, record))
     return adopted
 
 
@@ -420,15 +423,27 @@ def describe_output(store: GithubStore) -> str:
     return store.read_config()
 
 
-def adopt_ticket(store: GithubStore, ticket: str) -> str:
+def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
     issue = _require_issue(store, ticket)
-    if state_of(issue) is not None:
+    if parse_record(issue.body) is not None:
         raise AdapterFailure(f"ticket is already adopted: {ticket}")
+    label_state = state_of(issue)
+    if to_state is None:
+        target_state = _first_state(store)
+        if label_state is not None and label_state != target_state:
+            raise AdapterFailure(f"ticket is already in progress: {ticket}")
+    else:
+        target_state = to_state
+        if label_state != target_state:
+            raise AdapterFailure(f"ticket is not in progress in: {to_state}")
     adopted = _adopted(store)
     keys = [record.key for _, record in adopted]
     key = key_between(max(keys) if keys else None, None)
     record = Record(key=key, waiting_for=None, token_hash=None)
-    first_label = STATE_LABEL_PREFIX + _first_state(store)
+    target_label = STATE_LABEL_PREFIX + target_state
+    labels = (
+        issue.labels if target_label in issue.labels else issue.labels + (target_label,)
+    )
     if len(key) > MAX_KEY_LENGTH:
         ordered = sorted(adopted, key=lambda pair: pair[1].key) + [(issue, record)]
         for (target, target_record), spread_key in zip(
@@ -444,7 +459,7 @@ def adopt_ticket(store: GithubStore, ticket: str) -> str:
                     Issue(
                         number=target.number,
                         body=render_body(target.body, spread_record),
-                        labels=target.labels + (first_label,),
+                        labels=labels,
                     )
                 )
             else:
@@ -454,7 +469,7 @@ def adopt_ticket(store: GithubStore, ticket: str) -> str:
         Issue(
             number=issue.number,
             body=render_body(issue.body, record),
-            labels=issue.labels + (first_label,),
+            labels=labels,
         )
     )
     return ticket
@@ -592,10 +607,12 @@ def count_state(store: GithubStore, state: str) -> StateCount:
     work = 0
     wait = 0
     for issue in store.list_issues():
+        record = parse_record(issue.body)
+        if record is None:
+            continue
         if state_of(issue) == state:
             work += 1
-        record = parse_record(issue.body)
-        if record is not None and record.waiting_for == state:
+        if record.waiting_for == state:
             wait += 1
     return StateCount(wait=wait, work=work)
 
@@ -660,7 +677,8 @@ def run_describe(env: Mapping[str, str]) -> tuple[int, str]:
 def run_adopt(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         ticket = _require_env(env, "WORKPULL_TICKET")
-        return (0, adopt_ticket(store_from_env(env), ticket) + "\n")
+        to_state = env.get("WORKPULL_TO_STATE")
+        return (0, adopt_ticket(store_from_env(env), ticket, to_state) + "\n")
     except AdapterFailure:
         return (1, "")
 

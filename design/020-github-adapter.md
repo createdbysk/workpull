@@ -15,10 +15,11 @@ is settled.
   holds only the describe shape-validation mock of
   design 002, which is not a live backend adapter and
   stays as it is.
-- Workpull core does not change. The adapter is a set
-  of hook scripts, one per hook, set in the
-  environment exactly like any other backend's hooks.
-  The CLI knows nothing about GitHub.
+- The adapter adds no Workpull core change, no new
+  command, and no new hook. It is a set of hook
+  scripts, one per hook, set in the environment
+  exactly like any other backend's hooks. The CLI
+  knows nothing about GitHub.
 - The adapter is built and dogfooded on branch 0.2,
   on top of 0.1. This record is the design pass only.
 
@@ -43,7 +44,9 @@ against.
 - `DESCRIBE_HOOK` — no context. Prints the describe
   TOML: `states`, `[transitions]`, `[wip_limits]`
   with exactly `work` and `wait` per state.
-- `ADOPT_HOOK` — `WORKPULL_TICKET`. Prints the
+- `ADOPT_HOOK` — `WORKPULL_TICKET`, and on an
+  in-progress adoption `WORKPULL_TO_STATE` naming
+  the matching state (design 021). Prints the
   ticket id.
 - `PRIORITIZE_HOOK` — `WORKPULL_TICKET`,
   `WORKPULL_AFTER` (a ticket id, or the sentinel
@@ -162,21 +165,29 @@ and the labels are its per-ticket record.
 
 ## State reads and writes, per operation
 
-- Adopt adds the first state's label (the first
-  state in the configuration's `states` list) to the
-  issue. Adopting an issue that already carries a
-  `workpull:` state label fails, per the settled
-  adopt semantics below.
+- Adopt adds the label of the state Workpull names
+  — the first state's (the first state in the
+  configuration's `states` list), or the matching
+  state's on an in-progress adoption — to the
+  issue, when the issue does not already carry it.
+  Adopting an issue that already carries a record
+  fails, per the settled adopt semantics below.
 - Get-state reads the issue's labels and returns the
   name on its state label. For a waiting ticket it
   returns the waiting-for state instead (design
   013); that read goes to the per-ticket record.
-- Count, for a state, counts issues carrying that
-  state's label as `work` — a waiting ticket keeps
-  its work state's label until the system move, so
-  it is counted there, as design 012 requires — and
-  counts tickets whose per-ticket record names the
-  state as `wait`.
+  For an issue carrying a state label but no record
+  — work in progress, not yet adopted — it returns
+  the label's state, so core can adopt the issue
+  into that state (design 021).
+- Count, for a state, counts adopted issues
+  carrying that state's label as `work` — a waiting
+  ticket keeps its work state's label until the
+  system move, so it is counted there, as design
+  012 requires — and counts tickets whose
+  per-ticket record names the state as `wait`. An
+  issue with a label but no record is not yet
+  adopted and counts against no state.
 - Transition writes the waiting-for record (the
   to-state) and ends the claim. The state label does
   not change: the ticket still counts as work in the
@@ -226,8 +237,10 @@ implementation of the backend side.
 ### Adopt
 
 - The adopt hook brings an existing issue into
-  Workpull: it assigns the first state in the
-  describe list, and an initial priority key after
+  Workpull: it assigns the state Workpull names —
+  the first state in the describe list, or the
+  matching state for an issue already in progress
+  (design 021) — and an initial priority key after
   the maximum key among the tickets currently
   adopted, so adoption order among live tickets is
   priority order until a prioritize move changes
@@ -239,9 +252,15 @@ implementation of the backend side.
   observable through the Workpull API: the
   discarded ticket is outside the system, and no
   hook receives or returns a key.
-- Adopting an issue that is already adopted, or
-  already in progress, fails: the hook exits
-  non-zero.
+- Adopting an issue that is already adopted fails:
+  the hook exits non-zero. An issue carrying a
+  state label but no record is in progress and not
+  yet adopted: adopt brings it into the label's
+  state when Workpull names that state, and fails
+  when Workpull names no state or a different one.
+  A matching state at its work limit is refused by
+  core before the hook runs, so the hook writes
+  nothing for a refused adoption.
 
 ### Claim
 
@@ -392,11 +411,14 @@ one label.
   body with the initial key; discard removes the
   block and the state label together, so a
   discarded issue carries no Workpull data.
-- A missing or malformed block on an issue that
-  carries a state label is a hand-edit case,
-  under Satish's ruling with the labels: the
-  user's own setup, on them, and no reading is
-  promised for it.
+- A malformed block on an issue that carries a
+  state label is a hand-edit case, under Satish's
+  ruling with the labels: the user's own setup, on
+  them, and no reading is promised for it. A
+  missing block on a labeled issue is not a
+  hand-edit case: it is work in progress, not yet
+  adopted, and adopt writes the block when it
+  brings the issue in (design 021).
 
 ### The claim token's stored form — decided: the hash
 
@@ -429,10 +451,12 @@ unchanged by the choice.
 
 ## What it does not do
 
-- No Workpull core change, no new command, no new
-  hook. If the adapter seems to need one, that is a
-  finding about the core contract, and it stops
-  here rather than bending the adapter around it.
+- No adapter-specific Workpull core change, no new
+  command, and no new hook. The adapter implements
+  the hooks the CLI already calls. If it seems to
+  need another, that is a finding about the core
+  contract, and it stops here rather than bending
+  the adapter around it.
 - No issue creation. Workpull does not create
   tickets, in any backend.
 - No pluggable store and no hosted store. The

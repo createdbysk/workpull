@@ -260,6 +260,90 @@ def test_component_prioritize_changes_claim_order(
     assert wrong_release.output.strip() == ""
 
 
+def test_component_adopt_in_progress_issue_enters_matching_state(
+    runner: CliRunner,
+    isolated_filesystem: IsolatedFilesystem,
+    hook_command: HookCommand,
+) -> None:
+    # GIVEN
+    issues = [
+        FakeIssue(number="1", body="First issue", labels=()),
+        FakeIssue(
+            number="2",
+            body="Second issue",
+            labels=("workpull:In Progress",),
+        ),
+    ]
+    # WHEN
+    with isolated_filesystem():
+        write_github_state(issues)
+        env = adapter_env(adapter_hooks(hook_command))
+        adopt_one = runner.invoke(cli, ["adopt", "1"], env=env, obj={})
+        adopt_two = runner.invoke(cli, ["adopt", "2"], env=env, obj={})
+        state_two = runner.invoke(cli, ["get-state", "2"], env=env, obj={})
+        count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
+        claim = runner.invoke(cli, ["claim-ticket", "In Progress"], env=env, obj={})
+        backlog_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
+    # THEN
+    assert adopt_one.exception is None
+    assert adopt_one.output.strip() == "1"
+    assert adopt_two.exception is None
+    assert adopt_two.output.strip() == "2"
+    assert state_two.exception is None
+    assert state_two.output.strip() == "In Progress"
+    assert count.exception is None
+    assert count.output.strip() == "wait = 0\nwork = 1"
+    assert claim.exception is None
+    assert tomllib.loads(claim.output)["ticket"] == "2"
+    assert backlog_claim.exception is None
+    assert tomllib.loads(backlog_claim.output)["ticket"] == "1"
+
+
+def test_component_adopt_in_progress_refused_when_state_full(
+    runner: CliRunner,
+    isolated_filesystem: IsolatedFilesystem,
+    hook_command: HookCommand,
+) -> None:
+    # GIVEN
+    adopted_body = (
+        "First issue\n"
+        "\n"
+        "<!-- workpull:record:start -->\n"
+        "```toml\n"
+        'key = "5"\n'
+        "```\n"
+        "<!-- workpull:record:end -->\n"
+    )
+    issues = [
+        FakeIssue(
+            number="1",
+            body=adopted_body,
+            labels=("workpull:In Progress",),
+        ),
+        FakeIssue(
+            number="2",
+            body="Second issue",
+            labels=("workpull:In Progress",),
+        ),
+    ]
+    # WHEN
+    with isolated_filesystem():
+        write_github_state(issues)
+        env = adapter_env(adapter_hooks(hook_command))
+        adopt_two = runner.invoke(cli, ["adopt", "2"], env=env, obj={})
+        count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
+        claim = runner.invoke(cli, ["claim-ticket", "In Progress"], env=env, obj={})
+    # THEN
+    assert adopt_two.exit_code == 2
+    assert adopt_two.output.strip() == (
+        "adopt refused: 'In Progress' is at its work limit"
+    )
+    assert count.exception is None
+    assert count.output.strip() == "wait = 0\nwork = 1"
+    assert claim.exception is None
+    assert tomllib.loads(claim.output)["ticket"] == "1"
+
+
 def test_component_pull_moves_waiting_ticket_into_open_slot(
     runner: CliRunner,
     isolated_filesystem: IsolatedFilesystem,

@@ -70,9 +70,20 @@ and `<path>` with this directory's path:
   digit strings compared as fractions, never floats.
   A prioritize move computes the midpoint after the
   anchor ticket, `WORKPULL_TOP` computes a key before
-  the first key, adopt assigns a key after every key
-  already assigned, and keys are rebalanced back to
-  short keys when they grow too long.
+  the first key, adopt assigns a key after the maximum
+  key among the tickets currently adopted, and keys
+  are rebalanced back to short keys when they grow too
+  long.
+- Adopt brings an issue in under the state label
+  Workpull names: the first state's for a new issue,
+  or the matching state's for an issue that already
+  carries a `workpull:` label without a record —
+  work already in progress. An issue with both a
+  label and a record is already adopted, and adopt
+  fails for it. Workpull refuses an in-progress
+  adoption when the matching state is at its work
+  limit, before the hook runs, so a refused adoption
+  writes nothing.
 - The claim token is generated at claim time and
   returned once, in the claim hook's output. Only its
   SHA-256 hash, in hex, is stored. A lost token cannot

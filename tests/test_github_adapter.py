@@ -157,7 +157,7 @@ def test_adopt_appends_record_and_first_state_label() -> None:
     # GIVEN
     store = make_store(["1"])
     # WHEN
-    adopted = backend.adopt_ticket(store, "1")
+    adopted = backend.adopt_ticket(store, "1", None)
     issue = store.get_issue("1")
     # THEN
     assert adopted == "1"
@@ -181,8 +181,8 @@ def test_adopt_second_ticket_gets_key_after_first() -> None:
     # GIVEN
     store = make_store(["1", "2"])
     # WHEN
-    backend.adopt_ticket(store, "1")
-    backend.adopt_ticket(store, "2")
+    backend.adopt_ticket(store, "1", None)
+    backend.adopt_ticket(store, "2", None)
     # THEN
     assert record_of(store, "1").key == "5"
     assert record_of(store, "2").key == "75"
@@ -194,7 +194,7 @@ def test_adopt_many_tickets_rebalances_keys_that_grow_too_long() -> None:
     store = make_store(numbers)
     # WHEN
     for number in numbers:
-        backend.adopt_ticket(store, number)
+        backend.adopt_ticket(store, number, None)
     keys = [record_of(store, number).key for number in numbers]
     claimed = [backend.claim_ticket(store, "Backlog").ticket for _ in numbers]
     # THEN
@@ -207,15 +207,15 @@ def test_adopt_rebalance_preserves_claims_and_waiting_states() -> None:
     # GIVEN
     numbers = [str(index + 1) for index in range(60)]
     store = make_store(numbers)
-    backend.adopt_ticket(store, "1")
-    backend.adopt_ticket(store, "2")
+    backend.adopt_ticket(store, "1", None)
+    backend.adopt_ticket(store, "2", None)
     first_claim = backend.claim_ticket(store, "Backlog")
     second_claim = backend.claim_ticket(store, "Backlog")
     backend.transition_ticket(store, "2", "In Progress", second_claim.token)
     first_hash = hashlib.sha256(first_claim.token.encode()).hexdigest()
     # WHEN
     for number in numbers[2:]:
-        backend.adopt_ticket(store, number)
+        backend.adopt_ticket(store, number, None)
     keys = [record_of(store, number).key for number in numbers]
     first_issue = store.get_issue("1")
     second_issue = store.get_issue("2")
@@ -239,6 +239,8 @@ class AdoptFailureCase(NamedTuple):
     pre_adopted: str | None
     ticket: str
     expected_labels: tuple[str, ...]
+    expected_body: str
+    expected_record: backend.Record | None
 
 
 def _adopt_failure_case_id(case: AdoptFailureCase) -> str:
@@ -253,12 +255,24 @@ def _adopt_failure_case_id(case: AdoptFailureCase) -> str:
             pre_adopted="1",
             ticket="1",
             expected_labels=("workpull:Backlog",),
+            expected_body=(
+                "Body of 1\n"
+                "\n"
+                "<!-- workpull:record:start -->\n"
+                "```toml\n"
+                'key = "5"\n'
+                "```\n"
+                "<!-- workpull:record:end -->\n"
+            ),
+            expected_record=backend.Record(key="5", waiting_for=None, token_hash=None),
         ),
         AdoptFailureCase(
             case_name="unknown_issue",
             pre_adopted=None,
             ticket="9",
             expected_labels=(),
+            expected_body="Body of 1",
+            expected_record=None,
         ),
     ],
     ids=_adopt_failure_case_id,
@@ -267,25 +281,233 @@ def test_adopt_failures_change_nothing(case: AdoptFailureCase) -> None:
     # GIVEN
     store = make_store(["1"])
     if case.pre_adopted is not None:
-        backend.adopt_ticket(store, case.pre_adopted)
+        backend.adopt_ticket(store, case.pre_adopted, None)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.adopt_ticket(store, case.ticket)
+        backend.adopt_ticket(store, case.ticket, None)
     issue = store.get_issue("1")
     assert issue is not None
     assert issue.labels == case.expected_labels
+    assert issue.body == case.expected_body
+    assert backend.parse_record(issue.body) == case.expected_record
+
+
+def test_adopt_in_progress_issue_enters_label_state() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG,
+        [
+            backend.Issue(number="1", body="Body of 1", labels=()),
+            backend.Issue(
+                number="2",
+                body="Body of 2",
+                labels=("workpull:In Progress",),
+            ),
+        ],
+    )
+    backend.adopt_ticket(store, "1", None)
+    # WHEN
+    adopted = backend.adopt_ticket(store, "2", "In Progress")
+    issue = store.get_issue("2")
+    # THEN
+    assert adopted == "2"
+    assert issue is not None
+    assert issue.labels == ("workpull:In Progress",)
+    assert record_of(store, "2") == backend.Record(
+        key="75", waiting_for=None, token_hash=None
+    )
+    assert backend.get_state(store, "2") == "In Progress"
+    assert backend.count_state(store, "In Progress") == backend.StateCount(
+        wait=0, work=1
+    )
+    claim = backend.claim_ticket(store, "In Progress")
+    assert claim.ticket == "2"
+
+
+def test_adopt_first_state_label_only_issue_adds_record_only() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull:Backlog",),
+            )
+        ],
+    )
+    # WHEN
+    adopted = backend.adopt_ticket(store, "1", None)
+    issue = store.get_issue("1")
+    # THEN
+    assert adopted == "1"
+    assert issue is not None
+    assert issue.labels == ("workpull:Backlog",)
+    assert record_of(store, "1") == backend.Record(
+        key="5", waiting_for=None, token_hash=None
+    )
+
+
+class AdoptInProgressFailureCase(NamedTuple):
+    case_name: str
+    labels: tuple[str, ...]
+    to_state: str | None
+
+
+def _adopt_in_progress_failure_case_id(case: AdoptInProgressFailureCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        AdoptInProgressFailureCase(
+            case_name="non_first_label_without_to_state",
+            labels=("workpull:In Progress",),
+            to_state=None,
+        ),
+        AdoptInProgressFailureCase(
+            case_name="to_state_does_not_match_label",
+            labels=("workpull:In Progress",),
+            to_state="Done",
+        ),
+        AdoptInProgressFailureCase(
+            case_name="to_state_without_label",
+            labels=(),
+            to_state="In Progress",
+        ),
+    ],
+    ids=_adopt_in_progress_failure_case_id,
+)
+def test_adopt_in_progress_failures_change_nothing(
+    case: AdoptInProgressFailureCase,
+) -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG,
+        [backend.Issue(number="1", body="Body of 1", labels=case.labels)],
+    )
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.adopt_ticket(store, "1", case.to_state)
+    issue = store.get_issue("1")
+    assert issue is not None
+    assert issue.labels == case.labels
+    assert issue.body == "Body of 1"
+    assert backend.parse_record(issue.body) is None
+
+
+def test_adopt_already_adopted_issue_with_to_state_fails() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None)
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.adopt_ticket(store, "1", "Backlog")
+    assert record_of(store, "1").key == "5"
+
+
+def test_count_and_get_state_of_label_only_issue() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull:In Progress",),
+            )
+        ],
+    )
+    # WHEN / THEN
+    assert backend.get_state(store, "1") == "In Progress"
+    assert backend.count_state(store, "In Progress") == backend.StateCount(
+        wait=0, work=0
+    )
+
+
+def test_claim_and_list_waiting_skip_label_only_issue() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG,
+        [
+            backend.Issue(number="1", body="Body of 1", labels=()),
+            backend.Issue(
+                number="2",
+                body="Body of 2",
+                labels=("workpull:In Progress",),
+            ),
+        ],
+    )
+    backend.adopt_ticket(store, "1", None)
+    claim = backend.claim_ticket(store, "Backlog")
+    backend.transition_ticket(store, "1", "In Progress", claim.token)
+    # WHEN / THEN
+    assert backend.list_waiting(store, "In Progress") == ("1",)
+    with pytest.raises(backend.AdapterFailure):
+        backend.claim_ticket(store, "In Progress")
+
+
+def test_adopt_in_progress_rebalances_keys_that_grow_too_long() -> None:
+    # GIVEN
+    numbers = [str(index + 1) for index in range(24)]
+    store = FakeGithubStore(
+        CONFIG,
+        [
+            backend.Issue(number=number, body=f"Body of {number}", labels=())
+            for number in numbers
+        ]
+        + [
+            backend.Issue(
+                number="25",
+                body="Body of 25",
+                labels=("workpull:In Progress",),
+            )
+        ],
+    )
+    backend.adopt_ticket(store, "1", None)
+    backend.adopt_ticket(store, "2", None)
+    first_claim = backend.claim_ticket(store, "Backlog")
+    second_claim = backend.claim_ticket(store, "Backlog")
+    backend.transition_ticket(store, "2", "In Progress", second_claim.token)
+    first_hash = hashlib.sha256(first_claim.token.encode()).hexdigest()
+    for number in numbers[2:]:
+        backend.adopt_ticket(store, number, None)
+    # WHEN
+    backend.adopt_ticket(store, "25", "In Progress")
+    keys = [record_of(store, number).key for number in numbers + ["25"]]
+    first_issue = store.get_issue("1")
+    second_issue = store.get_issue("2")
+    issue = store.get_issue("25")
+    # THEN
+    assert max(len(key) for key in keys) <= 24
+    assert len(set(keys)) == 25
+    assert record_of(store, "1").waiting_for is None
+    assert record_of(store, "1").token_hash == first_hash
+    assert record_of(store, "2").waiting_for == "In Progress"
+    assert record_of(store, "2").token_hash is None
+    assert first_issue is not None
+    assert first_issue.labels == ("workpull:Backlog",)
+    assert second_issue is not None
+    assert second_issue.labels == ("workpull:Backlog",)
+    assert backend.list_waiting(store, "In Progress") == ("2",)
+    assert backend.release_ticket(store, "1", first_claim.token) == "1"
+    assert issue is not None
+    assert issue.labels == ("workpull:In Progress",)
+    claim = backend.claim_ticket(store, "In Progress")
+    assert claim.ticket == "25"
 
 
 def test_discard_then_adopt_reuses_key_value_but_keeps_claim_order() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])
-    backend.adopt_ticket(store, "1")
-    backend.adopt_ticket(store, "2")
+    backend.adopt_ticket(store, "1", None)
+    backend.adopt_ticket(store, "2", None)
     first_claim = backend.claim_ticket(store, "Backlog")
     second_claim = backend.claim_ticket(store, "Backlog")
     backend.discard_ticket(store, "2", second_claim.token)
     # WHEN
-    backend.adopt_ticket(store, "3")
+    backend.adopt_ticket(store, "3", None)
     backend.release_ticket(store, "1", first_claim.token)
     claimed = [
         backend.claim_ticket(store, "Backlog").ticket,
@@ -299,8 +521,8 @@ def test_discard_then_adopt_reuses_key_value_but_keeps_claim_order() -> None:
 def test_claim_picks_highest_priority_and_stores_only_token_hash() -> None:
     # GIVEN
     store = make_store(["1", "2"])
-    backend.adopt_ticket(store, "1")
-    backend.adopt_ticket(store, "2")
+    backend.adopt_ticket(store, "1", None)
+    backend.adopt_ticket(store, "2", None)
     # WHEN
     claim = backend.claim_ticket(store, "Backlog")
     issue = store.get_issue("1")
@@ -320,7 +542,7 @@ def test_claim_skips_claimed_and_waiting_tickets() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])
     for number in ("1", "2", "3"):
-        backend.adopt_ticket(store, number)
+        backend.adopt_ticket(store, number, None)
     first = backend.claim_ticket(store, "Backlog")
     second = backend.claim_ticket(store, "Backlog")
     backend.transition_ticket(store, "2", "In Progress", second.token)
@@ -335,7 +557,7 @@ def test_claim_skips_claimed_and_waiting_tickets() -> None:
 def test_claim_with_no_available_ticket_fails() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1")
+    backend.adopt_ticket(store, "1", None)
     backend.claim_ticket(store, "Backlog")
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
@@ -345,7 +567,7 @@ def test_claim_with_no_available_ticket_fails() -> None:
 def test_release_with_wrong_token_fails_and_keeps_claim() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1")
+    backend.adopt_ticket(store, "1", None)
     claim = backend.claim_ticket(store, "Backlog")
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
@@ -359,7 +581,7 @@ def test_release_with_wrong_token_fails_and_keeps_claim() -> None:
 def test_release_clears_only_the_claim() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1")
+    backend.adopt_ticket(store, "1", None)
     claim = backend.claim_ticket(store, "Backlog")
     # WHEN
     released = backend.release_ticket(store, "1", claim.token)
@@ -378,7 +600,7 @@ def test_release_clears_only_the_claim() -> None:
 def test_transition_with_wrong_token_fails_and_changes_nothing() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1")
+    backend.adopt_ticket(store, "1", None)
     claim = backend.claim_ticket(store, "Backlog")
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
@@ -393,7 +615,7 @@ def test_transition_with_wrong_token_fails_and_changes_nothing() -> None:
 def test_transition_writes_waiting_for_and_ends_claim() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1")
+    backend.adopt_ticket(store, "1", None)
     claim = backend.claim_ticket(store, "Backlog")
     # WHEN
     moved = backend.transition_ticket(store, "1", "In Progress", claim.token)
@@ -415,7 +637,7 @@ def test_transition_writes_waiting_for_and_ends_claim() -> None:
 def test_system_move_swaps_label_and_clears_waiting() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1")
+    backend.adopt_ticket(store, "1", None)
     claim = backend.claim_ticket(store, "Backlog")
     backend.transition_ticket(store, "1", "In Progress", claim.token)
     # WHEN
@@ -437,7 +659,7 @@ def test_system_move_swaps_label_and_clears_waiting() -> None:
 def test_system_move_for_a_state_the_ticket_does_not_wait_for_fails() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1")
+    backend.adopt_ticket(store, "1", None)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
         backend.system_move(store, "1", "In Progress")
@@ -446,7 +668,7 @@ def test_system_move_for_a_state_the_ticket_does_not_wait_for_fails() -> None:
 def test_discard_with_wrong_token_fails_and_changes_nothing() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1")
+    backend.adopt_ticket(store, "1", None)
     backend.claim_ticket(store, "Backlog")
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
@@ -460,7 +682,7 @@ def test_discard_with_wrong_token_fails_and_changes_nothing() -> None:
 def test_discard_removes_record_and_label_together() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1")
+    backend.adopt_ticket(store, "1", None)
     claim = backend.claim_ticket(store, "Backlog")
     # WHEN
     discarded = backend.discard_ticket(store, "1", claim.token)
@@ -489,7 +711,7 @@ def test_list_waiting_returns_priority_order() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])
     for number in ("1", "2", "3"):
-        backend.adopt_ticket(store, number)
+        backend.adopt_ticket(store, number, None)
         claim = backend.claim_ticket(store, "Backlog")
         backend.transition_ticket(store, number, "In Progress", claim.token)
     # WHEN
@@ -503,7 +725,7 @@ def test_prioritize_top_moves_ticket_to_the_front() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])
     for number in ("1", "2", "3"):
-        backend.adopt_ticket(store, number)
+        backend.adopt_ticket(store, number, None)
         claim = backend.claim_ticket(store, "Backlog")
         backend.transition_ticket(store, number, "In Progress", claim.token)
     # WHEN
@@ -518,7 +740,7 @@ def test_prioritize_after_anchor_uses_midpoint_to_next_ticket() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])
     for number in ("1", "2", "3"):
-        backend.adopt_ticket(store, number)
+        backend.adopt_ticket(store, number, None)
     # WHEN
     moved = backend.prioritize_ticket(store, "1", "2")
     # THEN
@@ -531,8 +753,8 @@ def test_prioritize_after_anchor_uses_midpoint_to_next_ticket() -> None:
 def test_prioritize_after_last_ticket_goes_last() -> None:
     # GIVEN
     store = make_store(["1", "2"])
-    backend.adopt_ticket(store, "1")
-    backend.adopt_ticket(store, "2")
+    backend.adopt_ticket(store, "1", None)
+    backend.adopt_ticket(store, "2", None)
     # WHEN
     backend.prioritize_ticket(store, "1", "2")
     # THEN
@@ -545,7 +767,7 @@ def test_prioritize_preserves_claims_and_waiting_states() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])
     for number in ("1", "2", "3"):
-        backend.adopt_ticket(store, number)
+        backend.adopt_ticket(store, number, None)
     first_claim = backend.claim_ticket(store, "Backlog")
     second_claim = backend.claim_ticket(store, "Backlog")
     backend.transition_ticket(store, "1", "In Progress", first_claim.token)
@@ -588,7 +810,7 @@ def _prioritize_failure_case_id(case: PrioritizeFailureCase) -> str:
 def test_prioritize_failures_change_nothing(case: PrioritizeFailureCase) -> None:
     # GIVEN
     store = make_store(["1", "2"])
-    backend.adopt_ticket(store, "1")
+    backend.adopt_ticket(store, "1", None)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
         backend.prioritize_ticket(store, case.ticket, case.after)
@@ -598,8 +820,8 @@ def test_prioritize_failures_change_nothing(case: PrioritizeFailureCase) -> None
 def test_prioritize_rebalances_keys_that_grow_too_long() -> None:
     # GIVEN
     store = make_store(["1", "2"])
-    backend.adopt_ticket(store, "1")
-    backend.adopt_ticket(store, "2")
+    backend.adopt_ticket(store, "1", None)
+    backend.adopt_ticket(store, "2", None)
     # WHEN
     last_moved = ""
     for index in range(200):
@@ -616,8 +838,8 @@ def test_prioritize_rebalances_keys_that_grow_too_long() -> None:
 def test_prioritize_rebalance_preserves_claims_and_waiting_states() -> None:
     # GIVEN
     store = make_store(["1", "2"])
-    backend.adopt_ticket(store, "1")
-    backend.adopt_ticket(store, "2")
+    backend.adopt_ticket(store, "1", None)
+    backend.adopt_ticket(store, "2", None)
     first_claim = backend.claim_ticket(store, "Backlog")
     second_claim = backend.claim_ticket(store, "Backlog")
     backend.transition_ticket(store, "2", "In Progress", second_claim.token)
@@ -657,7 +879,7 @@ def test_adopt_preserves_the_rest_of_the_body() -> None:
         ],
     )
     # WHEN
-    backend.adopt_ticket(store, "1")
+    backend.adopt_ticket(store, "1", None)
     issue = store.get_issue("1")
     # THEN
     assert issue is not None
@@ -978,6 +1200,38 @@ def test_run_hooks_against_file_store(
     assert claim["token"] not in stored
     assert hashlib.sha256(claim["token"].encode()).hexdigest() in stored
     assert state == (0, "Backlog\n")
+
+
+def test_run_adopt_in_progress_uses_to_state_context(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN
+    with isolated_filesystem():
+        Path("github_state.json").write_text(
+            json.dumps(
+                {
+                    "config": CONFIG,
+                    "issues": [
+                        {
+                            "number": "1",
+                            "body": "Body of 1",
+                            "labels": ["workpull:In Progress"],
+                        }
+                    ],
+                }
+            )
+        )
+        base_env = {"WORKPULL_GITHUB_STATE_FILE": "github_state.json"}
+        without_to_state = dict(base_env)
+        without_to_state["WORKPULL_TICKET"] = "1"
+        with_to_state = dict(without_to_state)
+        with_to_state["WORKPULL_TO_STATE"] = "In Progress"
+        # WHEN
+        refused = backend.run_adopt(without_to_state)
+        adopted = backend.run_adopt(with_to_state)
+    # THEN
+    assert refused == (1, "")
+    assert adopted == (0, "1\n")
 
 
 def test_run_adopt_with_missing_context_fails() -> None:

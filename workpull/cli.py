@@ -233,13 +233,42 @@ def cli(ctx: click.Context) -> None:
     ctx.obj.setdefault("run_hook", run_hook)
 
 
+def _adopt_target_state(ticket: str, run_hook_fn: RunHook) -> str | None:
+    """The state an in-progress ticket enters, or None for first-state adopt."""
+    get_state_hook = os.environ.get("GET_STATE_HOOK")
+    if not get_state_hook:
+        return None
+    result = run_hook_fn(get_state_hook, {"WORKPULL_TICKET": ticket})
+    if result.returncode != 0:
+        return None
+    state = result.stdout.strip()
+    if not state:
+        click.echo("get-state hook returned no state", err=True)
+        raise click.exceptions.Exit(2)
+    view = _fetch_describe_view(run_hook_fn)
+    if state not in view["wip_limits"]:
+        click.echo(f"adopt refused: {state!r} is not in describe", err=True)
+        raise click.exceptions.Exit(2)
+    if state == view["states"][0]:
+        return None
+    counts = _fetch_counts(state, run_hook_fn)
+    if not counts.work < view["wip_limits"][state]["work"]:
+        click.echo(f"adopt refused: {state!r} is at its work limit", err=True)
+        raise click.exceptions.Exit(2)
+    return state
+
+
 def adopt(ticket: str, run_hook_fn: RunHook) -> None:
     """Adopt a ticket."""
     hook = os.environ.get("ADOPT_HOOK")
     if not hook:
         click.echo("ADOPT_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
-    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket})
+    to_state = _adopt_target_state(ticket, run_hook_fn)
+    hook_env = {"WORKPULL_TICKET": ticket}
+    if to_state is not None:
+        hook_env["WORKPULL_TO_STATE"] = to_state
+    result = run_hook_fn(hook, hook_env)
     if result.returncode != 0:
         raise click.exceptions.Exit(result.returncode)
     ticket_id = result.stdout.strip()

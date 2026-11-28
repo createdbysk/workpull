@@ -3,7 +3,9 @@
 
 Brings one GitHub issue into Workpull: appends the
 per-ticket record to the issue body and applies the
-first state's label.
+state label Workpull names — the first state's, or
+the matching state's for an issue already in
+progress.
 """
 
 import os
