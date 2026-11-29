@@ -53,11 +53,15 @@ Backlog = "In Progress"
 
 [wip_limits]
 Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2, lanes = {Bug = {work = 1, wait = 1}, Feature = {work = 2, wait = 1}}}
+"In Progress" = {work = 3, wait = 2}
 Done = {work = inf, wait = inf}
+
+[lane_limits]
+Bug = {work = 1, wait = 1}
+Feature = {work = 2, wait = 1}
 """
 
-UNCAPPED_LANE_VIEW = """states = ["Backlog", "In Progress", "Done"]
+NO_DEFAULT_LANE_VIEW = """states = ["Backlog", "In Progress", "Done"]
 swimlanes = ["Bug", "Feature"]
 
 [transitions]
@@ -66,8 +70,32 @@ Backlog = "In Progress"
 
 [wip_limits]
 Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2, lanes = {Bug = {work = 1, wait = 1}}}
+"In Progress" = {work = 3, wait = 2}
 Done = {work = inf, wait = inf}
+
+[lane_limits]
+Bug = {work = 1, wait = 1}
+Feature = {work = 2, wait = 1}
+"""
+
+MULTI_LANE_VIEW = """states = ["Backlog", "In Progress", "Review", "Done"]
+swimlanes = ["Bug", "Feature"]
+default_lane = "Feature"
+
+[transitions]
+Backlog = "In Progress"
+"In Progress" = "Review"
+Review = "Done"
+
+[wip_limits]
+Backlog = {work = inf, wait = 3}
+"In Progress" = {work = 2, wait = 1}
+Review = {work = 2, wait = 1}
+Done = {work = inf, wait = inf}
+
+[lane_limits]
+Bug = {work = 1, wait = 1}
+Feature = {work = 3, wait = 1}
 """
 
 LANE_FREE_VIEW = """states = ["Backlog", "In Progress", "Done"]
@@ -209,7 +237,6 @@ def test_set_lane_happy_path(run_set_lane: RunSetLane) -> None:
         "fake-get-state",
         "fake-describe",
         "fake-get-lane",
-        "fake-count",
         "fake-set-lane",
     )
 
@@ -300,6 +327,20 @@ def _set_lane_refusal_case_id(case: SetLaneRefusalCase) -> str:
             expected_count_calls=0,
         ),
         SetLaneRefusalCase(
+            case_name="terminal_ticket_into_default_lane",
+            lane="Feature",
+            get_state_stdout="Done\n",
+            describe_stdout=LANE_VIEW,
+            count_stdout=lane_count(1, 1, 0),
+            get_lane_result=HookResult(0, "Bug\n", ""),
+            expected_output=(
+                "set-lane refused: started tickets cannot move into "
+                "the default lane\n"
+            ),
+            expected_get_lane_calls=1,
+            expected_count_calls=0,
+        ),
+        SetLaneRefusalCase(
             case_name="undeclared_target_lane",
             lane="Other",
             get_state_stdout="Backlog\n",
@@ -339,10 +380,7 @@ def _set_lane_refusal_case_id(case: SetLaneRefusalCase) -> str:
             describe_stdout=LANE_VIEW,
             count_stdout=lane_count(1, 1, 1),
             get_lane_result=HookResult(0, "Feature\n", ""),
-            expected_output=(
-                "set-lane refused: lane 'Bug' is at its work limit in "
-                "'In Progress'\n"
-            ),
+            expected_output="set-lane refused: lane 'Bug' is at its work limit\n",
             expected_get_lane_calls=1,
             expected_count_calls=1,
         ),
@@ -370,23 +408,96 @@ def test_set_lane_refusals(run_set_lane: RunSetLane, case: SetLaneRefusalCase) -
     assert run.called_hooks.count("fake-count") == case.expected_count_calls
 
 
-def test_set_lane_uncapped_target_lane(run_set_lane: RunSetLane) -> None:
+def test_set_lane_in_first_state_never_refuses_on_capacity(
+    run_set_lane: RunSetLane,
+) -> None:
     # WHEN
     run = run_set_lane(
         "ticket-1",
-        "Feature",
+        "Bug",
         "token-1",
         set_lane_env(),
-        HookResult(0, "In Progress\n", ""),
-        HookResult(0, UNCAPPED_LANE_VIEW, ""),
-        HookResult(0, lane_count(99, 0, 99), ""),
-        HookResult(0, "Bug\n", ""),
+        HookResult(0, "Backlog\n", ""),
+        HookResult(0, LANE_VIEW, ""),
+        HookResult(0, lane_count(1, 1, 0), ""),
+        HookResult(0, "Feature\n", ""),
         HookResult(0, "ticket-1\n", ""),
     )
     # THEN
     assert run.result.exception is None
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-1\n"
+    assert "fake-count" not in run.called_hooks
+
+
+def test_set_lane_in_terminal_state_skips_capacity_check(
+    run_set_lane: RunSetLane,
+) -> None:
+    # WHEN
+    run = run_set_lane(
+        "ticket-1",
+        "Bug",
+        "token-1",
+        set_lane_env(),
+        HookResult(0, "Done\n", ""),
+        HookResult(0, LANE_VIEW, ""),
+        HookResult(0, lane_count(1, 1, 0), ""),
+        HookResult(0, "Feature\n", ""),
+        HookResult(0, "ticket-1\n", ""),
+    )
+    # THEN
+    assert run.result.exception is None
+    assert run.result.exit_code == 0
+    assert run.result.output == "ticket-1\n"
+    assert "fake-count" not in run.called_hooks
+
+
+def test_set_lane_blocked_by_lane_total_from_other_state(
+    runner: CliRunner,
+) -> None:
+    # GIVEN
+    env = set_lane_env()
+    count_by_state = {
+        "Backlog": HookResult(0, lane_count(0, 0, 0), ""),
+        "In Progress": HookResult(0, lane_count(1, 1, 0), ""),
+        "Review": HookResult(0, lane_count(0, 0, 0), ""),
+        "Done": HookResult(0, lane_count(0, 0, 0), ""),
+    }
+    called_hooks: list[str] = []
+
+    def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+        called_hooks.append(hook)
+        if hook == "fake-get-state":
+            if hook_env != {"WORKPULL_TICKET": "ticket-1"}:
+                return HookResult(1, "", "")
+            return HookResult(0, "Review\n", "")
+        if hook == "fake-describe":
+            if hook_env != {}:
+                return HookResult(1, "", "")
+            return HookResult(0, MULTI_LANE_VIEW, "")
+        if hook == "fake-count":
+            if set(hook_env) != {"WORKPULL_STATE"}:
+                return HookResult(1, "", "")
+            return count_by_state[hook_env["WORKPULL_STATE"]]
+        if hook == "fake-get-lane":
+            if hook_env != {"WORKPULL_TICKET": "ticket-1"}:
+                return HookResult(1, "", "")
+            return HookResult(0, "Feature\n", "")
+        if hook == "fake-set-lane":
+            return HookResult(0, "ticket-1\n", "")
+        return HookResult(1, "", "")
+
+    # WHEN
+    result = runner.invoke(
+        cli,
+        ["set-lane", "ticket-1", "Bug", "token-1"],
+        env=env,
+        obj={"run_hook": _fake_run_hook},
+    )
+    # THEN
+    assert result.exit_code == 2
+    assert result.output == "set-lane refused: lane 'Bug' is at its work limit\n"
+    assert "fake-set-lane" not in called_hooks
 
 
 def test_set_lane_ticket_with_no_current_lane(run_set_lane: RunSetLane) -> None:
@@ -406,7 +517,7 @@ def test_set_lane_ticket_with_no_current_lane(run_set_lane: RunSetLane) -> None:
     assert run.result.exception is None
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-1\n"
-    assert run.called_hooks.count("fake-count") == 1
+    assert run.called_hooks.count("fake-count") == 0
 
 
 class SetLaneHookFailureCase(NamedTuple):
@@ -425,8 +536,8 @@ def _set_lane_hook_failure_case_id(case: SetLaneHookFailureCase) -> str:
     return case.case_name
 
 
-_OK_GET_STATE = HookResult(0, "Backlog\n", "")
-_OK_DESCRIBE = HookResult(0, LANE_VIEW, "")
+_OK_GET_STATE = HookResult(0, "In Progress\n", "")
+_OK_DESCRIBE = HookResult(0, NO_DEFAULT_LANE_VIEW, "")
 _OK_COUNT = HookResult(0, lane_count(1, 1, 0), "")
 _OK_GET_LANE = HookResult(0, "Bug\n", "")
 _OK_SET_LANE = HookResult(0, "ticket-1\n", "")

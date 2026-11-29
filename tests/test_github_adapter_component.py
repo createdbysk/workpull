@@ -56,9 +56,13 @@ CONFIG_LANES = (
     "\n"
     "[wip_limits]\n"
     "Backlog = {work = inf, wait = inf}\n"
-    '"In Progress" = {work = 3, wait = inf, lanes = '
-    "{Bug = {work = 1, wait = 1}, Feature = {work = 2, wait = inf}}}\n"
+    '"In Progress" = {work = 3, wait = 3}\n'
     "Done = {work = inf, wait = inf}\n"
+    "\n"
+    "[lane_limits]\n"
+    "Bug = {work = 1, wait = 1}\n"
+    "Feature = {work = 1, wait = 1}\n"
+    "Unsorted = {work = 1, wait = 1}\n"
 )
 
 
@@ -496,9 +500,13 @@ def test_component_swimlane_flow(
         "\n"
         "[wip_limits]\n"
         '"Backlog" = {work = inf, wait = inf}\n'
-        '"In Progress" = {work = 3, wait = inf, lanes = '
-        '{"Bug" = {work = 1, wait = 1}, "Feature" = {work = 2, wait = inf}}}\n'
-        '"Done" = {work = inf, wait = inf}'
+        '"In Progress" = {work = 3, wait = 3}\n'
+        '"Done" = {work = inf, wait = inf}\n'
+        "\n"
+        "[lane_limits]\n"
+        '"Bug" = {work = 1, wait = 1}\n'
+        '"Feature" = {work = 1, wait = 1}\n'
+        '"Unsorted" = {work = 1, wait = 1}'
     )
     assert first_blocked.exit_code == 2
     assert first_blocked.output.strip() == (
@@ -519,7 +527,7 @@ def test_component_swimlane_flow(
     assert fourth_lane.exception is None
     assert fourth_move.exit_code == 2
     assert fourth_move.output.strip() == (
-        "transition is not allowed: lane 'Bug' is at its wait " "limit in 'In Progress'"
+        "transition is not allowed: lane 'Bug' is at its wait limit"
     )
     assert count.exception is None
     assert count.output.strip() == (
@@ -567,9 +575,7 @@ def _waiting_set_lane_case_id(case: WaitingSetLaneCase) -> str:
                 '"Unsorted" = {work = 0, wait = 0}}'
             ),
             expected_exit_code=2,
-            expected_output=(
-                "set-lane refused: lane 'Bug' is at its work limit " "in 'In Progress'"
-            ),
+            expected_output="set-lane refused: lane 'Bug' is at its work limit",
             expected_waiting_labels=[
                 "workpull:Backlog",
                 "workpull-lane:Feature",
@@ -591,7 +597,7 @@ def _waiting_set_lane_case_id(case: WaitingSetLaneCase) -> str:
     ],
     ids=_waiting_set_lane_case_id,
 )
-def test_component_waiting_ticket_set_lane_checked_against_destination_state(
+def test_component_waiting_ticket_set_lane_checked_against_lane_total(
     runner: CliRunner,
     isolated_filesystem: IsolatedFilesystem,
     hook_command: HookCommand,

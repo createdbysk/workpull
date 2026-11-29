@@ -13,9 +13,9 @@ the describe shape: `states` in workflow order,
 `[transitions]`, and `[wip_limits]` with exactly `work`
 and `wait` per state. To partition tickets into
 swimlanes, add a global `swimlanes` list, an optional
-`default_lane` naming one declared lane, and an
-optional `lanes` table of per-lane `work` and `wait`
-limits inside a state's `wip_limits` entry. The
+`default_lane` naming one declared lane, and a
+`[lane_limits]` table with one `work` and `wait`
+limit per lane. The
 describe hook reads that file through the GitHub API
 and prints it.
 
@@ -78,8 +78,9 @@ sees them.
   when the presented token matches the claim, and
   discard removes the lane label with the state
   label. Count groups adopted issues by lane label
-  for the per-lane breakdown, unlabeled issues under
-  the default lane when one is configured. A ticket
+  for the counted state's per-lane breakdown,
+  unlabeled issues under the default lane when one
+  is configured. A ticket
   cannot start in the default lane: Workpull refuses
   a transition out of the first state, and an
   in-progress adoption that would land in the
@@ -113,10 +114,12 @@ sees them.
   label and a record is already adopted, and adopt
   fails for it. Workpull refuses an in-progress
   adoption when the matching state is at its work
-  limit, or when the issue would land in the
-  default lane, before the hook runs, so a refused
-  adoption writes nothing. Label an in-progress
-  issue with a named lane before adopting it.
+  limit, when the issue's lane is at its work limit
+  for a working state, or when the issue would land
+  in the default lane, before the hook runs, so a
+  refused adoption writes nothing. Label an
+  in-progress issue with a named lane before
+  adopting it.
 - The claim token is generated at claim time and
   returned once, in the claim hook's output. Only its
   SHA-256 hash, in hex, is stored. A lost token cannot

@@ -1306,9 +1306,12 @@ CONFIG_LANES = (
     "\n"
     "[wip_limits]\n"
     "Backlog = {work = inf, wait = inf}\n"
-    '"In Progress" = {work = 3, wait = inf, lanes = '
-    "{Bug = {work = 1, wait = inf}, Feature = {work = 2, wait = inf}}}\n"
+    '"In Progress" = {work = 3, wait = 2}\n'
     "Done = {work = inf, wait = inf}\n"
+    "\n"
+    "[lane_limits]\n"
+    "Bug = {work = 1, wait = 1}\n"
+    "Feature = {work = 2, wait = 1}\n"
 )
 
 CONFIG_LANES_NO_DEFAULT = CONFIG_LANES.replace('default_lane = "Feature"\n', "")

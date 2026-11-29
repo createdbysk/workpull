@@ -105,12 +105,20 @@ def validate_describe(view: dict[str, Any]) -> str | None:
       allowed, and means every state is terminal.
     - wip_limits: table with exactly one entry per state.
       Each entry is an inline table with exactly work and
-      wait, each a positive integer, or inf for unlimited, and
-      an optional lanes table of per-lane work and wait limits
-      under the same rules. A lane absent from a state's lanes
-      table is uncapped in that state. There is no other
-      constraint on the values: the backend decides them,
-      for every state.
+      wait, each a positive integer, or inf for unlimited.
+      There is no other constraint on the values: the backend
+      decides them, for every state.
+    - lane_limits: present exactly when swimlanes is present.
+      A table with exactly one entry per declared lane, each
+      an inline table with exactly work and wait, each a
+      positive integer. A working state is a state that is
+      neither the first state nor terminal (no outgoing
+      transition). When swimlanes are declared, lane limits
+      and working-state limits are finite, and the working
+      states' work limits sum to the lanes' work limits,
+      and likewise for wait. First-state and terminal limits
+      may be inf and are excluded from the sums. With no
+      working state the sums do not apply.
     """
     if not {"states", "transitions", "wip_limits"} <= set(view) or not set(view) <= {
         "states",
@@ -118,10 +126,12 @@ def validate_describe(view: dict[str, Any]) -> str | None:
         "wip_limits",
         "swimlanes",
         "default_lane",
+        "lane_limits",
     }:
         return (
             "describe output must contain states, transitions, and "
-            "wip_limits, and may contain swimlanes and default_lane"
+            "wip_limits, and may contain swimlanes, default_lane, "
+            "and lane_limits"
         )
     states = view["states"]
     transitions = view["transitions"]
@@ -155,6 +165,10 @@ def validate_describe(view: dict[str, Any]) -> str | None:
             return f"invalid default_lane: {default_lane!r}"
         if default_lane not in swimlanes:
             return f"default_lane is not in swimlanes: {default_lane!r}"
+    if "lane_limits" in view and "swimlanes" not in view:
+        return "lane_limits requires swimlanes"
+    if "swimlanes" in view and "lane_limits" not in view:
+        return "lane_limits is required when swimlanes are declared"
     if not isinstance(transitions, dict):
         return "transitions must be a table"
     order = {state: index for index, state in enumerate(states)}
@@ -177,42 +191,58 @@ def validate_describe(view: dict[str, Any]) -> str | None:
     for state, limits in wip_limits.items():
         if not isinstance(limits, dict):
             return f"invalid wip_limits: {state!r} -> {limits!r}"
-        if set(limits) not in ({"work", "wait"}, {"work", "wait", "lanes"}):
-            return (
-                f"wip_limits for {state!r} must contain exactly work "
-                "and wait, with optional lanes"
-            )
+        if set(limits) != {"work", "wait"}:
+            return f"wip_limits for {state!r} must contain exactly work and wait"
         for field in ("work", "wait"):
             error = _limit_error(state, field, limits[field])
             if error is not None:
                 return error
-        if "lanes" in limits:
-            if "swimlanes" not in view:
-                return (
-                    f"wip_limits for {state!r} has lanes but describe "
-                    "declares no swimlanes"
-                )
-            lanes = limits["lanes"]
-            if not isinstance(lanes, dict):
-                return f"invalid lanes: {state!r} -> {lanes!r}"
-            for lane, lane_limits in lanes.items():
-                if lane not in swimlanes:
+    if "swimlanes" in view:
+        lane_limits = view["lane_limits"]
+        if not isinstance(lane_limits, dict):
+            return "lane_limits must be a table"
+        if set(lane_limits) != set(swimlanes):
+            return "lane_limits must contain exactly one entry per swimlane"
+        for lane in swimlanes:
+            entry = lane_limits[lane]
+            if not isinstance(entry, dict):
+                return f"invalid lane_limits: {lane!r} -> {entry!r}"
+            if set(entry) != {"work", "wait"}:
+                return f"lane_limits for {lane!r} must contain exactly work and wait"
+            for field in ("work", "wait"):
+                error = _limit_error(lane, field, entry[field])
+                if error is not None:
+                    return error
+                if entry[field] == float("inf"):
                     return (
-                        f"lane in wip_limits for {state!r} is not in "
-                        f"swimlanes: {lane!r}"
+                        "wip_limit must be finite when swimlanes are "
+                        f"declared: {lane!r} -> {field}"
                     )
-                if not isinstance(lane_limits, dict):
-                    return f"invalid lanes: {state!r} -> {lane!r} {lane_limits!r}"
-                if set(lane_limits) != {"work", "wait"}:
+        working_states = _working_states(view)
+        for state in working_states:
+            for field in ("work", "wait"):
+                if wip_limits[state][field] == float("inf"):
                     return (
-                        f"lanes for {state!r} lane {lane!r} must contain "
-                        "exactly work and wait"
+                        "wip_limit must be finite when swimlanes are "
+                        f"declared: {state!r} -> {field}"
                     )
-                for field in ("work", "wait"):
-                    error = _limit_error(state, f"{lane!r} {field}", lane_limits[field])
-                    if error is not None:
-                        return error
+        if working_states:
+            for field in ("work", "wait"):
+                lane_sum = sum(lane_limits[lane][field] for lane in swimlanes)
+                state_sum = sum(wip_limits[state][field] for state in working_states)
+                if lane_sum != state_sum:
+                    return (
+                        f"sum of lane {field} limits ({lane_sum}) must equal "
+                        f"sum of working-state {field} limits ({state_sum})"
+                    )
     return None
+
+
+def _working_states(view: dict[str, Any]) -> list[str]:
+    # A working state is neither the first state in describe
+    # order nor terminal. A terminal state has no outgoing
+    # transition, so it is absent from the transitions table.
+    return [state for state in view["states"][1:] if state in view["transitions"]]
 
 
 def format_describe(view: dict[str, Any]) -> str:
@@ -239,28 +269,16 @@ def format_describe(view: dict[str, Any]) -> str:
         limits = view["wip_limits"][state]
         work = "inf" if limits["work"] == float("inf") else str(limits["work"])
         wait = "inf" if limits["wait"] == float("inf") else str(limits["wait"])
-        entry = f'"{state}" = {{work = {work}, wait = {wait}'
-        if "lanes" in limits:
-            lane_entries = []
-            for lane in view["swimlanes"]:
-                if lane in limits["lanes"]:
-                    lane_limits = limits["lanes"][lane]
-                    lane_work = (
-                        "inf"
-                        if lane_limits["work"] == float("inf")
-                        else str(lane_limits["work"])
-                    )
-                    lane_wait = (
-                        "inf"
-                        if lane_limits["wait"] == float("inf")
-                        else str(lane_limits["wait"])
-                    )
-                    lane_entries.append(
-                        f'"{lane}" = {{work = {lane_work}, wait = {lane_wait}}}'
-                    )
-            entry += f", lanes = {{{', '.join(lane_entries)}}}"
-        entry += "}"
-        lines.append(entry)
+        lines.append(f'"{state}" = {{work = {work}, wait = {wait}}}')
+    if "swimlanes" in view:
+        lines.append("")
+        lines.append("[lane_limits]")
+        for lane in view["swimlanes"]:
+            lane_limits = view["lane_limits"][lane]
+            lines.append(
+                f'"{lane}" = {{work = {lane_limits["work"]}, '
+                f'wait = {lane_limits["wait"]}}}'
+            )
     return "\n".join(lines)
 
 
@@ -364,12 +382,14 @@ def _adopt_target_state(ticket: str, run_hook_fn: RunHook) -> str | None:
                 "adopt refused: ticket cannot start in the default lane", err=True
             )
             raise click.exceptions.Exit(2)
-        if not counts.lanes[lane].work < _lane_limit(view, state, lane, "work"):
-            click.echo(
-                f"adopt refused: lane {lane!r} is at its work limit in {state!r}",
-                err=True,
-            )
-            raise click.exceptions.Exit(2)
+        if state in _working_states(view):
+            totals = _lane_totals(view, {state: counts}, run_hook_fn)
+            if not totals[lane].work < _lane_limit(view, lane, "work"):
+                click.echo(
+                    f"adopt refused: lane {lane!r} is at its work limit",
+                    err=True,
+                )
+                raise click.exceptions.Exit(2)
     return state
 
 
@@ -448,14 +468,16 @@ def _is_count_value(value: Any) -> bool:
 def validate_count(counts: dict[str, Any], view: dict[str, Any]) -> str | None:
     """Validate a parsed count document. Returns an error string or None.
 
-    Contract, for hook authors: wait and work, each a
-    non-negative integer, plus a lanes breakdown of per-lane
-    wait and work counts when describe declares swimlanes.
-    The breakdown names exactly the declared swimlanes.
-    Shape is validated; the numbers are the backend's, and
-    no sum against the totals is checked. An empty view
-    means no describe was fetched, and only the shape is
-    validated.
+    Contract, for hook authors: wait and work for one state,
+    each a non-negative integer, plus a lanes breakdown of
+    per-lane wait and work counts within that state when
+    describe declares swimlanes. The breakdown names exactly
+    the declared swimlanes and is that state's slice of each
+    lane; the lane limit binds the sum of the slices over
+    the working states, which core computes. Shape is
+    validated; the numbers are the backend's, and no sum
+    against the totals is checked. An empty view means no
+    describe was fetched, and only the shape is validated.
     The document is always a dict: tomllib.loads returns a
     dict for every input, so no non-dict check is needed.
     """
@@ -576,7 +598,7 @@ class TransitionCheck(NamedTuple):
     work_count: int
     current_state: str
     lane: str
-    lane_work_count: int
+    lane_work_room: bool
     refusal: str
 
 
@@ -602,11 +624,36 @@ def _fetch_lane(ticket: str, view: dict[str, Any], run_hook_fn: RunHook) -> str 
     return lane
 
 
-def _lane_limit(view: dict[str, Any], state: str, lane: str, field: str) -> int | float:
-    lane_limits = view["wip_limits"][state].get("lanes", {}).get(lane)
-    if lane_limits is None:
-        return float("inf")
-    return lane_limits[field]
+def _lane_limit(view: dict[str, Any], lane: str, field: str) -> int:
+    return view["lane_limits"][lane][field]
+
+
+def _lane_totals(
+    view: dict[str, Any],
+    known_counts: dict[str, StateCounts],
+    run_hook_fn: RunHook,
+) -> dict[str, LaneCounts]:
+    # Caller guarantees describe declares swimlanes. A lane
+    # total is the sum of the lane's per-state counts over
+    # the working states; counts already fetched for a
+    # working state are reused, the rest are fetched here.
+    totals = {lane: LaneCounts(wait=0, work=0) for lane in view["swimlanes"]}
+    for state in _working_states(view):
+        counts = known_counts.get(state)
+        if counts is None:
+            counts = _fetch_counts(state, view, run_hook_fn)
+        for lane in view["swimlanes"]:
+            totals[lane] = LaneCounts(
+                wait=totals[lane].wait + counts.lanes[lane].wait,
+                work=totals[lane].work + counts.lanes[lane].work,
+            )
+    return totals
+
+
+def _predecessors(view: dict[str, Any], state: str) -> list[str]:
+    return [
+        source for source in view["states"] if view["transitions"].get(source) == state
+    ]
 
 
 def _fetch_counts(
@@ -647,7 +694,7 @@ def _check_transition(
             work_count=0,
             current_state=current_state,
             lane="",
-            lane_work_count=0,
+            lane_work_room=True,
             refusal="transition is not allowed",
         )
     counts = _fetch_counts(to_state, view, run_hook_fn)
@@ -659,7 +706,7 @@ def _check_transition(
             work_count=counts.work,
             current_state=current_state,
             lane="",
-            lane_work_count=0,
+            lane_work_room=True,
             refusal="transition is not allowed",
         )
     wait_limit = view["wip_limits"][to_state]["wait"]
@@ -670,58 +717,67 @@ def _check_transition(
             work_count=counts.work,
             current_state=current_state,
             lane="",
-            lane_work_count=0,
+            lane_work_room=True,
             refusal=(f"transition is not allowed: {to_state!r} is at its wait limit"),
         )
     lane = ""
-    lane_work_count = 0
+    lane_work_room = True
     if "swimlanes" in view:
-        reported_lane = _fetch_lane(ticket, view, run_hook_fn)
-        if reported_lane is None:
-            return TransitionCheck(
-                allowed=False,
-                view=view,
-                work_count=counts.work,
-                current_state=current_state,
-                lane="",
-                lane_work_count=0,
-                refusal="transition is not allowed: ticket reports no lane",
-            )
-        lane = reported_lane
-        lane_work_count = counts.lanes[lane].work
-        if current_state == view["states"][0] and lane == view.get("default_lane"):
-            return TransitionCheck(
-                allowed=False,
-                view=view,
-                work_count=counts.work,
-                current_state=current_state,
-                lane=lane,
-                lane_work_count=lane_work_count,
-                refusal=(
-                    "transition is not allowed: ticket cannot start in "
-                    "the default lane"
-                ),
-            )
-        if not counts.lanes[lane].wait < _lane_limit(view, to_state, lane, "wait"):
-            return TransitionCheck(
-                allowed=False,
-                view=view,
-                work_count=counts.work,
-                current_state=current_state,
-                lane=lane,
-                lane_work_count=lane_work_count,
-                refusal=(
-                    f"transition is not allowed: lane {lane!r} is at its "
-                    f"wait limit in {to_state!r}"
-                ),
-            )
+        working_states = _working_states(view)
+        needs_lane = to_state in working_states or (
+            current_state == view["states"][0] and "default_lane" in view
+        )
+        if needs_lane:
+            reported_lane = _fetch_lane(ticket, view, run_hook_fn)
+            if reported_lane is None:
+                return TransitionCheck(
+                    allowed=False,
+                    view=view,
+                    work_count=counts.work,
+                    current_state=current_state,
+                    lane="",
+                    lane_work_room=True,
+                    refusal="transition is not allowed: ticket reports no lane",
+                )
+            lane = reported_lane
+            if current_state == view["states"][0] and lane == view.get("default_lane"):
+                return TransitionCheck(
+                    allowed=False,
+                    view=view,
+                    work_count=counts.work,
+                    current_state=current_state,
+                    lane=lane,
+                    lane_work_room=True,
+                    refusal=(
+                        "transition is not allowed: ticket cannot start in "
+                        "the default lane"
+                    ),
+                )
+            if to_state in working_states:
+                totals = _lane_totals(view, {to_state: counts}, run_hook_fn)
+                if not totals[lane].wait < _lane_limit(view, lane, "wait"):
+                    return TransitionCheck(
+                        allowed=False,
+                        view=view,
+                        work_count=counts.work,
+                        current_state=current_state,
+                        lane=lane,
+                        lane_work_room=True,
+                        refusal=(
+                            f"transition is not allowed: lane {lane!r} is at "
+                            "its wait limit"
+                        ),
+                    )
+                lane_work_room = current_state in working_states or (
+                    totals[lane].work < _lane_limit(view, lane, "work")
+                )
     return TransitionCheck(
         allowed=True,
         view=view,
         work_count=counts.work,
         current_state=current_state,
         lane=lane,
-        lane_work_count=lane_work_count,
+        lane_work_room=lane_work_room,
         refusal="",
     )
 
@@ -802,14 +858,20 @@ def _pull_one_waiting_ticket_into_opened_slot(
     waiting = _fetch_waiting_tickets(old_state, run_hook_fn)
     if not waiting:
         return None
-    if "swimlanes" not in view:
+    working_states = _working_states(view)
+    if "swimlanes" not in view or old_state not in working_states:
         _system_move(waiting[0], old_state, run_hook_fn)
         return waiting[0]
+    totals = _lane_totals(view, {old_state: counts}, run_hook_fn)
+    predecessors = _predecessors(view, old_state)
+    already_counted = bool(predecessors) and all(
+        predecessor in working_states for predecessor in predecessors
+    )
     for candidate in waiting:
         lane = _fetch_lane(candidate, view, run_hook_fn)
         if lane is None:
             continue
-        if counts.lanes[lane].work < _lane_limit(view, old_state, lane, "work"):
+        if already_counted or totals[lane].work < _lane_limit(view, lane, "work"):
             _system_move(candidate, old_state, run_hook_fn)
             return candidate
     return None
@@ -872,10 +934,7 @@ def transition(ticket: str, to_state: str, token: str, run_hook_fn: RunHook) -> 
         click.echo("transition hook returned no ticket id", err=True)
         raise click.exceptions.Exit(2)
     work_limit = check.view["wip_limits"][to_state]["work"]
-    lane_has_room = "swimlanes" not in check.view or check.lane_work_count < (
-        _lane_limit(check.view, to_state, check.lane, "work")
-    )
-    if check.work_count < work_limit and lane_has_room:
+    if check.work_count < work_limit and check.lane_work_room:
         _system_move(ticket_id, to_state, run_hook_fn)
     _pull_waiting_tickets_backwards(check.current_state, check.view, run_hook_fn)
     click.echo(ticket_id)
@@ -1007,14 +1066,14 @@ def set_lane(ticket: str, lane: str, token: str, run_hook_fn: RunHook) -> None:
                 err=True,
             )
             raise click.exceptions.Exit(2)
-        counts = _fetch_counts(current_state, view, run_hook_fn)
-        if not counts.lanes[lane].work < _lane_limit(view, current_state, lane, "work"):
-            click.echo(
-                f"set-lane refused: lane {lane!r} is at its work limit "
-                f"in {current_state!r}",
-                err=True,
-            )
-            raise click.exceptions.Exit(2)
+        if current_state in _working_states(view):
+            totals = _lane_totals(view, {}, run_hook_fn)
+            if not totals[lane].work < _lane_limit(view, lane, "work"):
+                click.echo(
+                    f"set-lane refused: lane {lane!r} is at its work limit",
+                    err=True,
+                )
+                raise click.exceptions.Exit(2)
     hook = os.environ.get("SET_LANE_HOOK")
     if not hook:
         click.echo("SET_LANE_HOOK is not set", err=True)
