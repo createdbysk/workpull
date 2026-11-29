@@ -82,8 +82,8 @@ table mapping each transition state to a later state in that list,
 and a `[wip_limits]` table with one entry per non-terminal state:
 a positive integer for a finite limit, or `inf` for unlimited.
 It may also carry a `swimlanes` list, a `default_lane`, and
-per-lane limits inside a state's `wip_limits` entry; see
-`design/022-swimlanes.md`.
+a `[lane_limits]` table with one `work` and `wait` limit per
+lane; see `design/022-swimlanes.md`.
 Terminal states are not listed; they are unlimited by definition.
 State names use letters, digits, space, hyphen, or underscore
 only. A state with no outgoing transition is terminal.

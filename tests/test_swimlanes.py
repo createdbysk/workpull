@@ -29,8 +29,12 @@ Backlog = "In Progress"
 
 [wip_limits]
 Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2, lanes = {Bug = {work = 1, wait = 1}, Feature = {work = 2, wait = 1}}}
+"In Progress" = {work = 3, wait = 2}
 Done = {work = inf, wait = inf}
+
+[lane_limits]
+Bug = {work = 1, wait = 1}
+Feature = {work = 2, wait = 1}
 """
 
 LANE_VIEW_NORMALIZED = """states = ["Backlog", "In Progress", "Done"]
@@ -43,8 +47,12 @@ default_lane = "Feature"
 
 [wip_limits]
 "Backlog" = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2, lanes = {"Bug" = {work = 1, wait = 1}, "Feature" = {work = 2, wait = 1}}}
-"Done" = {work = inf, wait = inf}"""
+"In Progress" = {work = 3, wait = 2}
+"Done" = {work = inf, wait = inf}
+
+[lane_limits]
+"Bug" = {work = 1, wait = 1}
+"Feature" = {work = 2, wait = 1}"""
 
 NO_DEFAULT_LANE_VIEW = """states = ["Backlog", "In Progress", "Done"]
 swimlanes = ["Bug", "Feature"]
@@ -55,8 +63,32 @@ Backlog = "In Progress"
 
 [wip_limits]
 Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2, lanes = {Bug = {work = 1, wait = 1}, Feature = {work = 2, wait = 1}}}
+"In Progress" = {work = 3, wait = 2}
 Done = {work = inf, wait = inf}
+
+[lane_limits]
+Bug = {work = 1, wait = 1}
+Feature = {work = 2, wait = 1}
+"""
+
+MULTI_LANE_VIEW = """states = ["Backlog", "In Progress", "Review", "Done"]
+swimlanes = ["Bug", "Feature"]
+default_lane = "Feature"
+
+[transitions]
+Backlog = "In Progress"
+"In Progress" = "Review"
+Review = "Done"
+
+[wip_limits]
+Backlog = {work = inf, wait = 3}
+"In Progress" = {work = 2, wait = 1}
+Review = {work = 2, wait = 1}
+Done = {work = inf, wait = inf}
+
+[lane_limits]
+Bug = {work = 1, wait = 1}
+Feature = {work = 3, wait = 1}
 """
 
 LANE_FREE_VIEW = """states = ["Backlog", "Done"]
@@ -111,7 +143,7 @@ def test_describe_with_swimlanes_happy_path(run_describe: RunDescribe) -> None:
     parsed = tomllib.loads(result.output)
     assert parsed["swimlanes"] == ["Bug", "Feature"]
     assert parsed["default_lane"] == "Feature"
-    assert parsed["wip_limits"]["In Progress"]["lanes"] == {
+    assert parsed["lane_limits"] == {
         "Bug": {"work": 1, "wait": 1},
         "Feature": {"work": 2, "wait": 1},
     }
@@ -128,6 +160,9 @@ Backlog = "Done"
 [wip_limits]
 Backlog = {work = inf, wait = 3}
 Done = {work = inf, wait = inf}
+
+[lane_limits]
+Bug = {work = 1, wait = 1}
 """
     expected_output = """states = ["Backlog", "Done"]
 swimlanes = ["Bug"]
@@ -137,7 +172,10 @@ swimlanes = ["Bug"]
 
 [wip_limits]
 "Backlog" = {work = inf, wait = 3}
-"Done" = {work = inf, wait = inf}"""
+"Done" = {work = inf, wait = inf}
+
+[lane_limits]
+"Bug" = {work = 1, wait = 1}"""
     # WHEN
     result = run_describe(describe_env(), HookResult(0, body, ""))
     # THEN
@@ -146,21 +184,23 @@ swimlanes = ["Bug"]
     assert result.output.strip() == expected_output
 
 
-def test_describe_lane_subset_and_empty_lanes_table(
+def test_describe_no_working_states_lanes_gate_nothing(
     run_describe: RunDescribe,
 ) -> None:
     # GIVEN
-    body = """states = ["Backlog", "In Progress", "Done"]
+    body = """states = ["Backlog", "Done"]
 swimlanes = ["Bug", "Feature"]
 
 [transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
+Backlog = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3, lanes = {}}
-"In Progress" = {work = 3, wait = 2, lanes = {Feature = {work = inf, wait = inf}}}
+Backlog = {work = inf, wait = 3}
 Done = {work = inf, wait = inf}
+
+[lane_limits]
+Bug = {work = 5, wait = 5}
+Feature = {work = 7, wait = 7}
 """
     # WHEN
     result = run_describe(describe_env(), HookResult(0, body, ""))
@@ -168,25 +208,33 @@ Done = {work = inf, wait = inf}
     assert result.exception is None
     assert result.exit_code == 0
     parsed = tomllib.loads(result.output)
-    assert parsed["wip_limits"]["Backlog"]["lanes"] == {}
-    assert parsed["wip_limits"]["In Progress"]["lanes"] == {
-        "Feature": {"work": float("inf"), "wait": float("inf")}
+    assert parsed["lane_limits"] == {
+        "Bug": {"work": 5, "wait": 5},
+        "Feature": {"work": 7, "wait": 7},
     }
 
 
-def test_describe_lane_limit_above_state_limit_is_accepted(
+def test_describe_lane_limit_above_one_state_limit_accepted_when_sums_match(
     run_describe: RunDescribe,
 ) -> None:
     # GIVEN
-    body = """states = ["Backlog", "Done"]
-swimlanes = ["Bug"]
+    body = """states = ["Backlog", "In Progress", "Review", "Done"]
+swimlanes = ["Bug", "Feature"]
 
 [transitions]
-Backlog = "Done"
+Backlog = "In Progress"
+"In Progress" = "Review"
+Review = "Done"
 
 [wip_limits]
-Backlog = {work = 1, wait = 1, lanes = {Bug = {work = 5, wait = 5}}}
+Backlog = {work = inf, wait = 3}
+"In Progress" = {work = 2, wait = 1}
+Review = {work = 2, wait = 1}
 Done = {work = inf, wait = inf}
+
+[lane_limits]
+Bug = {work = 3, wait = 1}
+Feature = {work = 1, wait = 1}
 """
     # WHEN
     result = run_describe(describe_env(), HookResult(0, body, ""))
@@ -207,8 +255,8 @@ def _describe_invalid_case_id(case: DescribeInvalidCase) -> str:
 
 _KEYS_MESSAGE = (
     "invalid describe output: describe output must contain states, "
-    "transitions, and wip_limits, and may contain swimlanes and "
-    "default_lane\n"
+    "transitions, and wip_limits, and may contain swimlanes, "
+    "default_lane, and lane_limits\n"
 )
 
 
@@ -325,187 +373,202 @@ wip_limits = {}
             ),
         ),
         DescribeInvalidCase(
-            case_name="lanes_table_without_swimlanes",
+            case_name="lane_limits_without_swimlanes",
             body="""states = ["Backlog", "Done"]
 
 [transitions]
 Backlog = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3, lanes = {Bug = {work = 1, wait = 1}}}
+Backlog = {work = inf, wait = 3}
 Done = {work = inf, wait = inf}
+
+[lane_limits]
+Bug = {work = 1, wait = 1}
 """,
             expected_output=(
-                "invalid describe output: wip_limits for 'Backlog' has "
-                "lanes but describe declares no swimlanes\n"
+                "invalid describe output: lane_limits requires swimlanes\n"
             ),
         ),
         DescribeInvalidCase(
-            case_name="lanes_table_not_a_table",
-            body="""states = ["Backlog", "Done"]
-swimlanes = ["Bug"]
-
-[transitions]
-Backlog = "Done"
-
-[wip_limits]
-Backlog = {work = inf, wait = 3, lanes = "Bug"}
-Done = {work = inf, wait = inf}
-""",
+            case_name="lane_limits_missing_when_swimlanes_declared",
+            body=LANE_VIEW.replace(
+                "[lane_limits]\nBug = {work = 1, wait = 1}\n"
+                "Feature = {work = 2, wait = 1}\n",
+                "",
+            ),
             expected_output=(
-                "invalid describe output: invalid lanes: 'Backlog' -> 'Bug'\n"
+                "invalid describe output: lane_limits is required when "
+                "swimlanes are declared\n"
             ),
         ),
         DescribeInvalidCase(
-            case_name="lanes_table_undeclared_lane",
-            body="""states = ["Backlog", "Done"]
-swimlanes = ["Bug"]
-
-[transitions]
-Backlog = "Done"
-
-[wip_limits]
-Backlog = {work = inf, wait = 3, lanes = {Feature = {work = 1, wait = 1}}}
-Done = {work = inf, wait = inf}
-""",
+            case_name="lane_limits_not_a_table",
+            body=LANE_VIEW.replace(
+                'default_lane = "Feature"',
+                'default_lane = "Feature"\nlane_limits = "Bug"',
+            ).replace(
+                "[lane_limits]\nBug = {work = 1, wait = 1}\n"
+                "Feature = {work = 2, wait = 1}\n",
+                "",
+            ),
+            expected_output=("invalid describe output: lane_limits must be a table\n"),
+        ),
+        DescribeInvalidCase(
+            case_name="lane_limits_missing_a_lane",
+            body=LANE_VIEW.replace("Feature = {work = 2, wait = 1}\n", ""),
             expected_output=(
-                "invalid describe output: lane in wip_limits for 'Backlog' "
-                "is not in swimlanes: 'Feature'\n"
+                "invalid describe output: lane_limits must contain "
+                "exactly one entry per swimlane\n"
             ),
         ),
         DescribeInvalidCase(
-            case_name="lane_entry_not_a_table",
-            body="""states = ["Backlog", "Done"]
-swimlanes = ["Bug"]
-
-[transitions]
-Backlog = "Done"
-
-[wip_limits]
-Backlog = {work = inf, wait = 3, lanes = {Bug = 1}}
-Done = {work = inf, wait = inf}
-""",
+            case_name="lane_limits_extra_lane",
+            body=LANE_VIEW.replace(
+                "Feature = {work = 2, wait = 1}",
+                "Feature = {work = 2, wait = 1}\nOther = {work = 1, wait = 1}",
+            ),
             expected_output=(
-                "invalid describe output: invalid lanes: 'Backlog' -> 'Bug' 1\n"
+                "invalid describe output: lane_limits must contain "
+                "exactly one entry per swimlane\n"
             ),
         ),
         DescribeInvalidCase(
-            case_name="lane_entry_missing_wait",
-            body="""states = ["Backlog", "Done"]
-swimlanes = ["Bug"]
-
-[transitions]
-Backlog = "Done"
-
-[wip_limits]
-Backlog = {work = inf, wait = 3, lanes = {Bug = {work = 1}}}
-Done = {work = inf, wait = inf}
-""",
+            case_name="lane_limits_entry_not_a_table",
+            body=LANE_VIEW.replace("Bug = {work = 1, wait = 1}", "Bug = 1"),
             expected_output=(
-                "invalid describe output: lanes for 'Backlog' lane 'Bug' "
-                "must contain exactly work and wait\n"
+                "invalid describe output: invalid lane_limits: 'Bug' -> 1\n"
             ),
         ),
         DescribeInvalidCase(
-            case_name="lane_entry_extra_field",
-            body="""states = ["Backlog", "Done"]
-swimlanes = ["Bug"]
-
-[transitions]
-Backlog = "Done"
-
-[wip_limits]
-Backlog = {work = inf, wait = 3, lanes = {Bug = {work = 1, wait = 1, extra = 1}}}
-Done = {work = inf, wait = inf}
-""",
+            case_name="lane_limits_entry_missing_wait",
+            body=LANE_VIEW.replace("Bug = {work = 1, wait = 1}", "Bug = {work = 1}"),
             expected_output=(
-                "invalid describe output: lanes for 'Backlog' lane 'Bug' "
-                "must contain exactly work and wait\n"
+                "invalid describe output: lane_limits for 'Bug' must "
+                "contain exactly work and wait\n"
+            ),
+        ),
+        DescribeInvalidCase(
+            case_name="lane_limits_entry_extra_field",
+            body=LANE_VIEW.replace(
+                "Bug = {work = 1, wait = 1}",
+                "Bug = {work = 1, wait = 1, extra = 1}",
+            ),
+            expected_output=(
+                "invalid describe output: lane_limits for 'Bug' must "
+                "contain exactly work and wait\n"
             ),
         ),
         DescribeInvalidCase(
             case_name="lane_limit_zero",
-            body="""states = ["Backlog", "Done"]
-swimlanes = ["Bug"]
-
-[transitions]
-Backlog = "Done"
-
-[wip_limits]
-Backlog = {work = inf, wait = 3, lanes = {Bug = {work = 0, wait = 1}}}
-Done = {work = inf, wait = inf}
-""",
+            body=LANE_VIEW.replace(
+                "Bug = {work = 1, wait = 1}", "Bug = {work = 0, wait = 1}"
+            ),
             expected_output=(
-                "invalid describe output: invalid wip_limit: 'Backlog' "
-                "-> 'Bug' work 0\n"
+                "invalid describe output: invalid wip_limit: 'Bug' " "-> work 0\n"
             ),
         ),
         DescribeInvalidCase(
             case_name="lane_limit_bool",
-            body="""states = ["Backlog", "Done"]
-swimlanes = ["Bug"]
-
-[transitions]
-Backlog = "Done"
-
-[wip_limits]
-Backlog = {work = inf, wait = 3, lanes = {Bug = {work = true, wait = 1}}}
-Done = {work = inf, wait = inf}
-""",
+            body=LANE_VIEW.replace(
+                "Bug = {work = 1, wait = 1}", "Bug = {work = true, wait = 1}"
+            ),
             expected_output=(
-                "invalid describe output: invalid wip_limit: 'Backlog' "
-                "-> 'Bug' work True\n"
+                "invalid describe output: invalid wip_limit: 'Bug' " "-> work True\n"
             ),
         ),
         DescribeInvalidCase(
             case_name="lane_limit_finite_float",
-            body="""states = ["Backlog", "Done"]
-swimlanes = ["Bug"]
-
-[transitions]
-Backlog = "Done"
-
-[wip_limits]
-Backlog = {work = inf, wait = 3, lanes = {Bug = {work = 1.5, wait = 1}}}
-Done = {work = inf, wait = inf}
-""",
+            body=LANE_VIEW.replace(
+                "Bug = {work = 1, wait = 1}", "Bug = {work = 1.5, wait = 1}"
+            ),
             expected_output=(
-                "invalid describe output: invalid wip_limit: 'Backlog' "
-                "-> 'Bug' work 1.5\n"
+                "invalid describe output: invalid wip_limit: 'Bug' " "-> work 1.5\n"
             ),
         ),
         DescribeInvalidCase(
             case_name="lane_limit_string",
-            body="""states = ["Backlog", "Done"]
-swimlanes = ["Bug"]
-
-[transitions]
-Backlog = "Done"
-
-[wip_limits]
-Backlog = {work = inf, wait = 3, lanes = {Bug = {work = "one", wait = 1}}}
-Done = {work = inf, wait = inf}
-""",
+            body=LANE_VIEW.replace(
+                "Bug = {work = 1, wait = 1}", 'Bug = {work = "one", wait = 1}'
+            ),
             expected_output=(
-                "invalid describe output: invalid wip_limit: 'Backlog' "
-                "-> 'Bug' work 'one'\n"
+                "invalid describe output: invalid wip_limit: 'Bug' " "-> work 'one'\n"
             ),
         ),
         DescribeInvalidCase(
-            case_name="wip_entry_extra_field_with_lanes",
-            body="""states = ["Backlog", "Done"]
-swimlanes = ["Bug"]
-
-[transitions]
-Backlog = "Done"
-
-[wip_limits]
-Backlog = {work = inf, wait = 3, lanes = {Bug = {work = 1, wait = 1}}, extra = 1}
-Done = {work = inf, wait = inf}
-""",
+            case_name="lane_limit_inf",
+            body=LANE_VIEW.replace(
+                "Bug = {work = 1, wait = 1}", "Bug = {work = inf, wait = 1}"
+            ),
+            expected_output=(
+                "invalid describe output: wip_limit must be finite when "
+                "swimlanes are declared: 'Bug' -> work\n"
+            ),
+        ),
+        DescribeInvalidCase(
+            case_name="working_state_work_inf_with_lanes",
+            body=LANE_VIEW.replace(
+                '"In Progress" = {work = 3, wait = 2}',
+                '"In Progress" = {work = inf, wait = 2}',
+            ),
+            expected_output=(
+                "invalid describe output: wip_limit must be finite when "
+                "swimlanes are declared: 'In Progress' -> work\n"
+            ),
+        ),
+        DescribeInvalidCase(
+            case_name="working_state_wait_inf_with_lanes",
+            body=LANE_VIEW.replace(
+                '"In Progress" = {work = 3, wait = 2}',
+                '"In Progress" = {work = 3, wait = inf}',
+            ),
+            expected_output=(
+                "invalid describe output: wip_limit must be finite when "
+                "swimlanes are declared: 'In Progress' -> wait\n"
+            ),
+        ),
+        DescribeInvalidCase(
+            case_name="lane_work_sum_mismatch",
+            body=LANE_VIEW.replace(
+                "Bug = {work = 1, wait = 1}", "Bug = {work = 2, wait = 1}"
+            ),
+            expected_output=(
+                "invalid describe output: sum of lane work limits (4) "
+                "must equal sum of working-state work limits (3)\n"
+            ),
+        ),
+        DescribeInvalidCase(
+            case_name="lane_wait_sum_mismatch",
+            body=LANE_VIEW.replace(
+                "Feature = {work = 2, wait = 1}",
+                "Feature = {work = 2, wait = 2}",
+            ),
+            expected_output=(
+                "invalid describe output: sum of lane wait limits (3) "
+                "must equal sum of working-state wait limits (2)\n"
+            ),
+        ),
+        DescribeInvalidCase(
+            case_name="wip_entry_with_lanes_table_rejected",
+            body=LANE_VIEW.replace(
+                '"In Progress" = {work = 3, wait = 2}',
+                '"In Progress" = {work = 3, wait = 2, '
+                "lanes = {Bug = {work = 1, wait = 1}}}",
+            ),
+            expected_output=(
+                "invalid describe output: wip_limits for 'In Progress' "
+                "must contain exactly work and wait\n"
+            ),
+        ),
+        DescribeInvalidCase(
+            case_name="wip_entry_extra_field",
+            body=LANE_VIEW.replace(
+                "Backlog = {work = inf, wait = 3}",
+                "Backlog = {work = inf, wait = 3, extra = 1}",
+            ),
             expected_output=(
                 "invalid describe output: wip_limits for 'Backlog' must "
-                "contain exactly work and wait, with optional lanes\n"
+                "contain exactly work and wait\n"
             ),
         ),
     ],
@@ -672,14 +735,14 @@ def _count_lane_case_id(case: CountLaneCase) -> str:
             expected_exit_code=0,
         ),
         CountLaneCase(
-            case_name="state_without_lanes_table_two_line_count_rejected",
+            case_name="first_state_two_line_count_rejected",
             state="Backlog",
             describe_stdout=LANE_VIEW,
             count_stdout="wait = 2\nwork = 3\n",
             expected_exit_code=2,
         ),
         CountLaneCase(
-            case_name="state_without_lanes_table_full_breakdown_accepted",
+            case_name="first_state_full_breakdown_accepted",
             state="Backlog",
             describe_stdout=LANE_VIEW,
             count_stdout=LANE_COUNT,
@@ -888,19 +951,6 @@ RunLaneCanTransition = Callable[
     LaneTransitionRun,
 ]
 
-UNCAPPED_LANE_VIEW = """states = ["Backlog", "In Progress", "Done"]
-swimlanes = ["Bug", "Feature"]
-
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
-
-[wip_limits]
-Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2, lanes = {Bug = {work = 1, wait = 1}}}
-Done = {work = inf, wait = inf}
-"""
-
 
 def lane_count(
     wait: int,
@@ -1082,8 +1132,7 @@ def _lane_transition_refusal_case_id(case: LaneTransitionRefusalCase) -> str:
             count_stdout=lane_count(1, 1, 1, 0, 0, 0),
             get_lane_result=HookResult(0, "Bug\n", ""),
             expected_output=(
-                "transition is not allowed: lane 'Bug' is at its wait "
-                "limit in 'In Progress'\n"
+                "transition is not allowed: lane 'Bug' is at its wait limit\n"
             ),
             expected_get_lane_calls=1,
         ),
@@ -1172,72 +1221,6 @@ def test_transition_lane_work_full_waits_without_system_move(
     assert run.result.output == "ticket-1\n"
     assert run.called_hooks.count("fake-transition") == 1
     assert "fake-system-move" not in run.called_hooks
-
-
-EXPLICIT_INF_LANE_VIEW = """states = ["Backlog", "In Progress", "Done"]
-swimlanes = ["Bug", "Feature"]
-
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
-
-[wip_limits]
-Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2, lanes = {Bug = {work = inf, wait = inf}, Feature = {work = inf, wait = inf}}}
-Done = {work = inf, wait = inf}
-"""
-
-
-class UncappedLaneCase(NamedTuple):
-    case_name: str
-    describe_stdout: str
-    count_stdout: str
-    lane: str
-
-
-def _uncapped_lane_case_id(case: UncappedLaneCase) -> str:
-    return case.case_name
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        UncappedLaneCase(
-            case_name="absent_from_lanes_table",
-            describe_stdout=UNCAPPED_LANE_VIEW,
-            count_stdout=lane_count(1, 1, 0, 0, 99, 99),
-            lane="Feature",
-        ),
-        UncappedLaneCase(
-            case_name="explicit_inf_limits",
-            describe_stdout=EXPLICIT_INF_LANE_VIEW,
-            count_stdout=lane_count(1, 1, 99, 99, 99, 99),
-            lane="Bug",
-        ),
-    ],
-    ids=_uncapped_lane_case_id,
-)
-def test_transition_uncapped_lane_moves_despite_lane_counts(
-    run_lane_transition: RunLaneTransition, case: UncappedLaneCase
-) -> None:
-    # WHEN
-    run = run_lane_transition(
-        "ticket-1",
-        "In Progress",
-        "token-1",
-        lane_transition_env(),
-        HookResult(0, "Backlog\n", ""),
-        HookResult(0, case.describe_stdout, ""),
-        HookResult(0, case.count_stdout, ""),
-        HookResult(0, case.lane + "\n", ""),
-        HookResult(0, "ticket-1\n", ""),
-        HookResult(0, "ticket-1\n", ""),
-    )
-    # THEN
-    assert run.result.exception is None
-    assert run.result.exit_code == 0
-    assert run.result.output == "ticket-1\n"
-    assert run.called_hooks.count("fake-system-move") == 1
 
 
 class GetLaneFailureCase(NamedTuple):
@@ -1423,6 +1406,7 @@ def test_transition_default_lane_past_first_state_moves(
     assert run.result.output == "ticket-1\n"
     assert run.called_hooks.count("fake-transition") == 1
     assert run.called_hooks.count("fake-system-move") == 1
+    assert "fake-get-lane" not in run.called_hooks
 
 
 def test_transition_without_default_lane_moves_from_first_state(
@@ -1859,6 +1843,9 @@ def test_pull_undeclared_lane_stops_sweep_with_earlier_moves_standing(
         "ticket-done\n" "get-lane hook returned a lane not in describe: 'Other'\n"
     )
     assert run.moved == ("ticket-done",)
+    # Only ticket-bad fetches a lane; the pull into the
+    # terminal state fetches none.
+    assert run.called_hooks.count("fake-get-lane") == 1
 
 
 def test_pull_lane_free_backend_never_calls_get_lane(
@@ -2129,9 +2116,7 @@ def _lane_adopt_refusal_case_id(case: LaneAdoptRefusalCase) -> str:
             count_stdout=lane_count(0, 1, 0, 1, 0, 0),
             get_lane_hook_set=True,
             get_lane_result=HookResult(0, "Bug\n", ""),
-            expected_output=(
-                "adopt refused: lane 'Bug' is at its work limit in " "'In Progress'\n"
-            ),
+            expected_output="adopt refused: lane 'Bug' is at its work limit\n",
             expected_get_lane_calls=1,
             expected_count_calls=1,
         ),
@@ -2194,6 +2179,26 @@ def _lane_adopt_refusal_case_id(case: LaneAdoptRefusalCase) -> str:
             get_lane_hook_set=True,
             get_lane_result=HookResult(0, "Feature\n", ""),
             expected_output="adopt refused: ticket cannot start in the default lane\n",
+            expected_get_lane_calls=1,
+            expected_count_calls=1,
+        ),
+        LaneAdoptRefusalCase(
+            case_name="terminal_default_lane_cannot_start",
+            get_state_stdout="Done\n",
+            count_stdout=lane_count(0, 0, 0, 0, 0, 0),
+            get_lane_hook_set=True,
+            get_lane_result=HookResult(0, "Feature\n", ""),
+            expected_output="adopt refused: ticket cannot start in the default lane\n",
+            expected_get_lane_calls=1,
+            expected_count_calls=1,
+        ),
+        LaneAdoptRefusalCase(
+            case_name="terminal_no_lane_reported",
+            get_state_stdout="Done\n",
+            count_stdout=lane_count(0, 0, 0, 0, 0, 0),
+            get_lane_hook_set=True,
+            get_lane_result=HookResult(1, "", ""),
+            expected_output="adopt refused: ticket reports no lane\n",
             expected_get_lane_calls=1,
             expected_count_calls=1,
         ),
@@ -2322,4 +2327,399 @@ Done = {work = inf, wait = inf}
     assert run.adopt_env == {
         "WORKPULL_TICKET": "ticket-1",
         "WORKPULL_TO_STATE": "In Progress",
+    }
+
+
+NO_WORKING_LANE_VIEW = """states = ["Backlog", "Done"]
+swimlanes = ["Bug", "Feature"]
+default_lane = "Feature"
+
+[transitions]
+Backlog = "Done"
+
+[wip_limits]
+Backlog = {work = inf, wait = 3}
+Done = {work = inf, wait = inf}
+
+[lane_limits]
+Bug = {work = 1, wait = 1}
+Feature = {work = 1, wait = 1}
+"""
+
+
+def _multi_count_by_state(in_progress: str, review: str) -> dict[str, HookResult]:
+    return {
+        "Backlog": HookResult(0, lane_count(0, 0, 0, 0, 0, 0), ""),
+        "In Progress": HookResult(0, in_progress, ""),
+        "Review": HookResult(0, review, ""),
+        "Done": HookResult(0, lane_count(0, 0, 0, 0, 0, 0), ""),
+    }
+
+
+def _run_multi_transition(
+    runner: CliRunner,
+    current_state: str,
+    to_state: str,
+    count_by_state: dict[str, HookResult],
+    lane: str,
+) -> LaneTransitionRun:
+    env = lane_transition_env()
+    called_hooks: list[str] = []
+
+    def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+        called_hooks.append(hook)
+        if hook == "fake-get-state":
+            if hook_env != {"WORKPULL_TICKET": "ticket-1"}:
+                return HookResult(1, "", "")
+            return HookResult(0, current_state + "\n", "")
+        if hook == "fake-describe":
+            if hook_env != {}:
+                return HookResult(1, "", "")
+            return HookResult(0, MULTI_LANE_VIEW, "")
+        if hook == "fake-count":
+            if set(hook_env) != {"WORKPULL_STATE"}:
+                return HookResult(1, "", "")
+            return count_by_state[hook_env["WORKPULL_STATE"]]
+        if hook == "fake-get-lane":
+            if hook_env != {"WORKPULL_TICKET": "ticket-1"}:
+                return HookResult(1, "", "")
+            return HookResult(0, lane + "\n", "")
+        if hook == "fake-transition":
+            if hook_env != {
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TO_STATE": to_state,
+                "WORKPULL_TOKEN": "token-1",
+            }:
+                return HookResult(1, "", "")
+            return HookResult(0, "ticket-1\n", "")
+        if hook == "fake-system-move":
+            if hook_env != {
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TO_STATE": to_state,
+            }:
+                return HookResult(1, "", "")
+            return HookResult(0, "ticket-1\n", "")
+        return HookResult(1, "", "")
+
+    result = runner.invoke(
+        cli,
+        ["transition", "ticket-1", to_state, "token-1"],
+        env=env,
+        obj={"run_hook": _fake_run_hook},
+    )
+    return LaneTransitionRun(result=result, called_hooks=tuple(called_hooks))
+
+
+def test_transition_lane_wait_total_blocks_across_states(
+    runner: CliRunner,
+) -> None:
+    # WHEN
+    run = _run_multi_transition(
+        runner,
+        "Backlog",
+        "In Progress",
+        _multi_count_by_state(
+            lane_count(0, 0, 0, 0, 0, 0),
+            lane_count(1, 0, 1, 0, 0, 0),
+        ),
+        "Bug",
+    )
+    # THEN
+    assert run.result.exit_code == 2
+    assert run.result.output == (
+        "transition is not allowed: lane 'Bug' is at its wait limit\n"
+    )
+    assert "fake-transition" not in run.called_hooks
+
+
+def test_transition_waits_when_lane_work_total_full_in_other_state(
+    runner: CliRunner,
+) -> None:
+    # WHEN
+    run = _run_multi_transition(
+        runner,
+        "Backlog",
+        "In Progress",
+        _multi_count_by_state(
+            lane_count(0, 0, 0, 0, 0, 0),
+            lane_count(0, 1, 0, 1, 0, 0),
+        ),
+        "Bug",
+    )
+    # THEN
+    assert run.result.exception is None
+    assert run.result.exit_code == 0
+    assert run.result.output == "ticket-1\n"
+    assert run.called_hooks.count("fake-transition") == 1
+    assert "fake-system-move" not in run.called_hooks
+
+
+def test_transition_working_to_working_moves_immediately_at_lane_limit(
+    runner: CliRunner,
+) -> None:
+    # WHEN
+    run = _run_multi_transition(
+        runner,
+        "In Progress",
+        "Review",
+        _multi_count_by_state(
+            lane_count(0, 1, 0, 1, 0, 0),
+            lane_count(0, 0, 0, 0, 0, 0),
+        ),
+        "Bug",
+    )
+    # THEN
+    assert run.result.exception is None
+    assert run.result.exit_code == 0
+    assert run.result.output == "ticket-1\n"
+    assert run.called_hooks.count("fake-transition") == 1
+    assert run.called_hooks.count("fake-system-move") == 1
+
+
+def test_transition_into_terminal_state_needs_no_lane(
+    run_lane_transition: RunLaneTransition,
+) -> None:
+    # WHEN
+    run = run_lane_transition(
+        "ticket-1",
+        "Done",
+        "token-1",
+        lane_transition_env(),
+        HookResult(0, "In Progress\n", ""),
+        HookResult(0, LANE_VIEW, ""),
+        HookResult(0, lane_count(0, 0, 0, 0, 0, 0), ""),
+        HookResult(1, "", ""),
+        HookResult(0, "ticket-1\n", ""),
+        HookResult(0, "ticket-1\n", ""),
+    )
+    # THEN
+    assert run.result.exception is None
+    assert run.result.exit_code == 0
+    assert run.result.output == "ticket-1\n"
+    assert "fake-get-lane" not in run.called_hooks
+    assert run.called_hooks.count("fake-system-move") == 1
+
+
+def test_transition_out_of_first_state_into_terminal_checks_default_lane(
+    run_lane_transition: RunLaneTransition,
+) -> None:
+    # WHEN
+    run = run_lane_transition(
+        "ticket-1",
+        "Done",
+        "token-1",
+        lane_transition_env(),
+        HookResult(0, "Backlog\n", ""),
+        HookResult(0, NO_WORKING_LANE_VIEW, ""),
+        HookResult(0, lane_count(0, 0, 0, 0, 0, 0), ""),
+        HookResult(0, "Feature\n", ""),
+        HookResult(0, "ticket-1\n", ""),
+        HookResult(0, "ticket-1\n", ""),
+    )
+    # THEN
+    assert run.result.exit_code == 2
+    assert run.result.output == (
+        "transition is not allowed: ticket cannot start in the default lane\n"
+    )
+    assert run.called_hooks.count("fake-get-lane") == 1
+    assert "fake-transition" not in run.called_hooks
+
+
+def test_pull_already_counted_candidate_moves_at_lane_limit(
+    run_lane_pull: RunLanePull,
+) -> None:
+    # GIVEN
+    counts = _multi_count_by_state(
+        lane_count(0, 1, 0, 1, 0, 0),
+        lane_count(1, 0, 0, 0, 0, 0),
+    )
+    waiting = {
+        "Backlog": HookResult(0, "tickets = []\n", ""),
+        "In Progress": HookResult(0, "tickets = []\n", ""),
+        "Review": HookResult(0, 'tickets = ["ticket-bug"]\n', ""),
+        "Done": HookResult(0, "tickets = []\n", ""),
+    }
+    # WHEN
+    run = run_lane_pull(
+        lane_pull_env(),
+        HookResult(0, MULTI_LANE_VIEW, ""),
+        counts,
+        waiting,
+        {"ticket-bug": HookResult(0, "Bug\n", "")},
+    )
+    # THEN
+    assert run.result.exception is None
+    assert run.result.exit_code == 0
+    assert run.result.output == "ticket-bug\n"
+    assert run.moved == ("ticket-bug",)
+
+
+def test_pull_skips_lane_whose_total_is_full_in_other_state(
+    run_lane_pull: RunLanePull,
+) -> None:
+    # GIVEN
+    counts = _multi_count_by_state(
+        lane_count(2, 0, 0, 0, 0, 0),
+        lane_count(0, 1, 0, 1, 0, 0),
+    )
+    waiting = {
+        "Backlog": HookResult(0, "tickets = []\n", ""),
+        "In Progress": HookResult(
+            0, 'tickets = ["ticket-bug", "ticket-feature"]\n', ""
+        ),
+        "Review": HookResult(0, "tickets = []\n", ""),
+        "Done": HookResult(0, "tickets = []\n", ""),
+    }
+    # WHEN
+    run = run_lane_pull(
+        lane_pull_env(),
+        HookResult(0, MULTI_LANE_VIEW, ""),
+        counts,
+        waiting,
+        {
+            "ticket-bug": HookResult(0, "Bug\n", ""),
+            "ticket-feature": HookResult(0, "Feature\n", ""),
+        },
+    )
+    # THEN
+    assert run.result.exception is None
+    assert run.result.exit_code == 0
+    assert run.result.output == "ticket-feature\n"
+    assert run.moved == ("ticket-feature",)
+
+
+def test_pull_into_working_state_without_predecessors_checks_lane_total(
+    run_lane_pull: RunLanePull,
+) -> None:
+    # GIVEN
+    view = """states = ["Backlog", "In Progress", "Done"]
+swimlanes = ["Bug"]
+
+[transitions]
+"In Progress" = "Done"
+
+[wip_limits]
+Backlog = {work = inf, wait = 3}
+"In Progress" = {work = 2, wait = 1}
+Done = {work = inf, wait = inf}
+
+[lane_limits]
+Bug = {work = 2, wait = 1}
+"""
+    counts = {
+        "Backlog": HookResult(
+            0, 'wait = 0\nwork = 0\nlanes = {"Bug" = {work = 0, wait = 0}}\n', ""
+        ),
+        "In Progress": HookResult(
+            0, 'wait = 1\nwork = 1\nlanes = {"Bug" = {work = 2, wait = 0}}\n', ""
+        ),
+        "Done": HookResult(
+            0, 'wait = 0\nwork = 0\nlanes = {"Bug" = {work = 0, wait = 0}}\n', ""
+        ),
+    }
+    waiting = {
+        "Backlog": HookResult(0, "tickets = []\n", ""),
+        "In Progress": HookResult(0, 'tickets = ["ticket-1"]\n', ""),
+        "Done": HookResult(0, "tickets = []\n", ""),
+    }
+    # WHEN
+    run = run_lane_pull(
+        lane_pull_env(),
+        HookResult(0, view, ""),
+        counts,
+        waiting,
+        {"ticket-1": HookResult(0, "Bug\n", "")},
+    )
+    # THEN
+    assert run.result.exception is None
+    assert run.result.exit_code == 0
+    assert run.result.output == ""
+    assert run.moved == ()
+
+
+def _run_multi_adopt(
+    runner: CliRunner,
+    target_state: str,
+    count_by_state: dict[str, HookResult],
+    lane: str,
+) -> LaneAdoptRun:
+    env = lane_adopt_env()
+    called_hooks: list[str] = []
+    captured_env: dict[str, str] = {}
+
+    def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+        called_hooks.append(hook)
+        if hook == "fake-get-state":
+            if hook_env != {"WORKPULL_TICKET": "ticket-1"}:
+                return HookResult(1, "", "")
+            return HookResult(0, target_state + "\n", "")
+        if hook == "fake-describe":
+            if hook_env != {}:
+                return HookResult(1, "", "")
+            return HookResult(0, MULTI_LANE_VIEW, "")
+        if hook == "fake-count":
+            if set(hook_env) != {"WORKPULL_STATE"}:
+                return HookResult(1, "", "")
+            return count_by_state[hook_env["WORKPULL_STATE"]]
+        if hook == "fake-get-lane":
+            if hook_env != {"WORKPULL_TICKET": "ticket-1"}:
+                return HookResult(1, "", "")
+            return HookResult(0, lane + "\n", "")
+        if hook == "fake-adopt":
+            captured_env.update(hook_env)
+            if hook_env.get("WORKPULL_TICKET") != "ticket-1":
+                return HookResult(1, "", "")
+            return HookResult(0, "ticket-1\n", "")
+        return HookResult(1, "", "")
+
+    result = runner.invoke(
+        cli, ["adopt", "ticket-1"], env=env, obj={"run_hook": _fake_run_hook}
+    )
+    return LaneAdoptRun(
+        result=result,
+        called_hooks=tuple(called_hooks),
+        adopt_env=dict(captured_env),
+    )
+
+
+def test_adopt_into_working_state_blocked_by_lane_total_from_other_state(
+    runner: CliRunner,
+) -> None:
+    # WHEN
+    run = _run_multi_adopt(
+        runner,
+        "Review",
+        _multi_count_by_state(
+            lane_count(0, 1, 0, 1, 0, 0),
+            lane_count(0, 0, 0, 0, 0, 0),
+        ),
+        "Bug",
+    )
+    # THEN
+    assert run.result.exit_code == 2
+    assert run.result.output == "adopt refused: lane 'Bug' is at its work limit\n"
+    assert "fake-adopt" not in run.called_hooks
+    assert run.adopt_env == {}
+
+
+def test_adopt_into_terminal_state_skips_lane_total_check(
+    runner: CliRunner,
+) -> None:
+    # WHEN
+    run = _run_multi_adopt(
+        runner,
+        "Done",
+        _multi_count_by_state(
+            lane_count(0, 1, 0, 1, 0, 0),
+            lane_count(0, 0, 0, 0, 0, 0),
+        ),
+        "Bug",
+    )
+    # THEN
+    assert run.result.exception is None
+    assert run.result.exit_code == 0
+    assert run.result.output == "ticket-1\n"
+    assert run.adopt_env == {
+        "WORKPULL_TICKET": "ticket-1",
+        "WORKPULL_TO_STATE": "Done",
     }
