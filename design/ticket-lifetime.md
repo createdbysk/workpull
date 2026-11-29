@@ -5,7 +5,7 @@ in the past tense, in the ubiquitous language of
 requirements 004 to 008: state, claim, pull, WIP limit,
 wait state, priority. A signal is not a state. There are
 no colors and no signals on a ticket. A ticket has a
-state, a claim, and a priority, and nothing else.
+state, a claim, a priority, and a lane, and nothing else.
 Claim is a mutex, not a move. Readiness to move is a
 wait state, a separate state, not a color.
 

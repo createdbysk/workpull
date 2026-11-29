@@ -60,6 +60,6 @@ not load a document for a later step while you are on an earlier one.
 
 The available commands are describe, claim-ticket, adopt,
 prioritize, get-state, count, can-transition, transition,
-release, discard, and pull. Do not use ready, and do not
-invent its command, until its requirement, design, and
-implementation documents exist.
+release, discard, pull, and set-lane. Do not use ready,
+and do not invent its command, until its requirement,
+design, and implementation documents exist.

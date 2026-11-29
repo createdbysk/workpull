@@ -3,8 +3,8 @@
 ## Requirement
 
 There are no colors and no signals on a ticket. A ticket
-has a state, a claim, and a priority, and nothing else.
-Readiness to move is a state, not a color.
+has a state, a claim, a priority, and a lane, and nothing
+else. Readiness to move is a state, not a color.
 
 ## Wait states
 

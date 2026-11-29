@@ -6,12 +6,13 @@ states and transitions. Workpull never assumes them.
 
 ## Current scope
 
-The CLI has eleven commands: `describe`, `claim-ticket`,
+The CLI has twelve commands: `describe`, `claim-ticket`,
 `adopt`, `prioritize`, `get-state`, `count`, `can-transition`,
-`transition`, `release`, `discard`, and `pull`. `describe`
-returns a backend's states and transitions as TOML. `pull`
-sweeps the whole board, moving waiting tickets into open
-slots, downstream first. Do not invent commands beyond these.
+`transition`, `release`, `discard`, `pull`, and `set-lane`.
+`describe` returns a backend's states and transitions as
+TOML. `pull` sweeps the whole board, moving waiting tickets
+into open slots, downstream first. Do not invent commands
+beyond these.
 
 ## Install
 
@@ -75,11 +76,14 @@ network call and no token, and it is not a live backend adapter.
 Write a hook command and set it in the environment, for example
 `DESCRIBE_HOOK`. Hook commands are in canonical POSIX form, on
 every platform: POSIX quoting, forward slashes for paths.
-The hook's stdout must be TOML with exactly
+The hook's stdout must be TOML with
 `states`, a non-empty list of unique state names, a `[transitions]`
 table mapping each transition state to a later state in that list,
 and a `[wip_limits]` table with one entry per non-terminal state:
 a positive integer for a finite limit, or `inf` for unlimited.
+It may also carry a `swimlanes` list, a `default_lane`, and
+per-lane limits inside a state's `wip_limits` entry; see
+`design/022-swimlanes.md`.
 Terminal states are not listed; they are unlimited by definition.
 State names use letters, digits, space, hyphen, or underscore
 only. A state with no outgoing transition is terminal.
