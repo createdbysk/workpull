@@ -49,6 +49,7 @@ def test_top_level_help_lists_commands(
               prioritize    Move a ticket to a new priority.
               pull          Pull waiting tickets into open slots.
               release       Release a ticket's claim.
+              set-lane      Set a ticket's lane.
               transition    Move a ticket to a wait state.
             """),
     }

@@ -318,7 +318,7 @@ def test_adopt_in_progress_issue_enters_label_state() -> None:
     )
     assert backend.get_state(store, "2") == "In Progress"
     assert backend.count_state(store, "In Progress") == backend.StateCount(
-        wait=0, work=1
+        wait=0, work=1, lanes=()
     )
     claim = backend.claim_ticket(store, "In Progress")
     assert claim.ticket == "2"
@@ -422,7 +422,7 @@ def test_count_and_get_state_of_label_only_issue() -> None:
     # WHEN / THEN
     assert backend.get_state(store, "1") == "In Progress"
     assert backend.count_state(store, "In Progress") == backend.StateCount(
-        wait=0, work=0
+        wait=0, work=0, lanes=()
     )
 
 
@@ -628,9 +628,11 @@ def test_transition_writes_waiting_for_and_ends_claim() -> None:
     assert issue is not None
     assert issue.labels == ("workpull:Backlog",)
     assert backend.get_state(store, "1") == "In Progress"
-    assert backend.count_state(store, "Backlog") == backend.StateCount(wait=0, work=1)
+    assert backend.count_state(store, "Backlog") == backend.StateCount(
+        wait=0, work=1, lanes=()
+    )
     assert backend.count_state(store, "In Progress") == backend.StateCount(
-        wait=1, work=0
+        wait=1, work=0, lanes=()
     )
 
 
@@ -652,7 +654,7 @@ def test_system_move_swaps_label_and_clears_waiting() -> None:
     )
     assert backend.get_state(store, "1") == "In Progress"
     assert backend.count_state(store, "In Progress") == backend.StateCount(
-        wait=0, work=1
+        wait=0, work=1, lanes=()
     )
 
 
@@ -692,7 +694,9 @@ def test_discard_removes_record_and_label_together() -> None:
     assert issue is not None
     assert issue.labels == ()
     assert issue.body == "Body of 1"
-    assert backend.count_state(store, "Backlog") == backend.StateCount(wait=0, work=0)
+    assert backend.count_state(store, "Backlog") == backend.StateCount(
+        wait=0, work=0, lanes=()
+    )
     with pytest.raises(backend.AdapterFailure):
         backend.get_state(store, "1")
     with pytest.raises(backend.AdapterFailure):
@@ -1132,6 +1136,10 @@ def test_http_closed_adopted_issue_drops_out_of_list_operations() -> None:
 
     def handler(request: urllib.request.Request) -> bytes:
         parsed = urllib.parse.urlparse(request.full_url)
+        if parsed.path.endswith("/contents/workpull.toml"):
+            return json.dumps(
+                {"content": base64.b64encode(CONFIG.encode()).decode()}
+            ).encode()
         if parsed.path.endswith("/issues"):
             query = urllib.parse.parse_qs(parsed.query)
             visible = [
@@ -1145,7 +1153,9 @@ def test_http_closed_adopted_issue_drops_out_of_list_operations() -> None:
     store, _transport = make_http_store(handler)
     # WHEN / THEN
     assert store.get_issue("4") is not None
-    assert backend.count_state(store, "Backlog") == backend.StateCount(wait=0, work=0)
+    assert backend.count_state(store, "Backlog") == backend.StateCount(
+        wait=0, work=0, lanes=()
+    )
     assert backend.list_waiting(store, "In Progress") == ()
     with pytest.raises(backend.AdapterFailure):
         backend.claim_ticket(store, "Backlog")
@@ -1283,3 +1293,500 @@ def test_hook_script_adopt_via_subprocess(
     assert first.stdout == "1\n"
     assert second.returncode == 1
     assert second.stdout == ""
+
+
+CONFIG_LANES = (
+    'states = ["Backlog", "In Progress", "Done"]\n'
+    'swimlanes = ["Bug", "Feature"]\n'
+    'default_lane = "Feature"\n'
+    "\n"
+    "[transitions]\n"
+    'Backlog = "In Progress"\n'
+    '"In Progress" = "Done"\n'
+    "\n"
+    "[wip_limits]\n"
+    "Backlog = {work = inf, wait = inf}\n"
+    '"In Progress" = {work = 3, wait = inf, lanes = '
+    "{Bug = {work = 1, wait = inf}, Feature = {work = 2, wait = inf}}}\n"
+    "Done = {work = inf, wait = inf}\n"
+)
+
+CONFIG_LANES_NO_DEFAULT = CONFIG_LANES.replace('default_lane = "Feature"\n', "")
+
+
+def make_lane_store(numbers: list[str], config: str) -> FakeGithubStore:
+    return FakeGithubStore(
+        config,
+        [
+            backend.Issue(number=number, body=f"Body of {number}", labels=())
+            for number in numbers
+        ],
+    )
+
+
+def adopted_issue(
+    number: str,
+    labels: tuple[str, ...],
+    key: str,
+    waiting_for: str | None,
+) -> backend.Issue:
+    return backend.Issue(
+        number=number,
+        body=backend.render_body(
+            f"Body of {number}",
+            backend.Record(key=key, waiting_for=waiting_for, token_hash=None),
+        ),
+        labels=labels,
+    )
+
+
+def test_get_lane_reads_lane_label() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_LANES,
+        [
+            adopted_issue(
+                "1",
+                ("workpull:Backlog", "workpull-lane:Bug"),
+                "5",
+                None,
+            )
+        ],
+    )
+    # WHEN / THEN
+    assert backend.get_lane(store, "1") == "Bug"
+    issue = store.get_issue("1")
+    assert issue is not None
+    assert backend.lane_of(issue) == "Bug"
+
+
+def test_get_lane_unlabeled_returns_default_lane() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_LANES,
+        [adopted_issue("1", ("workpull:Backlog",), "5", None)],
+    )
+    # WHEN / THEN
+    assert backend.get_lane(store, "1") == "Feature"
+
+
+def test_get_lane_unlabeled_without_default_fails() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_LANES_NO_DEFAULT,
+        [adopted_issue("1", ("workpull:Backlog",), "5", None)],
+    )
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.get_lane(store, "1")
+
+
+def test_get_lane_label_only_issue_before_adopt() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_LANES,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull:In Progress", "workpull-lane:Bug"),
+            )
+        ],
+    )
+    # WHEN / THEN
+    assert backend.get_lane(store, "1") == "Bug"
+    assert backend.get_state(store, "1") == "In Progress"
+
+
+def test_get_lane_unknown_issue_fails() -> None:
+    # GIVEN
+    store = make_lane_store(["1"], CONFIG_LANES)
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.get_lane(store, "9")
+
+
+def test_lane_label_does_not_read_as_state_label() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_LANES,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull-lane:Bug", "workpull:Backlog"),
+            )
+        ],
+    )
+    # WHEN / THEN
+    issue = store.get_issue("1")
+    assert issue is not None
+    assert backend.state_of(issue) == "Backlog"
+    assert backend.lane_of(issue) == "Bug"
+
+
+def test_count_groups_by_lane_with_default_for_unlabeled() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_LANES,
+        [
+            adopted_issue(
+                "1", ("workpull:In Progress", "workpull-lane:Bug"), "5", None
+            ),
+            adopted_issue(
+                "2", ("workpull:In Progress", "workpull-lane:Feature"), "6", None
+            ),
+            adopted_issue(
+                "3",
+                ("workpull:Backlog", "workpull-lane:Bug"),
+                "7",
+                "In Progress",
+            ),
+            adopted_issue("4", ("workpull:In Progress",), "8", None),
+            adopted_issue(
+                "5", ("workpull:In Progress", "workpull-lane:Other"), "9", None
+            ),
+        ],
+    )
+    # WHEN / THEN
+    assert backend.count_state(store, "In Progress") == backend.StateCount(
+        wait=1,
+        work=4,
+        lanes=(
+            backend.LaneCount(lane="Bug", wait=1, work=1),
+            backend.LaneCount(lane="Feature", wait=0, work=2),
+        ),
+    )
+    assert backend.count_state(store, "Backlog") == backend.StateCount(
+        wait=0,
+        work=1,
+        lanes=(
+            backend.LaneCount(lane="Bug", wait=0, work=1),
+            backend.LaneCount(lane="Feature", wait=0, work=0),
+        ),
+    )
+
+
+def test_count_lane_free_config_has_no_breakdown() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None)
+    # WHEN / THEN
+    assert backend.count_state(store, "Backlog") == backend.StateCount(
+        wait=0, work=1, lanes=()
+    )
+
+
+def test_adopt_applies_default_lane_label_when_unlabeled() -> None:
+    # GIVEN
+    store = make_lane_store(["1"], CONFIG_LANES)
+    # WHEN
+    adopted = backend.adopt_ticket(store, "1", None)
+    issue = store.get_issue("1")
+    # THEN
+    assert adopted == "1"
+    assert issue is not None
+    assert issue.labels == ("workpull:Backlog", "workpull-lane:Feature")
+    assert backend.get_lane(store, "1") == "Feature"
+
+
+def test_adopt_keeps_existing_lane_label() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_LANES,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull-lane:Bug",),
+            )
+        ],
+    )
+    # WHEN
+    backend.adopt_ticket(store, "1", None)
+    issue = store.get_issue("1")
+    # THEN
+    assert issue is not None
+    assert issue.labels == ("workpull-lane:Bug", "workpull:Backlog")
+    assert backend.get_lane(store, "1") == "Bug"
+
+
+def test_adopt_without_default_lane_adds_no_lane_label() -> None:
+    # GIVEN
+    store = make_lane_store(["1"], config=CONFIG_LANES_NO_DEFAULT)
+    # WHEN
+    backend.adopt_ticket(store, "1", None)
+    issue = store.get_issue("1")
+    # THEN
+    assert issue is not None
+    assert issue.labels == ("workpull:Backlog",)
+    with pytest.raises(backend.AdapterFailure):
+        backend.get_lane(store, "1")
+
+
+def test_adopt_in_progress_applies_default_lane_label() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_LANES,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull:In Progress",),
+            )
+        ],
+    )
+    # WHEN
+    backend.adopt_ticket(store, "1", "In Progress")
+    issue = store.get_issue("1")
+    # THEN
+    assert issue is not None
+    assert issue.labels == ("workpull:In Progress", "workpull-lane:Feature")
+
+
+def test_discard_removes_lane_label_with_state_label() -> None:
+    # GIVEN
+    store = make_lane_store(["1"], CONFIG_LANES)
+    backend.adopt_ticket(store, "1", None)
+    claim = backend.claim_ticket(store, "Backlog")
+    # WHEN
+    discarded = backend.discard_ticket(store, "1", claim.token)
+    issue = store.get_issue("1")
+    # THEN
+    assert discarded == "1"
+    assert issue is not None
+    assert issue.labels == ()
+    assert issue.body == "Body of 1"
+
+
+def test_set_lane_swaps_lane_labels_and_keeps_claim() -> None:
+    # GIVEN
+    store = make_lane_store(["1"], CONFIG_LANES)
+    backend.adopt_ticket(store, "1", None)
+    claim = backend.claim_ticket(store, "Backlog")
+    # WHEN
+    moved = backend.set_lane(store, "1", "Bug", claim.token)
+    issue = store.get_issue("1")
+    # THEN
+    assert moved == "1"
+    assert issue is not None
+    assert issue.labels == ("workpull:Backlog", "workpull-lane:Bug")
+    assert backend.get_lane(store, "1") == "Bug"
+    assert backend.release_ticket(store, "1", claim.token) == "1"
+
+
+def test_set_lane_wrong_token_fails_and_changes_nothing() -> None:
+    # GIVEN
+    store = make_lane_store(["1"], CONFIG_LANES)
+    backend.adopt_ticket(store, "1", None)
+    backend.claim_ticket(store, "Backlog")
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.set_lane(store, "1", "Bug", "wrong-token")
+    issue = store.get_issue("1")
+    assert issue is not None
+    assert issue.labels == ("workpull:Backlog", "workpull-lane:Feature")
+
+
+def test_set_lane_unadopted_fails() -> None:
+    # GIVEN
+    store = make_lane_store(["1"], CONFIG_LANES)
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.set_lane(store, "1", "Bug", "token-1")
+
+
+def test_system_move_keeps_lane_label() -> None:
+    # GIVEN
+    store = make_lane_store(["1"], CONFIG_LANES)
+    backend.adopt_ticket(store, "1", None)
+    claim = backend.claim_ticket(store, "Backlog")
+    backend.transition_ticket(store, "1", "In Progress", claim.token)
+    # WHEN
+    backend.system_move(store, "1", "In Progress")
+    issue = store.get_issue("1")
+    # THEN
+    assert issue is not None
+    assert issue.labels == ("workpull:In Progress", "workpull-lane:Feature")
+
+
+class MalformedLaneConfigCase(NamedTuple):
+    case_name: str
+    config: str
+
+
+def _malformed_lane_config_case_id(case: MalformedLaneConfigCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        MalformedLaneConfigCase(
+            case_name="swimlanes_not_a_list",
+            config=CONFIG_LANES.replace(
+                'swimlanes = ["Bug", "Feature"]', 'swimlanes = "Bug"'
+            ),
+        ),
+        MalformedLaneConfigCase(
+            case_name="swimlane_not_a_string",
+            config=CONFIG_LANES.replace(
+                'swimlanes = ["Bug", "Feature"]', "swimlanes = [1]"
+            ),
+        ),
+        MalformedLaneConfigCase(
+            case_name="default_lane_not_a_string",
+            config=CONFIG_LANES.replace('default_lane = "Feature"', "default_lane = 1"),
+        ),
+    ],
+    ids=_malformed_lane_config_case_id,
+)
+def test_malformed_lane_config_fails(case: MalformedLaneConfigCase) -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        case.config,
+        [
+            adopted_issue("1", ("workpull:Backlog",), "5", None),
+            backend.Issue(number="2", body="Body of 2", labels=()),
+        ],
+    )
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.count_state(store, "Backlog")
+    with pytest.raises(backend.AdapterFailure):
+        backend.adopt_ticket(store, "2", None)
+
+
+def write_lane_file_store(numbers: list[str]) -> None:
+    Path("github_state.json").write_text(
+        json.dumps(
+            {
+                "config": CONFIG_LANES,
+                "issues": [
+                    {"number": number, "body": f"Body of {number}", "labels": []}
+                    for number in numbers
+                ],
+            }
+        )
+    )
+
+
+def test_run_lane_hooks_against_file_store(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN
+    with isolated_filesystem():
+        write_lane_file_store(["1"])
+        base_env = {"WORKPULL_GITHUB_STATE_FILE": "github_state.json"}
+        adopt_env = dict(base_env)
+        adopt_env["WORKPULL_TICKET"] = "1"
+        backend.run_adopt(adopt_env)
+        lane_env = dict(base_env)
+        lane_env["WORKPULL_TICKET"] = "1"
+        count_env = dict(base_env)
+        count_env["WORKPULL_STATE"] = "Backlog"
+        claim_env = dict(base_env)
+        claim_env["WORKPULL_STATE"] = "Backlog"
+        _claim_code, claim_output = backend.run_claim_ticket(claim_env)
+        token = tomllib.loads(claim_output)["token"]
+        set_lane_env = dict(base_env)
+        set_lane_env["WORKPULL_TICKET"] = "1"
+        set_lane_env["WORKPULL_LANE"] = "Bug"
+        set_lane_env["WORKPULL_TOKEN"] = token
+        # WHEN
+        lane_before = backend.run_get_lane(lane_env)
+        count_before = backend.run_count(count_env)
+        set_lane = backend.run_set_lane(set_lane_env)
+        lane_after = backend.run_get_lane(lane_env)
+        count_after = backend.run_count(count_env)
+    # THEN
+    assert lane_before == (0, "Feature\n")
+    assert count_before == (
+        0,
+        "wait = 0\nwork = 1\n"
+        'lanes = {"Bug" = {work = 0, wait = 0}, '
+        '"Feature" = {work = 1, wait = 0}}\n',
+    )
+    assert set_lane == (0, "1\n")
+    assert lane_after == (0, "Bug\n")
+    assert count_after == (
+        0,
+        "wait = 0\nwork = 1\n"
+        'lanes = {"Bug" = {work = 1, wait = 0}, '
+        '"Feature" = {work = 0, wait = 0}}\n',
+    )
+
+
+def test_run_set_lane_with_missing_context_fails() -> None:
+    # GIVEN
+    env = {"WORKPULL_GITHUB_STATE_FILE": "github_state.json"}
+    # WHEN
+    actual = backend.run_set_lane(env)
+    # THEN
+    assert actual == (1, "")
+
+
+def test_run_get_lane_with_missing_context_fails() -> None:
+    # GIVEN
+    env = {"WORKPULL_GITHUB_STATE_FILE": "github_state.json"}
+    # WHEN
+    actual = backend.run_get_lane(env)
+    # THEN
+    assert actual == (1, "")
+
+
+def test_hook_scripts_get_lane_and_set_lane_via_subprocess(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN
+    with isolated_filesystem():
+        write_lane_file_store(["1"])
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("WORKPULL_")
+        }
+        env["WORKPULL_GITHUB_STATE_FILE"] = "github_state.json"
+        env["WORKPULL_TICKET"] = "1"
+        subprocess.run(
+            [sys.executable, str(ADAPTER_DIR / "adopt.py")],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        _claim_code, claim_output = backend.run_claim_ticket(
+            {
+                "WORKPULL_GITHUB_STATE_FILE": "github_state.json",
+                "WORKPULL_STATE": "Backlog",
+            }
+        )
+        token = tomllib.loads(claim_output)["token"]
+        # WHEN
+        lane_before = subprocess.run(
+            [sys.executable, str(ADAPTER_DIR / "get_lane.py")],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        set_lane_env = dict(env)
+        set_lane_env["WORKPULL_LANE"] = "Bug"
+        set_lane_env["WORKPULL_TOKEN"] = token
+        set_lane = subprocess.run(
+            [sys.executable, str(ADAPTER_DIR / "set_lane.py")],
+            env=set_lane_env,
+            capture_output=True,
+            text=True,
+        )
+        lane_after = subprocess.run(
+            [sys.executable, str(ADAPTER_DIR / "get_lane.py")],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+    # THEN
+    assert lane_before.returncode == 0
+    assert lane_before.stdout == "Feature\n"
+    assert set_lane.returncode == 0
+    assert set_lane.stdout == "1\n"
+    assert lane_after.returncode == 0
+    assert lane_after.stdout == "Bug\n"

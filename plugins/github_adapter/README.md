@@ -11,8 +11,13 @@ environment exactly like any other backend's hooks.
 Write `workpull.toml` at the target repository root, in
 the describe shape: `states` in workflow order,
 `[transitions]`, and `[wip_limits]` with exactly `work`
-and `wait` per state. The describe hook reads that file
-through the GitHub API and prints it.
+and `wait` per state. To partition tickets into
+swimlanes, add a global `swimlanes` list, an optional
+`default_lane` naming one declared lane, and an
+optional `lanes` table of per-lane `work` and `wait`
+limits inside a state's `wip_limits` entry. The
+describe hook reads that file through the GitHub API
+and prints it.
 
 Set the repository and credential in the environment
 the hooks inherit:
@@ -45,6 +50,12 @@ and `<path>` with this directory's path:
 - `GET_STATE_HOOK="<python> <path>/get_state.py"`
 - `LIST_WAITING_HOOK="<python> <path>/list_waiting.py"`
 - `SYSTEM_MOVE_HOOK="<python> <path>/system_move.py"`
+- `GET_LANE_HOOK="<python> <path>/get_lane.py"`
+- `SET_LANE_HOOK="<python> <path>/set_lane.py"`
+
+The lane hooks are called only when `workpull.toml`
+declares `swimlanes`; a lane-free configuration never
+sees them.
 
 ## How state is stored
 
@@ -55,6 +66,26 @@ and `<path>` with this directory's path:
   one state label, naming its work state. GitHub
   creates a label that does not exist yet when it is
   first applied, so setup needs no label step.
+- A swimlane is a label named `workpull-lane:` plus
+  the lane name. It never starts with `workpull:`,
+  so it cannot be read as a state label. The
+  get-lane hook prints the lane on the label, or
+  the configured `default_lane` when the issue
+  carries no lane label. Adopt applies the default
+  lane's label to an unlabeled issue when lanes are
+  declared; an issue that already carries a lane
+  label keeps it. `set-lane` swaps the lane label
+  when the presented token matches the claim, and
+  discard removes the lane label with the state
+  label. Count groups adopted issues by lane label
+  for the per-lane breakdown, unlabeled issues under
+  the default lane when one is configured. A ticket
+  cannot start in the default lane: Workpull refuses
+  a transition out of the first state, and an
+  in-progress adoption that would land in the
+  default lane, until the ticket is set-lane'd into
+  a named lane. Claim in the default lane stays
+  allowed.
 - The adapter neither opens nor closes issues. The
   terminal workflow state is a `workpull:` label like
   any other.
@@ -82,8 +113,10 @@ and `<path>` with this directory's path:
   label and a record is already adopted, and adopt
   fails for it. Workpull refuses an in-progress
   adoption when the matching state is at its work
-  limit, before the hook runs, so a refused adoption
-  writes nothing.
+  limit, or when the issue would land in the
+  default lane, before the hook runs, so a refused
+  adoption writes nothing. Label an in-progress
+  issue with a named lane before adopting it.
 - The claim token is generated at claim time and
   returned once, in the claim hook's output. Only its
   SHA-256 hash, in hex, is stored. A lost token cannot

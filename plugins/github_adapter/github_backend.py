@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, override
 
 STATE_LABEL_PREFIX = "workpull:"
+LANE_LABEL_PREFIX = "workpull-lane:"
 RECORD_START = "<!-- workpull:record:start -->"
 RECORD_END = "<!-- workpull:record:end -->"
 TOP_SENTINEL = "WORKPULL_TOP"
@@ -70,9 +71,16 @@ class Claim(NamedTuple):
     token: str
 
 
+class LaneCount(NamedTuple):
+    lane: str
+    wait: int
+    work: int
+
+
 class StateCount(NamedTuple):
     wait: int
     work: int
+    lanes: tuple[LaneCount, ...]
 
 
 class GithubStore:
@@ -337,6 +345,40 @@ def state_of(issue: Issue) -> str | None:
     return None
 
 
+def lane_of(issue: Issue) -> str | None:
+    for label in issue.labels:
+        if label.startswith(LANE_LABEL_PREFIX):
+            return label[len(LANE_LABEL_PREFIX) :]
+    return None
+
+
+def _config_view(store: GithubStore) -> dict[str, Any]:
+    try:
+        return tomllib.loads(store.read_config())
+    except tomllib.TOMLDecodeError as exc:
+        raise AdapterFailure("malformed workpull.toml") from exc
+
+
+def _swimlanes(store: GithubStore) -> tuple[str, ...]:
+    swimlanes = _config_view(store).get("swimlanes")
+    if swimlanes is None:
+        return ()
+    if not isinstance(swimlanes, list) or any(
+        not isinstance(lane, str) for lane in swimlanes
+    ):
+        raise AdapterFailure("malformed workpull.toml")
+    return tuple(swimlanes)
+
+
+def _default_lane(store: GithubStore) -> str | None:
+    default_lane = _config_view(store).get("default_lane")
+    if default_lane is None:
+        return None
+    if not isinstance(default_lane, str):
+        raise AdapterFailure("malformed workpull.toml")
+    return default_lane
+
+
 def _key_to_fraction(key: str) -> Fraction:
     return Fraction(int(key), 10 ** len(key))
 
@@ -444,6 +486,10 @@ def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
     labels = (
         issue.labels if target_label in issue.labels else issue.labels + (target_label,)
     )
+    if _swimlanes(store) and lane_of(issue) is None:
+        default_lane = _default_lane(store)
+        if default_lane is not None:
+            labels = labels + (LANE_LABEL_PREFIX + default_lane,)
     if len(key) > MAX_KEY_LENGTH:
         ordered = sorted(adopted, key=lambda pair: pair[1].key) + [(issue, record)]
         for (target, target_record), spread_key in zip(
@@ -597,6 +643,7 @@ def discard_ticket(store: GithubStore, ticket: str, token: str) -> str:
                 label
                 for label in issue.labels
                 if not label.startswith(STATE_LABEL_PREFIX)
+                and not label.startswith(LANE_LABEL_PREFIX)
             ),
         )
     )
@@ -604,17 +651,53 @@ def discard_ticket(store: GithubStore, ticket: str, token: str) -> str:
 
 
 def count_state(store: GithubStore, state: str) -> StateCount:
+    swimlanes = _swimlanes(store)
+    default_lane = _default_lane(store)
     work = 0
     wait = 0
+    lane_work = {lane: 0 for lane in swimlanes}
+    lane_wait = {lane: 0 for lane in swimlanes}
     for issue in store.list_issues():
         record = parse_record(issue.body)
         if record is None:
             continue
+        lane = lane_of(issue)
+        if lane is None:
+            lane = default_lane
         if state_of(issue) == state:
             work += 1
+            if lane is not None and lane in lane_work:
+                lane_work[lane] += 1
         if record.waiting_for == state:
             wait += 1
-    return StateCount(wait=wait, work=work)
+            if lane is not None and lane in lane_wait:
+                lane_wait[lane] += 1
+    lanes = tuple(
+        LaneCount(lane=lane, wait=lane_wait[lane], work=lane_work[lane])
+        for lane in swimlanes
+    )
+    return StateCount(wait=wait, work=work, lanes=lanes)
+
+
+def get_lane(store: GithubStore, ticket: str) -> str:
+    issue = _require_issue(store, ticket)
+    lane = lane_of(issue)
+    if lane is not None:
+        return lane
+    default_lane = _default_lane(store)
+    if default_lane is not None:
+        return default_lane
+    raise AdapterFailure(f"ticket reports no lane: {ticket}")
+
+
+def set_lane(store: GithubStore, ticket: str, lane: str, token: str) -> str:
+    issue = _require_issue(store, ticket)
+    _validate_token(issue, token)
+    labels = tuple(
+        label for label in issue.labels if not label.startswith(LANE_LABEL_PREFIX)
+    ) + (LANE_LABEL_PREFIX + lane,)
+    store.update_issue(Issue(number=issue.number, body=issue.body, labels=labels))
+    return ticket
 
 
 def get_state(store: GithubStore, ticket: str) -> str:
@@ -734,7 +817,32 @@ def run_count(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         state = _require_env(env, "WORKPULL_STATE")
         counts = count_state(store_from_env(env), state)
-        return (0, f"wait = {counts.wait}\nwork = {counts.work}\n")
+        output = f"wait = {counts.wait}\nwork = {counts.work}\n"
+        if counts.lanes:
+            entries = ", ".join(
+                f'"{entry.lane}" = {{work = {entry.work}, wait = {entry.wait}}}'
+                for entry in counts.lanes
+            )
+            output += f"lanes = {{{entries}}}\n"
+        return (0, output)
+    except AdapterFailure:
+        return (1, "")
+
+
+def run_get_lane(env: Mapping[str, str]) -> tuple[int, str]:
+    try:
+        ticket = _require_env(env, "WORKPULL_TICKET")
+        return (0, get_lane(store_from_env(env), ticket) + "\n")
+    except AdapterFailure:
+        return (1, "")
+
+
+def run_set_lane(env: Mapping[str, str]) -> tuple[int, str]:
+    try:
+        ticket = _require_env(env, "WORKPULL_TICKET")
+        lane = _require_env(env, "WORKPULL_LANE")
+        token = _require_env(env, "WORKPULL_TOKEN")
+        return (0, set_lane(store_from_env(env), ticket, lane, token) + "\n")
     except AdapterFailure:
         return (1, "")
 
