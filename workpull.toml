@@ -1,4 +1,6 @@
 states = ["Options", "Backlog", "In Progress", "Review", "Done"]
+swimlanes = ["Fixed date", "Standard", "Intangible", "Unassigned"]
+default_lane = "Unassigned"
 
 [transitions]
 Options = "Backlog"
@@ -12,3 +14,9 @@ Backlog = 5
 "In Progress" = 2
 Review = 2
 Done = inf
+
+[lane_limits]
+"Fixed date" = 2
+Standard = 6
+Intangible = 1
+Unassigned = 0
