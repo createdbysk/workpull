@@ -55,10 +55,10 @@ Backlog = "In Progress"
 "In Work" = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2}
-"In Work" = {work = 3, wait = 2}
-Done = {work = inf, wait = inf}
+Backlog = inf
+"In Progress" = 3
+"In Work" = 3
+Done = inf
 """
 
 # A hook call the test never expects: exit 1, no output.
@@ -101,9 +101,8 @@ def run_pull(runner: CliRunner) -> RunPull:
                 state = hook_env["WORKPULL_STATE"]
                 if f"count:{state}" in overrides:
                     return overrides[f"count:{state}"]
-                work = sum(1 for ticket in board if ticket.state == state)
-                wait = sum(1 for ticket in board if ticket.waiting_for == state)
-                return HookResult(0, f"wait = {wait}\nwork = {work}\n", "")
+                count = sum(1 for ticket in board if ticket.state == state)
+                return HookResult(0, f"count = {count}\n", "")
             if hook == env.get("LIST_WAITING_HOOK"):
                 if set(hook_env) != {"WORKPULL_STATE"}:
                     return UNEXPECTED_HOOK_CALL
@@ -484,15 +483,10 @@ def main():
     elif hook == "count":
         check_env({"WORKPULL_STATE"})
         state_name = os.environ["WORKPULL_STATE"]
-        work = sum(
+        count = sum(
             1 for ticket in state["tickets"] if ticket["state"] == state_name
         )
-        wait = sum(
-            1
-            for ticket in state["tickets"]
-            if ticket["waiting_for"] == state_name
-        )
-        sys.stdout.write(f"wait = {wait}\nwork = {work}\n")
+        sys.stdout.write(f"count = {count}\n")
     elif hook == "list-waiting":
         check_env({"WORKPULL_STATE"})
         state_name = os.environ["WORKPULL_STATE"]
