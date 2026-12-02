@@ -24,7 +24,7 @@ class MockBackendTicket(NamedTuple):
     state: str
     priority: str
     token: str | None
-    waiting_for: str | None
+    finished: bool
 
 
 class MockBackendState(NamedTuple):
@@ -37,26 +37,28 @@ class MockBackendHooks(NamedTuple):
     count: str
     get_state: str
     claim_ticket: str
-    transition: str
+    finish: str
+    continue_ticket: str
+    stop: str
     system_move: str
-    list_waiting: str
-    release: str
+    list_done: str
     discard: str
     adopt: str
     prioritize: str
 
 
-class ComponentTransitionCase(NamedTuple):
+class ComponentFinishCase(NamedTuple):
     case_name: str
     initial_state: MockBackendState
+    expected_ticket_state_output: str
     expected_count_output: str
     expected_final_state: MockBackendState
 
 
-class ComponentPullCase(NamedTuple):
+class ComponentFinishPullCase(NamedTuple):
     case_name: str
     initial_state: MockBackendState
-    list_waiting_hook_set: bool
+    list_done_hook_set: bool
     expected_ticket_3_state_output: str
     expected_opened_count_output: str
     expected_final_state: MockBackendState
@@ -69,10 +71,10 @@ Backlog = "In Progress"
 "In Progress" = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2}
-"In Work" = {work = 3, wait = 2}
-Done = {work = inf, wait = inf}
+Backlog = inf
+"In Progress" = 3
+"In Work" = 3
+Done = inf
 """
 
 CHAINED_DESCRIBE_VIEW = """states = ["Backlog", "In Progress", "In Work", "Done"]
@@ -83,10 +85,10 @@ Backlog = "In Progress"
 "In Work" = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2}
-"In Work" = {work = 3, wait = 2}
-Done = {work = inf, wait = inf}
+Backlog = inf
+"In Progress" = 3
+"In Work" = 3
+Done = inf
 """
 
 _MOCK_BACKEND_SCRIPT = r"""import json
@@ -133,24 +135,18 @@ def main():
     elif hook == "count":
         check_env({"WORKPULL_STATE"})
         state_name = os.environ["WORKPULL_STATE"]
-        work = sum(
+        count = sum(
             1
             for ticket in state["tickets"]
             if ticket["state"] == state_name
         )
-        wait = sum(
-            1
-            for ticket in state["tickets"]
-            if ticket["waiting_for"] == state_name
-        )
-        sys.stdout.write(f"wait = {wait}\nwork = {work}\n")
+        sys.stdout.write(f"count = {count}\n")
     elif hook == "get-state":
         check_env({"WORKPULL_TICKET"})
         ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
         if ticket is None:
             sys.exit(1)
-        current_state = ticket["waiting_for"] or ticket["state"]
-        sys.stdout.write(current_state + "\n")
+        sys.stdout.write(ticket["state"] + "\n")
     elif hook == "claim-ticket":
         check_env({"WORKPULL_STATE"})
         state_name = os.environ["WORKPULL_STATE"]
@@ -158,7 +154,6 @@ def main():
             ticket
             for ticket in state["tickets"]
             if ticket["state"] == state_name
-            and ticket["waiting_for"] is None
             and ticket["token"] is None
         ]
         candidates.sort(key=lambda ticket: ticket["priority"])
@@ -169,41 +164,70 @@ def main():
         save_state(state)
         ticket_id = ticket["ticket"]
         sys.stdout.write('ticket = "' + ticket_id + '"\ntoken = "token-' + ticket_id + '"\n')
-    elif hook == "transition":
-        check_env({"WORKPULL_TICKET", "WORKPULL_TO_STATE", "WORKPULL_TOKEN"})
+    elif hook == "finish":
+        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN"})
         ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
-        if ticket is None or ticket["token"] != os.environ["WORKPULL_TOKEN"]:
+        if (
+            ticket is None
+            or ticket["token"] != os.environ["WORKPULL_TOKEN"]
+            or ticket["finished"]
+        ):
             sys.exit(1)
-        ticket["waiting_for"] = os.environ["WORKPULL_TO_STATE"]
+        ticket["finished"] = True
         ticket["token"] = None
         save_state(state)
         sys.stdout.write(ticket["ticket"] + "\n")
-    elif hook == "list-waiting":
+    elif hook == "continue":
+        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN"})
+        ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
+        if (
+            ticket is None
+            or ticket["token"] != os.environ["WORKPULL_TOKEN"]
+            or not ticket["finished"]
+        ):
+            sys.exit(1)
+        ticket["finished"] = False
+        save_state(state)
+        sys.stdout.write(ticket["ticket"] + "\n")
+    elif hook == "stop":
+        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN"})
+        ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
+        if (
+            ticket is None
+            or ticket["token"] != os.environ["WORKPULL_TOKEN"]
+            or ticket["finished"]
+        ):
+            sys.exit(1)
+        ticket["token"] = None
+        save_state(state)
+        sys.stdout.write(ticket["ticket"] + "\n")
+    elif hook == "list-done":
         check_env({"WORKPULL_STATE"})
         state_name = os.environ["WORKPULL_STATE"]
-        waiting = [
+        done = [
             ticket
             for ticket in state["tickets"]
-            if ticket["waiting_for"] == state_name
+            if ticket["state"] == state_name
+            and ticket["finished"]
+            and ticket["token"] is None
         ]
-        waiting.sort(key=lambda ticket: ticket["priority"])
-        names = ", ".join('"' + ticket["ticket"] + '"' for ticket in waiting)
+        done.sort(key=lambda ticket: ticket["priority"])
+        names = ", ".join('"' + ticket["ticket"] + '"' for ticket in done)
         sys.stdout.write("tickets = [" + names + "]\n")
     elif hook == "system-move":
         check_env({"WORKPULL_TICKET", "WORKPULL_TO_STATE"})
         ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
-        if ticket is None or ticket["waiting_for"] != os.environ["WORKPULL_TO_STATE"]:
+        to_state = os.environ["WORKPULL_TO_STATE"]
+        transitions = tomllib.loads(DESCRIBE_VIEW)["transitions"]
+        if (
+            ticket is None
+            or not ticket["finished"]
+            or ticket["token"] is not None
+            or transitions.get(ticket["state"]) != to_state
+        ):
             sys.exit(1)
-        ticket["state"] = os.environ["WORKPULL_TO_STATE"]
-        ticket["waiting_for"] = None
-        save_state(state)
-        sys.stdout.write(ticket["ticket"] + "\n")
-    elif hook == "release":
-        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN"})
-        ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
-        if ticket is None or ticket["token"] != os.environ["WORKPULL_TOKEN"]:
-            sys.exit(1)
-        ticket["token"] = None
+        ticket["state"] = to_state
+        ticket["finished"] = False
         save_state(state)
         sys.stdout.write(ticket["ticket"] + "\n")
     elif hook == "discard":
@@ -229,7 +253,7 @@ def main():
                 "state": first_state,
                 "priority": priority,
                 "token": None,
-                "waiting_for": None,
+                "finished": False,
             }
         )
         save_state(state)
@@ -289,7 +313,7 @@ def write_mock_backend_with_describe(
                         "state": ticket.state,
                         "priority": ticket.priority,
                         "token": ticket.token,
-                        "waiting_for": ticket.waiting_for,
+                        "finished": ticket.finished,
                     }
                     for ticket in initial_state.tickets
                 ],
@@ -303,10 +327,11 @@ def write_mock_backend_with_describe(
         count=hook_command("mock_backend.py count"),
         get_state=hook_command("mock_backend.py get-state"),
         claim_ticket=hook_command("mock_backend.py claim-ticket"),
-        transition=hook_command("mock_backend.py transition"),
+        finish=hook_command("mock_backend.py finish"),
+        continue_ticket=hook_command("mock_backend.py continue"),
+        stop=hook_command("mock_backend.py stop"),
         system_move=hook_command("mock_backend.py system-move"),
-        list_waiting=hook_command("mock_backend.py list-waiting"),
-        release=hook_command("mock_backend.py release"),
+        list_done=hook_command("mock_backend.py list-done"),
         discard=hook_command("mock_backend.py discard"),
         adopt=hook_command("mock_backend.py adopt"),
         prioritize=hook_command("mock_backend.py prioritize"),
@@ -336,314 +361,6 @@ def write_mock_backend(
     return write_mock_backend_with_describe(hook_command, initial_state, DESCRIBE_VIEW)
 
 
-class MockBackendEnvRejectionCase(NamedTuple):
-    case_name: str
-    hook_name: str
-    env_vars: dict[str, str]
-    initial_state: MockBackendState
-
-
-def _mock_backend_env_rejection_case_id(case: MockBackendEnvRejectionCase) -> str:
-    return case.case_name
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        MockBackendEnvRejectionCase(
-            case_name="describe",
-            hook_name="describe",
-            env_vars={"WORKPULL_EXTRA": "1"},
-            initial_state=MockBackendState(tickets=(), unadopted=()),
-        ),
-        MockBackendEnvRejectionCase(
-            case_name="count",
-            hook_name="count",
-            env_vars={"WORKPULL_STATE": "Backlog", "WORKPULL_EXTRA": "1"},
-            initial_state=MockBackendState(tickets=(), unadopted=()),
-        ),
-        MockBackendEnvRejectionCase(
-            case_name="get_state",
-            hook_name="get-state",
-            env_vars={"WORKPULL_TICKET": "ticket-1", "WORKPULL_EXTRA": "1"},
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-        ),
-        MockBackendEnvRejectionCase(
-            case_name="claim_ticket",
-            hook_name="claim-ticket",
-            env_vars={"WORKPULL_STATE": "Backlog", "WORKPULL_EXTRA": "1"},
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-        ),
-        MockBackendEnvRejectionCase(
-            case_name="transition",
-            hook_name="transition",
-            env_vars={
-                "WORKPULL_TICKET": "ticket-1",
-                "WORKPULL_TO_STATE": "In Progress",
-                "WORKPULL_TOKEN": "token-ticket-1",
-                "WORKPULL_EXTRA": "1",
-            },
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token="token-ticket-1",
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-        ),
-        MockBackendEnvRejectionCase(
-            case_name="system_move",
-            hook_name="system-move",
-            env_vars={
-                "WORKPULL_TICKET": "ticket-1",
-                "WORKPULL_TO_STATE": "In Progress",
-                "WORKPULL_EXTRA": "1",
-            },
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for="In Progress",
-                    ),
-                ),
-                unadopted=(),
-            ),
-        ),
-        MockBackendEnvRejectionCase(
-            case_name="list_waiting",
-            hook_name="list-waiting",
-            env_vars={"WORKPULL_STATE": "In Progress", "WORKPULL_EXTRA": "1"},
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for="In Progress",
-                    ),
-                ),
-                unadopted=(),
-            ),
-        ),
-        MockBackendEnvRejectionCase(
-            case_name="release",
-            hook_name="release",
-            env_vars={
-                "WORKPULL_TICKET": "ticket-1",
-                "WORKPULL_TOKEN": "token-ticket-1",
-                "WORKPULL_EXTRA": "1",
-            },
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token="token-ticket-1",
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-        ),
-        MockBackendEnvRejectionCase(
-            case_name="discard",
-            hook_name="discard",
-            env_vars={
-                "WORKPULL_TICKET": "ticket-1",
-                "WORKPULL_TOKEN": "token-ticket-1",
-                "WORKPULL_EXTRA": "1",
-            },
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token="token-ticket-1",
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-        ),
-        MockBackendEnvRejectionCase(
-            case_name="adopt",
-            hook_name="adopt",
-            env_vars={"WORKPULL_TICKET": "ticket-9", "WORKPULL_EXTRA": "1"},
-            initial_state=MockBackendState(tickets=(), unadopted=("ticket-9",)),
-        ),
-        MockBackendEnvRejectionCase(
-            case_name="prioritize",
-            hook_name="prioritize",
-            env_vars={
-                "WORKPULL_TICKET": "ticket-1",
-                "WORKPULL_AFTER": "ticket-2",
-                "WORKPULL_EXTRA": "1",
-            },
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-2",
-                        state="Backlog",
-                        priority="a1",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-        ),
-    ],
-    ids=_mock_backend_env_rejection_case_id,
-)
-def test_mock_backend_rejects_extra_workpull_env(
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
-    case: MockBackendEnvRejectionCase,
-) -> None:
-    # GIVEN
-    initial_state = case.initial_state
-    # WHEN
-    with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("WORKPULL_")
-        }
-        env.update(case.env_vars)
-        probe = subprocess.run(
-            [sys.executable, "mock_backend.py", case.hook_name],
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-    # THEN
-    assert probe.returncode == 1
-    assert probe.stdout == ""
-
-
-class MockBackendErrorCase(NamedTuple):
-    case_name: str
-    hook_name: str
-    env_vars: dict[str, str]
-    initial_state: MockBackendState
-
-
-def _mock_backend_error_case_id(case: MockBackendErrorCase) -> str:
-    return case.case_name
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        MockBackendErrorCase(
-            case_name="get_state_unknown_ticket",
-            hook_name="get-state",
-            env_vars={"WORKPULL_TICKET": "ticket-9"},
-            initial_state=MockBackendState(tickets=(), unadopted=()),
-        ),
-        MockBackendErrorCase(
-            case_name="claim_ticket_no_unclaimed_ticket",
-            hook_name="claim-ticket",
-            env_vars={"WORKPULL_STATE": "Backlog"},
-            initial_state=MockBackendState(tickets=(), unadopted=()),
-        ),
-        MockBackendErrorCase(
-            case_name="system_move_ticket_not_waiting_for_to_state",
-            hook_name="system-move",
-            env_vars={
-                "WORKPULL_TICKET": "ticket-1",
-                "WORKPULL_TO_STATE": "In Progress",
-            },
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-        ),
-        MockBackendErrorCase(
-            case_name="unknown_hook_name",
-            hook_name="bogus",
-            env_vars={},
-            initial_state=MockBackendState(tickets=(), unadopted=()),
-        ),
-    ],
-    ids=_mock_backend_error_case_id,
-)
-def test_mock_backend_error_branches_exit_1(
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
-    case: MockBackendErrorCase,
-) -> None:
-    # GIVEN
-    initial_state = case.initial_state
-    # WHEN
-    with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("WORKPULL_")
-        }
-        env.update(case.env_vars)
-        probe = subprocess.run(
-            [sys.executable, "mock_backend.py", case.hook_name],
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-    # THEN
-    assert probe.returncode == 1
-    assert probe.stdout == ""
-
-
 def read_mock_backend_state() -> MockBackendState:
     """Read the mock backend state file back into named types."""
     raw = json.loads(Path("mock_backend_state.json").read_text())
@@ -654,7 +371,7 @@ def read_mock_backend_state() -> MockBackendState:
                 state=ticket["state"],
                 priority=ticket["priority"],
                 token=ticket["token"],
-                waiting_for=ticket["waiting_for"],
+                finished=ticket["finished"],
             )
             for ticket in raw["tickets"]
         ),
@@ -662,324 +379,403 @@ def read_mock_backend_state() -> MockBackendState:
     )
 
 
-def test_component_describe_prints_mock_backend_view(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
-) -> None:
-    # GIVEN
-    initial_state = MockBackendState(tickets=(), unadopted=())
-    # WHEN
-    with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["DESCRIBE_HOOK"] = hooks.describe
-        result = runner.invoke(cli, ["describe"], env=env, obj={})
-    # THEN
-    assert result.exception is None
-    assert result.output.strip() == (
-        'states = ["Backlog", "In Progress", "In Work", "Done"]\n'
-        "\n"
-        "[transitions]\n"
-        '"Backlog" = "In Progress"\n'
-        '"In Progress" = "Done"\n'
-        "\n"
-        "[wip_limits]\n"
-        '"Backlog" = {work = inf, wait = 3}\n'
-        '"In Progress" = {work = 3, wait = 2}\n'
-        '"In Work" = {work = 3, wait = 2}\n'
-        '"Done" = {work = inf, wait = inf}'
-    )
+class MockBackendEnvCase(NamedTuple):
+    case_name: str
+    hook: str
+    env: dict[str, str]
+    initial_state: MockBackendState
 
 
-def test_component_count_of_waiting_ticket_counts_work_in_left_state(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
-) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for="In Progress",
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
-    # WHEN
-    with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["COUNT_HOOK"] = hooks.count
-        left_count = runner.invoke(cli, ["count", "Backlog"], env=env, obj={})
-        target_count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
-    # THEN
-    assert left_count.exception is None
-    assert left_count.output.strip() == "wait = 0\nwork = 1"
-    assert target_count.exception is None
-    assert target_count.output.strip() == "wait = 1\nwork = 1"
+class MockBackendErrorCase(NamedTuple):
+    case_name: str
+    hook: str
+    env: dict[str, str]
+    initial_state: MockBackendState
 
 
-def test_component_transition_pull_after_event_9(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
-) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="In Progress",
-                priority="a1",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-4",
-                state="In Progress",
-                priority="a2",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-5",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for="Backlog",
-            ),
-        ),
-        unadopted=(),
-    )
-    # WHEN
-    with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["DESCRIBE_HOOK"] = hooks.describe
-        env["COUNT_HOOK"] = hooks.count
-        env["GET_STATE_HOOK"] = hooks.get_state
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["TRANSITION_HOOK"] = hooks.transition
-        env["SYSTEM_MOVE_HOOK"] = hooks.system_move
-        env["LIST_WAITING_HOOK"] = hooks.list_waiting
-        claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        transition = runner.invoke(
-            cli,
-            ["transition", "ticket-1", "In Progress", "token-ticket-1"],
-            env=env,
-            obj={},
-        )
-        waiting_state = runner.invoke(cli, ["get-state", "ticket-1"], env=env, obj={})
-        pulled_state = runner.invoke(cli, ["get-state", "ticket-5"], env=env, obj={})
-        target_count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
-        opened_count = runner.invoke(cli, ["count", "Backlog"], env=env, obj={})
-        state = read_mock_backend_state()
-    # THEN
-    assert claim.exception is None
-    assert claim.output.strip() == 'ticket = "ticket-1"\ntoken = "token-ticket-1"'
-    assert transition.exception is None
-    assert transition.output.strip() == "ticket-1"
-    assert waiting_state.exception is None
-    assert waiting_state.output.strip() == "In Progress"
-    assert pulled_state.exception is None
-    assert pulled_state.output.strip() == "Backlog"
-    assert target_count.exception is None
-    assert target_count.output.strip() == "wait = 1\nwork = 3"
-    assert opened_count.exception is None
-    assert opened_count.output.strip() == "wait = 0\nwork = 2"
-    assert state == MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for="In Progress",
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="In Progress",
-                priority="a1",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-4",
-                state="In Progress",
-                priority="a2",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-5",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
-
-
-def test_component_transition_with_another_ticket_token_does_not_move(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
-) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Backlog",
-                priority="a1",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
-    # WHEN
-    with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["DESCRIBE_HOOK"] = hooks.describe
-        env["COUNT_HOOK"] = hooks.count
-        env["GET_STATE_HOOK"] = hooks.get_state
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["TRANSITION_HOOK"] = hooks.transition
-        env["SYSTEM_MOVE_HOOK"] = hooks.system_move
-        first_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        second_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        transition = runner.invoke(
-            cli,
-            ["transition", "ticket-2", "In Progress", "token-ticket-1"],
-            env=env,
-            obj={},
-        )
-        state = read_mock_backend_state()
-    # THEN
-    assert first_claim.exception is None
-    assert first_claim.output.strip() == 'ticket = "ticket-1"\ntoken = "token-ticket-1"'
-    assert second_claim.exception is None
-    assert (
-        second_claim.output.strip() == 'ticket = "ticket-2"\ntoken = "token-ticket-2"'
-    )
-    assert transition.exit_code == 1
-    assert transition.output.strip() == ""
-    assert state == MockBackendState(
+def _claimed_ticket_1_state() -> MockBackendState:
+    return MockBackendState(
         tickets=(
             MockBackendTicket(
                 ticket_id="ticket-1",
                 state="Backlog",
                 priority="a0",
                 token="token-ticket-1",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Backlog",
-                priority="a1",
-                token="token-ticket-2",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
+                finished=False,
             ),
         ),
         unadopted=(),
     )
 
 
-def test_component_get_state_of_waiting_ticket_returns_waiting_for_state(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
-) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
+def _done_ticket_1_state() -> MockBackendState:
+    return MockBackendState(
+        tickets=(
+            MockBackendTicket(
+                ticket_id="ticket-1",
+                state="Backlog",
+                priority="a0",
+                token="token-ticket-1",
+                finished=True,
+            ),
+        ),
+        unadopted=(),
+    )
+
+
+def _empty_state() -> MockBackendState:
+    return MockBackendState(tickets=(), unadopted=())
+
+
+def _unclaimed_ticket_1_state() -> MockBackendState:
+    return MockBackendState(
         tickets=(
             MockBackendTicket(
                 ticket_id="ticket-1",
                 state="Backlog",
                 priority="a0",
                 token=None,
-                waiting_for="In Progress",
+                finished=False,
             ),
         ),
         unadopted=(),
     )
-    # WHEN
-    with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["GET_STATE_HOOK"] = hooks.get_state
-        result = runner.invoke(cli, ["get-state", "ticket-1"], env=env, obj={})
-    # THEN
-    assert result.exception is None
-    assert result.output.strip() == "In Progress"
 
 
-def _component_transition_case_id(case: ComponentTransitionCase) -> str:
-    return case.case_name
+def _done_unclaimed_ticket_1_state() -> MockBackendState:
+    return MockBackendState(
+        tickets=(
+            MockBackendTicket(
+                ticket_id="ticket-1",
+                state="Backlog",
+                priority="a0",
+                token=None,
+                finished=True,
+            ),
+        ),
+        unadopted=(),
+    )
+
+
+def _unadopted_ticket_9_state() -> MockBackendState:
+    return MockBackendState(tickets=(), unadopted=("ticket-9",))
+
+
+def _two_backlog_tickets_state() -> MockBackendState:
+    return MockBackendState(
+        tickets=(
+            MockBackendTicket(
+                ticket_id="ticket-1",
+                state="Backlog",
+                priority="a0",
+                token=None,
+                finished=False,
+            ),
+            MockBackendTicket(
+                ticket_id="ticket-2",
+                state="Backlog",
+                priority="a1",
+                token=None,
+                finished=False,
+            ),
+        ),
+        unadopted=(),
+    )
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        ComponentTransitionCase(
+        MockBackendEnvCase(
+            case_name="describe",
+            hook="describe",
+            env={},
+            initial_state=_empty_state(),
+        ),
+        MockBackendEnvCase(
+            case_name="count",
+            hook="count",
+            env={"WORKPULL_STATE": "Backlog"},
+            initial_state=_empty_state(),
+        ),
+        MockBackendEnvCase(
+            case_name="get_state",
+            hook="get-state",
+            env={"WORKPULL_TICKET": "ticket-1"},
+            initial_state=_unclaimed_ticket_1_state(),
+        ),
+        MockBackendEnvCase(
+            case_name="claim_ticket",
+            hook="claim-ticket",
+            env={"WORKPULL_STATE": "Backlog"},
+            initial_state=_unclaimed_ticket_1_state(),
+        ),
+        MockBackendEnvCase(
+            case_name="finish",
+            hook="finish",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-1"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendEnvCase(
+            case_name="continue",
+            hook="continue",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-1"},
+            initial_state=_done_ticket_1_state(),
+        ),
+        MockBackendEnvCase(
+            case_name="stop",
+            hook="stop",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-1"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendEnvCase(
+            case_name="system_move",
+            hook="system-move",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TO_STATE": "In Progress"},
+            initial_state=_done_unclaimed_ticket_1_state(),
+        ),
+        MockBackendEnvCase(
+            case_name="list_done",
+            hook="list-done",
+            env={"WORKPULL_STATE": "Backlog"},
+            initial_state=_done_unclaimed_ticket_1_state(),
+        ),
+        MockBackendEnvCase(
+            case_name="discard",
+            hook="discard",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-1"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendEnvCase(
+            case_name="adopt",
+            hook="adopt",
+            env={"WORKPULL_TICKET": "ticket-9"},
+            initial_state=_unadopted_ticket_9_state(),
+        ),
+        MockBackendEnvCase(
+            case_name="prioritize",
+            hook="prioritize",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_AFTER": "WORKPULL_TOP"},
+            initial_state=_two_backlog_tickets_state(),
+        ),
+    ],
+    ids=lambda case: case.case_name,
+)
+def test_mock_backend_rejects_extra_workpull_env(
+    hook_command: HookCommand,
+    isolated_filesystem: IsolatedFilesystem,
+    case: MockBackendEnvCase,
+) -> None:
+    # GIVEN the mock backend holding the case's initial state
+    with isolated_filesystem():
+        write_mock_backend(hook_command, case.initial_state)
+        script = "mock_backend.py"
+
+        # WHEN the mock backend is called with its documented
+        # env and no extra WORKPULL_ variables
+        allowed_env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("WORKPULL_")
+        }
+        allowed_result = subprocess.run(
+            [sys.executable, script, case.hook],
+            env={**allowed_env, **case.env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        # THEN the mock backend accepts its documented env
+        assert allowed_result.returncode == 0
+
+        # WHEN the same call carries one extra WORKPULL_ variable
+        rejected_result = subprocess.run(
+            [sys.executable, script, case.hook],
+            env={**allowed_env, **case.env, "WORKPULL_EXTRA": "x"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        # THEN the mock backend rejects it with exit code 1
+        assert rejected_result.returncode == 1
+        assert rejected_result.stdout == ""
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        MockBackendErrorCase(
+            case_name="finish_rejects_unknown_ticket",
+            hook="finish",
+            env={"WORKPULL_TICKET": "ticket-9", "WORKPULL_TOKEN": "token-ticket-9"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="finish_rejects_wrong_token",
+            hook="finish",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-2"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="finish_rejects_done_ticket",
+            hook="finish",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-1"},
+            initial_state=_done_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="continue_rejects_unknown_ticket",
+            hook="continue",
+            env={"WORKPULL_TICKET": "ticket-9", "WORKPULL_TOKEN": "token-ticket-9"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="continue_rejects_wrong_token",
+            hook="continue",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-2"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="continue_rejects_in_work_ticket",
+            hook="continue",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-1"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="stop_rejects_unknown_ticket",
+            hook="stop",
+            env={"WORKPULL_TICKET": "ticket-9", "WORKPULL_TOKEN": "token-ticket-9"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="stop_rejects_wrong_token",
+            hook="stop",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-2"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="stop_rejects_done_ticket",
+            hook="stop",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-1"},
+            initial_state=_done_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="system_move_rejects_unknown_ticket",
+            hook="system-move",
+            env={"WORKPULL_TICKET": "ticket-9", "WORKPULL_TO_STATE": "Done"},
+            initial_state=_done_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="system_move_rejects_in_work_ticket",
+            hook="system-move",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TO_STATE": "Done"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="system_move_rejects_claimed_done_ticket",
+            hook="system-move",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TO_STATE": "In Progress"},
+            initial_state=_done_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="system_move_rejects_wrong_to_state",
+            hook="system-move",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TO_STATE": "Done"},
+            initial_state=_done_unclaimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="get_state_rejects_unknown_ticket",
+            hook="get-state",
+            env={"WORKPULL_TICKET": "ticket-9"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="claim_ticket_rejects_empty_state",
+            hook="claim-ticket",
+            env={"WORKPULL_STATE": "Done"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="discard_rejects_unknown_ticket",
+            hook="discard",
+            env={"WORKPULL_TICKET": "ticket-9", "WORKPULL_TOKEN": "token-ticket-9"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="discard_rejects_wrong_token",
+            hook="discard",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-2"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="adopt_rejects_ticket_not_in_unadopted",
+            hook="adopt",
+            env={"WORKPULL_TICKET": "ticket-9"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="prioritize_rejects_unknown_ticket",
+            hook="prioritize",
+            env={"WORKPULL_TICKET": "ticket-9", "WORKPULL_AFTER": "WORKPULL_TOP"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="prioritize_rejects_unknown_after",
+            hook="prioritize",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_AFTER": "ticket-9"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="prioritize_rejects_after_self",
+            hook="prioritize",
+            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_AFTER": "ticket-1"},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+        MockBackendErrorCase(
+            case_name="unknown_hook",
+            hook="bogus",
+            env={},
+            initial_state=_claimed_ticket_1_state(),
+        ),
+    ],
+    ids=lambda case: case.case_name,
+)
+def test_mock_backend_error_branches_exit_1(
+    hook_command: HookCommand,
+    isolated_filesystem: IsolatedFilesystem,
+    case: MockBackendErrorCase,
+) -> None:
+    # GIVEN the mock backend holding the initial state
+    with isolated_filesystem():
+        write_mock_backend(hook_command, case.initial_state)
+        script = "mock_backend.py"
+
+        # WHEN the mock backend hook is called with invalid input
+        allowed_env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("WORKPULL_")
+        }
+        result = subprocess.run(
+            [sys.executable, script, case.hook],
+            env={**allowed_env, **case.env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        # THEN the mock backend exits 1
+        assert result.returncode == 1
+
+        # AND its state file is unchanged
+        assert read_mock_backend_state() == case.initial_state
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ComponentFinishCase(
             case_name="capacity_available",
             initial_state=MockBackendState(
                 tickets=(
@@ -988,26 +784,27 @@ def _component_transition_case_id(case: ComponentTransitionCase) -> str:
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="In Progress",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="In Progress",
                         priority="a1",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                 ),
                 unadopted=(),
             ),
-            expected_count_output="wait = 0\nwork = 3",
+            expected_ticket_state_output="In Progress",
+            expected_count_output="count = 3",
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -1015,27 +812,27 @@ def _component_transition_case_id(case: ComponentTransitionCase) -> str:
                         state="In Progress",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="In Progress",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="In Progress",
                         priority="a1",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                 ),
                 unadopted=(),
             ),
         ),
-        ComponentTransitionCase(
+        ComponentFinishCase(
             case_name="no_capacity_at_limit",
             initial_state=MockBackendState(
                 tickets=(
@@ -1044,33 +841,34 @@ def _component_transition_case_id(case: ComponentTransitionCase) -> str:
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="In Progress",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="In Progress",
                         priority="a1",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-4",
                         state="In Progress",
                         priority="a2",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                 ),
                 unadopted=(),
             ),
-            expected_count_output="wait = 1\nwork = 3",
+            expected_ticket_state_output="Backlog",
+            expected_count_output="count = 3",
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -1078,155 +876,264 @@ def _component_transition_case_id(case: ComponentTransitionCase) -> str:
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for="In Progress",
+                        finished=True,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="In Progress",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="In Progress",
                         priority="a1",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-4",
                         state="In Progress",
                         priority="a2",
                         token=None,
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-        ),
-        ComponentTransitionCase(
-            case_name="no_capacity_waiting_ticket_counts_as_work",
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-2",
-                        state="In Progress",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-3",
-                        state="In Progress",
-                        priority="a1",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-4",
-                        state="In Progress",
-                        priority="a2",
-                        token=None,
-                        waiting_for="Done",
-                    ),
-                ),
-                unadopted=(),
-            ),
-            expected_count_output="wait = 1\nwork = 3",
-            expected_final_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for="In Progress",
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-2",
-                        state="In Progress",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-3",
-                        state="In Progress",
-                        priority="a1",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-4",
-                        state="In Progress",
-                        priority="a2",
-                        token=None,
-                        waiting_for="Done",
+                        finished=False,
                     ),
                 ),
                 unadopted=(),
             ),
         ),
     ],
-    ids=_component_transition_case_id,
+    ids=lambda case: case.case_name,
 )
-def test_component_transition_capacity(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
+def test_component_finish_capacity(
     hook_command: HookCommand,
-    case: ComponentTransitionCase,
+    isolated_filesystem: IsolatedFilesystem,
+    case: ComponentFinishCase,
 ) -> None:
-    # GIVEN
-    initial_state = case.initial_state
-    # WHEN
+    # GIVEN the mock backend holding the initial tickets
     with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["DESCRIBE_HOOK"] = hooks.describe
-        env["COUNT_HOOK"] = hooks.count
-        env["GET_STATE_HOOK"] = hooks.get_state
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["TRANSITION_HOOK"] = hooks.transition
-        env["SYSTEM_MOVE_HOOK"] = hooks.system_move
-        claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        transition = runner.invoke(
+        hooks = write_mock_backend(hook_command, case.initial_state)
+
+        # WHEN the worker claims the top ticket from Backlog
+        claim_result = CliRunner().invoke(
             cli,
-            ["transition", "ticket-1", "In Progress", "token-ticket-1"],
-            env=env,
-            obj={},
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
         )
-        final_state = runner.invoke(cli, ["get-state", "ticket-1"], env=env, obj={})
-        final_count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
-        state = read_mock_backend_state()
-    # THEN
-    assert claim.exception is None
-    assert claim.output.strip() == 'ticket = "ticket-1"\ntoken = "token-ticket-1"'
-    assert transition.exception is None
-    assert transition.output.strip() == "ticket-1"
-    assert final_state.exception is None
-    assert final_state.output.strip() == "In Progress"
-    assert final_count.exception is None
-    assert final_count.output.strip() == case.expected_count_output
-    assert state == case.expected_final_state
+
+        # THEN the claim returns ticket-1 and its token
+        assert claim_result.exception is None
+        assert claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+
+        # WHEN the worker finishes ticket-1
+        finish_result = CliRunner().invoke(
+            cli,
+            ["finish", "ticket-1", "token-ticket-1"],
+            env={
+                **os.environ,
+                "DESCRIBE_HOOK": hooks.describe,
+                "COUNT_HOOK": hooks.count,
+                "GET_STATE_HOOK": hooks.get_state,
+                "FINISH_HOOK": hooks.finish,
+                "SYSTEM_MOVE_HOOK": hooks.system_move,
+                "LIST_DONE_HOOK": hooks.list_done,
+            },
+        )
+
+        # THEN the finish succeeds and prints ticket-1
+        assert finish_result.exception is None
+        assert finish_result.output == "ticket-1\n"
+
+        # WHEN the operator reads the state of ticket-1
+        state_result = CliRunner().invoke(
+            cli,
+            ["get-state", "ticket-1"],
+            env={
+                **os.environ,
+                "GET_STATE_HOOK": hooks.get_state,
+            },
+        )
+
+        # THEN the ticket is in the expected state
+        assert state_result.exception is None
+        assert state_result.output == f"{case.expected_ticket_state_output}\n"
+
+        # WHEN the operator counts In Progress
+        count_result = CliRunner().invoke(
+            cli,
+            ["count", "In Progress"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+
+        # THEN the count shows the tickets in In Progress
+        assert count_result.exception is None
+        assert count_result.output == f"{case.expected_count_output}\n"
+
+        # AND the mock backend holds the expected final state
+        assert read_mock_backend_state() == case.expected_final_state
 
 
-def _component_pull_case_id(case: ComponentPullCase) -> str:
-    return case.case_name
+def test_component_finish_with_another_ticket_token_does_not_move(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN the mock backend holding two Backlog tickets and one In Progress ticket
+    with isolated_filesystem():
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="Backlog",
+                        priority="a1",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-3",
+                        state="In Progress",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
+            ),
+        )
+
+        # WHEN the worker claims the top ticket from Backlog twice
+        first_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+        second_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claims return ticket-1 and ticket-2 with their tokens
+        assert first_claim_result.exception is None
+        assert (
+            first_claim_result.output
+            == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        )
+        assert second_claim_result.exception is None
+        assert (
+            second_claim_result.output
+            == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
+        )
+
+        # WHEN the worker finishes ticket-2 with ticket-1's token
+        finish_result = CliRunner().invoke(
+            cli,
+            ["finish", "ticket-2", "token-ticket-1"],
+            env={
+                **os.environ,
+                "DESCRIBE_HOOK": hooks.describe,
+                "COUNT_HOOK": hooks.count,
+                "GET_STATE_HOOK": hooks.get_state,
+                "FINISH_HOOK": hooks.finish,
+                "SYSTEM_MOVE_HOOK": hooks.system_move,
+            },
+        )
+
+        # THEN the finish exits 1 with no output
+        assert isinstance(finish_result.exception, SystemExit)
+        assert finish_result.exit_code == 1
+        assert finish_result.output == ""
+
+        # AND the mock backend still holds both tickets with their own tokens
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="Backlog",
+                    priority="a0",
+                    token="token-ticket-1",
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-2",
+                    state="Backlog",
+                    priority="a1",
+                    token="token-ticket-2",
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-3",
+                    state="In Progress",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+            ),
+            unadopted=(),
+        )
+
+
+def test_component_get_state_of_done_ticket_returns_its_state(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN the mock backend holding a finished ticket in Backlog
+    with isolated_filesystem():
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=True,
+                    ),
+                ),
+                unadopted=(),
+            ),
+        )
+
+        # WHEN the operator reads the state of ticket-1
+        state_result = CliRunner().invoke(
+            cli,
+            ["get-state", "ticket-1"],
+            env={
+                **os.environ,
+                "GET_STATE_HOOK": hooks.get_state,
+            },
+        )
+
+        # THEN the state is Backlog, with no sub-state in the output
+        assert state_result.exception is None
+        assert state_result.output == "Backlog\n"
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        ComponentPullCase(
-            case_name="pulls_one_waiting_ticket",
+        ComponentFinishPullCase(
+            case_name="cascade_pulls_one_more",
             initial_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -1234,35 +1141,35 @@ def _component_pull_case_id(case: ComponentPullCase) -> str:
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="In Progress",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for="In Progress",
+                        finished=True,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-4",
                         state="Backlog",
                         priority="a1",
                         token=None,
-                        waiting_for="In Progress",
+                        finished=True,
                     ),
                 ),
                 unadopted=(),
             ),
-            list_waiting_hook_set=True,
+            list_done_hook_set=True,
             expected_ticket_3_state_output="In Progress",
-            expected_opened_count_output="wait = 1\nwork = 1",
+            expected_opened_count_output="count = 1",
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -1270,35 +1177,35 @@ def _component_pull_case_id(case: ComponentPullCase) -> str:
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="Done",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="In Progress",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-4",
                         state="Backlog",
                         priority="a1",
                         token=None,
-                        waiting_for="In Progress",
+                        finished=True,
                     ),
                 ),
                 unadopted=(),
             ),
         ),
-        ComponentPullCase(
-            case_name="without_list_waiting_hook_skips_pull",
+        ComponentFinishPullCase(
+            case_name="without_list_done_hook_skips_cascade",
             initial_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -1306,28 +1213,35 @@ def _component_pull_case_id(case: ComponentPullCase) -> str:
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="In Progress",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for="In Progress",
+                        finished=True,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-4",
+                        state="Backlog",
+                        priority="a1",
+                        token=None,
+                        finished=True,
                     ),
                 ),
                 unadopted=(),
             ),
-            list_waiting_hook_set=False,
-            expected_ticket_3_state_output="In Progress",
-            expected_opened_count_output="wait = 1\nwork = 0",
+            list_done_hook_set=False,
+            expected_ticket_3_state_output="Backlog",
+            expected_opened_count_output="count = 0",
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -1335,966 +1249,1533 @@ def _component_pull_case_id(case: ComponentPullCase) -> str:
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="Done",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for="In Progress",
+                        finished=True,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-4",
+                        state="Backlog",
+                        priority="a1",
+                        token=None,
+                        finished=True,
                     ),
                 ),
                 unadopted=(),
             ),
         ),
     ],
-    ids=_component_pull_case_id,
+    ids=lambda case: case.case_name,
 )
-def test_component_transition_pull(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
+def test_component_finish_pull(
     hook_command: HookCommand,
-    case: ComponentPullCase,
+    isolated_filesystem: IsolatedFilesystem,
+    case: ComponentFinishPullCase,
 ) -> None:
-    # GIVEN
-    initial_state = case.initial_state
-    # WHEN
+    # GIVEN the mock backend holding the initial tickets
     with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["DESCRIBE_HOOK"] = hooks.describe
-        env["COUNT_HOOK"] = hooks.count
-        env["GET_STATE_HOOK"] = hooks.get_state
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["TRANSITION_HOOK"] = hooks.transition
-        env["SYSTEM_MOVE_HOOK"] = hooks.system_move
-        if case.list_waiting_hook_set:
-            env["LIST_WAITING_HOOK"] = hooks.list_waiting
-        else:
-            env.pop("LIST_WAITING_HOOK", None)
-        claim = runner.invoke(cli, ["claim-ticket", "In Progress"], env=env, obj={})
-        transition = runner.invoke(
-            cli, ["transition", "ticket-2", "Done", "token-ticket-2"], env=env, obj={}
+        hooks = write_mock_backend(hook_command, case.initial_state)
+
+        # WHEN the worker claims the top ticket from In Progress
+        claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "In Progress"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
         )
-        pulled_state = runner.invoke(cli, ["get-state", "ticket-3"], env=env, obj={})
-        moved_state = runner.invoke(cli, ["get-state", "ticket-2"], env=env, obj={})
-        opened_count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
-        done_count = runner.invoke(cli, ["count", "Done"], env=env, obj={})
-        state = read_mock_backend_state()
-    # THEN
-    assert claim.exception is None
-    assert claim.output.strip() == 'ticket = "ticket-2"\ntoken = "token-ticket-2"'
-    assert transition.exception is None
-    assert transition.output.strip() == "ticket-2"
-    assert pulled_state.exception is None
-    assert pulled_state.output.strip() == case.expected_ticket_3_state_output
-    assert moved_state.exception is None
-    assert moved_state.output.strip() == "Done"
-    assert opened_count.exception is None
-    assert opened_count.output.strip() == case.expected_opened_count_output
-    assert done_count.exception is None
-    assert done_count.output.strip() == "wait = 0\nwork = 1"
-    assert state == case.expected_final_state
+
+        # THEN the claim returns ticket-2 and its token
+        assert claim_result.exception is None
+        assert claim_result.output == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
+
+        # WHEN the worker finishes ticket-2
+        finish_env = {
+            **os.environ,
+            "DESCRIBE_HOOK": hooks.describe,
+            "COUNT_HOOK": hooks.count,
+            "GET_STATE_HOOK": hooks.get_state,
+            "FINISH_HOOK": hooks.finish,
+            "SYSTEM_MOVE_HOOK": hooks.system_move,
+        }
+        finish_env.pop("LIST_DONE_HOOK", None)
+        if case.list_done_hook_set:
+            finish_env["LIST_DONE_HOOK"] = hooks.list_done
+        finish_result = CliRunner().invoke(
+            cli,
+            ["finish", "ticket-2", "token-ticket-2"],
+            env=finish_env,
+        )
+
+        # THEN the finish succeeds and prints ticket-2
+        assert finish_result.exception is None
+        assert finish_result.output == "ticket-2\n"
+
+        # WHEN the operator reads the state of ticket-3 and ticket-2
+        ticket_3_state_result = CliRunner().invoke(
+            cli,
+            ["get-state", "ticket-3"],
+            env={
+                **os.environ,
+                "GET_STATE_HOOK": hooks.get_state,
+            },
+        )
+        ticket_2_state_result = CliRunner().invoke(
+            cli,
+            ["get-state", "ticket-2"],
+            env={
+                **os.environ,
+                "GET_STATE_HOOK": hooks.get_state,
+            },
+        )
+
+        # THEN ticket-3 is in the expected state and ticket-2 is in Done
+        assert ticket_3_state_result.exception is None
+        assert (
+            ticket_3_state_result.output == f"{case.expected_ticket_3_state_output}\n"
+        )
+        assert ticket_2_state_result.exception is None
+        assert ticket_2_state_result.output == "Done\n"
+
+        # WHEN the operator counts In Progress and Done
+        opened_count_result = CliRunner().invoke(
+            cli,
+            ["count", "In Progress"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+        done_count_result = CliRunner().invoke(
+            cli,
+            ["count", "Done"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+
+        # THEN In Progress holds the expected tickets and Done holds one
+        assert opened_count_result.exception is None
+        assert opened_count_result.output == f"{case.expected_opened_count_output}\n"
+        assert done_count_result.exception is None
+        assert done_count_result.output == "count = 1\n"
+
+        # AND the mock backend holds the expected final state
+        assert read_mock_backend_state() == case.expected_final_state
 
 
-def test_component_transition_three_step_cascade_pulls_backwards(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
+def test_component_count_includes_every_sub_state(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
 ) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="In Work",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for="In Work",
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-4",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for="In Progress",
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-5",
-                state="Backlog",
-                priority="a1",
-                token=None,
-                waiting_for="Backlog",
-            ),
-        ),
-        unadopted=(),
-    )
-    # WHEN
+    # GIVEN the mock backend holding tickets in every sub-state
     with isolated_filesystem():
-        hooks = write_mock_backend_with_describe(
-            hook_command, initial_state, CHAINED_DESCRIBE_VIEW
-        )
-        env = dict(os.environ)
-        env["DESCRIBE_HOOK"] = hooks.describe
-        env["COUNT_HOOK"] = hooks.count
-        env["GET_STATE_HOOK"] = hooks.get_state
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["TRANSITION_HOOK"] = hooks.transition
-        env["SYSTEM_MOVE_HOOK"] = hooks.system_move
-        env["LIST_WAITING_HOOK"] = hooks.list_waiting
-        claim = runner.invoke(cli, ["claim-ticket", "In Work"], env=env, obj={})
-        transition = runner.invoke(
-            cli, ["transition", "ticket-2", "Done", "token-ticket-2"], env=env, obj={}
-        )
-        first_pulled_state = runner.invoke(
-            cli, ["get-state", "ticket-3"], env=env, obj={}
-        )
-        second_pulled_state = runner.invoke(
-            cli, ["get-state", "ticket-4"], env=env, obj={}
-        )
-        moved_state = runner.invoke(cli, ["get-state", "ticket-2"], env=env, obj={})
-        in_work_count = runner.invoke(cli, ["count", "In Work"], env=env, obj={})
-        in_progress_count = runner.invoke(
-            cli, ["count", "In Progress"], env=env, obj={}
-        )
-        done_count = runner.invoke(cli, ["count", "Done"], env=env, obj={})
-        backlog_count = runner.invoke(cli, ["count", "Backlog"], env=env, obj={})
-        state = read_mock_backend_state()
-    # THEN
-    assert claim.exception is None
-    assert claim.output.strip() == 'ticket = "ticket-2"\ntoken = "token-ticket-2"'
-    assert transition.exception is None
-    assert transition.output.strip() == "ticket-2"
-    assert first_pulled_state.exception is None
-    assert first_pulled_state.output.strip() == "In Work"
-    assert second_pulled_state.exception is None
-    assert second_pulled_state.output.strip() == "In Progress"
-    assert moved_state.exception is None
-    assert moved_state.output.strip() == "Done"
-    assert in_work_count.exception is None
-    assert in_work_count.output.strip() == "wait = 0\nwork = 1"
-    assert in_progress_count.exception is None
-    assert in_progress_count.output.strip() == "wait = 0\nwork = 1"
-    assert done_count.exception is None
-    assert done_count.output.strip() == "wait = 0\nwork = 1"
-    assert backlog_count.exception is None
-    assert backlog_count.output.strip() == "wait = 0\nwork = 2"
-    assert state == MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=True,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="Backlog",
+                        priority="a1",
+                        token="token-ticket-2",
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-3",
+                        state="Backlog",
+                        priority="a2",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-4",
+                        state="In Progress",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
             ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Done",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="In Work",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-4",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-5",
-                state="Backlog",
-                priority="a1",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
+        )
+
+        # WHEN the operator counts Backlog and In Progress
+        backlog_count_result = CliRunner().invoke(
+            cli,
+            ["count", "Backlog"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+        in_progress_count_result = CliRunner().invoke(
+            cli,
+            ["count", "In Progress"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+
+        # THEN Backlog counts done, in work, and wait tickets together
+        assert backlog_count_result.exception is None
+        assert backlog_count_result.output == "count = 3\n"
+        assert in_progress_count_result.exception is None
+        assert in_progress_count_result.output == "count = 1\n"
 
 
-def test_component_transition_cascade_second_pull_at_limit_leaves_first_pull_applied(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
+def test_component_finish_three_step_cascade_pulls_backwards(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
 ) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="In Work",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for="In Work",
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-4",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for="In Progress",
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-6",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-7",
-                state="In Progress",
-                priority="a1",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-8",
-                state="In Progress",
-                priority="a2",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
-    # WHEN
+    # GIVEN the mock backend holding the chained board
     with isolated_filesystem():
         hooks = write_mock_backend_with_describe(
-            hook_command, initial_state, CHAINED_DESCRIBE_VIEW
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="In Work",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-3",
+                        state="In Progress",
+                        priority="a0",
+                        token=None,
+                        finished=True,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-4",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=True,
+                    ),
+                ),
+                unadopted=(),
+            ),
+            CHAINED_DESCRIBE_VIEW,
         )
-        env = dict(os.environ)
-        env["DESCRIBE_HOOK"] = hooks.describe
-        env["COUNT_HOOK"] = hooks.count
-        env["GET_STATE_HOOK"] = hooks.get_state
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["TRANSITION_HOOK"] = hooks.transition
-        env["SYSTEM_MOVE_HOOK"] = hooks.system_move
-        env["LIST_WAITING_HOOK"] = hooks.list_waiting
-        claim = runner.invoke(cli, ["claim-ticket", "In Work"], env=env, obj={})
-        transition = runner.invoke(
-            cli, ["transition", "ticket-2", "Done", "token-ticket-2"], env=env, obj={}
+
+        # WHEN the worker claims the top ticket from In Work
+        claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "In Work"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
         )
-        first_pulled_state = runner.invoke(
-            cli, ["get-state", "ticket-3"], env=env, obj={}
+
+        # THEN the claim returns ticket-2 and its token
+        assert claim_result.exception is None
+        assert claim_result.output == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
+
+        # WHEN the worker finishes ticket-2
+        finish_result = CliRunner().invoke(
+            cli,
+            ["finish", "ticket-2", "token-ticket-2"],
+            env={
+                **os.environ,
+                "DESCRIBE_HOOK": hooks.describe,
+                "COUNT_HOOK": hooks.count,
+                "GET_STATE_HOOK": hooks.get_state,
+                "FINISH_HOOK": hooks.finish,
+                "SYSTEM_MOVE_HOOK": hooks.system_move,
+                "LIST_DONE_HOOK": hooks.list_done,
+            },
         )
-        second_pulled_state = runner.invoke(
-            cli, ["get-state", "ticket-4"], env=env, obj={}
+
+        # THEN the finish succeeds and prints ticket-2
+        assert finish_result.exception is None
+        assert finish_result.output == "ticket-2\n"
+
+        # WHEN the operator reads the states of ticket-3, ticket-4, and ticket-2
+        ticket_3_state_result = CliRunner().invoke(
+            cli,
+            ["get-state", "ticket-3"],
+            env={
+                **os.environ,
+                "GET_STATE_HOOK": hooks.get_state,
+            },
         )
-        moved_state = runner.invoke(cli, ["get-state", "ticket-2"], env=env, obj={})
-        in_work_count = runner.invoke(cli, ["count", "In Work"], env=env, obj={})
-        in_progress_count = runner.invoke(
-            cli, ["count", "In Progress"], env=env, obj={}
+        ticket_4_state_result = CliRunner().invoke(
+            cli,
+            ["get-state", "ticket-4"],
+            env={
+                **os.environ,
+                "GET_STATE_HOOK": hooks.get_state,
+            },
         )
-        done_count = runner.invoke(cli, ["count", "Done"], env=env, obj={})
-        state = read_mock_backend_state()
-    # THEN
-    assert claim.exception is None
-    assert claim.output.strip() == 'ticket = "ticket-2"\ntoken = "token-ticket-2"'
-    assert transition.exception is None
-    assert transition.output.strip() == "ticket-2"
-    assert first_pulled_state.exception is None
-    assert first_pulled_state.output.strip() == "In Work"
-    assert second_pulled_state.exception is None
-    assert second_pulled_state.output.strip() == "In Progress"
-    assert moved_state.exception is None
-    assert moved_state.output.strip() == "Done"
-    assert in_work_count.exception is None
-    assert in_work_count.output.strip() == "wait = 0\nwork = 1"
-    assert in_progress_count.exception is None
-    assert in_progress_count.output.strip() == "wait = 1\nwork = 3"
-    assert done_count.exception is None
-    assert done_count.output.strip() == "wait = 0\nwork = 1"
-    assert state == MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
+        ticket_2_state_result = CliRunner().invoke(
+            cli,
+            ["get-state", "ticket-2"],
+            env={
+                **os.environ,
+                "GET_STATE_HOOK": hooks.get_state,
+            },
+        )
+
+        # THEN the cascade pulled each ticket one state forward
+        assert ticket_3_state_result.exception is None
+        assert ticket_3_state_result.output == "In Work\n"
+        assert ticket_4_state_result.exception is None
+        assert ticket_4_state_result.output == "In Progress\n"
+        assert ticket_2_state_result.exception is None
+        assert ticket_2_state_result.output == "Done\n"
+
+        # WHEN the operator counts every state
+        in_work_count_result = CliRunner().invoke(
+            cli,
+            ["count", "In Work"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+        in_progress_count_result = CliRunner().invoke(
+            cli,
+            ["count", "In Progress"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+        done_count_result = CliRunner().invoke(
+            cli,
+            ["count", "Done"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+        backlog_count_result = CliRunner().invoke(
+            cli,
+            ["count", "Backlog"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+
+        # THEN each state holds one ticket
+        assert in_work_count_result.exception is None
+        assert in_work_count_result.output == "count = 1\n"
+        assert in_progress_count_result.exception is None
+        assert in_progress_count_result.output == "count = 1\n"
+        assert done_count_result.exception is None
+        assert done_count_result.output == "count = 1\n"
+        assert backlog_count_result.exception is None
+        assert backlog_count_result.output == "count = 1\n"
+
+        # AND the mock backend holds the cascaded state
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="Backlog",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-2",
+                    state="Done",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-3",
+                    state="In Work",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-4",
+                    state="In Progress",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
             ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Done",
-                priority="a0",
-                token=None,
-                waiting_for=None,
+            unadopted=(),
+        )
+
+
+def test_component_finish_cascade_second_pull_at_limit_leaves_first_pull_applied(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN the mock backend holding the chained board with In Progress full
+    with isolated_filesystem():
+        hooks = write_mock_backend_with_describe(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="In Work",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-3",
+                        state="In Progress",
+                        priority="a0",
+                        token=None,
+                        finished=True,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-4",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=True,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-6",
+                        state="In Progress",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-7",
+                        state="In Progress",
+                        priority="a1",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-8",
+                        state="In Progress",
+                        priority="a2",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
             ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="In Work",
-                priority="a0",
-                token=None,
-                waiting_for=None,
+            CHAINED_DESCRIBE_VIEW,
+        )
+
+        # WHEN the worker claims the top ticket from In Work
+        claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "In Work"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claim returns ticket-2 and its token
+        assert claim_result.exception is None
+        assert claim_result.output == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
+
+        # WHEN the worker finishes ticket-2
+        finish_result = CliRunner().invoke(
+            cli,
+            ["finish", "ticket-2", "token-ticket-2"],
+            env={
+                **os.environ,
+                "DESCRIBE_HOOK": hooks.describe,
+                "COUNT_HOOK": hooks.count,
+                "GET_STATE_HOOK": hooks.get_state,
+                "FINISH_HOOK": hooks.finish,
+                "SYSTEM_MOVE_HOOK": hooks.system_move,
+                "LIST_DONE_HOOK": hooks.list_done,
+            },
+        )
+
+        # THEN the finish succeeds and prints ticket-2
+        assert finish_result.exception is None
+        assert finish_result.output == "ticket-2\n"
+
+        # WHEN the operator reads the states of ticket-3, ticket-4, and ticket-2
+        ticket_3_state_result = CliRunner().invoke(
+            cli,
+            ["get-state", "ticket-3"],
+            env={
+                **os.environ,
+                "GET_STATE_HOOK": hooks.get_state,
+            },
+        )
+        ticket_4_state_result = CliRunner().invoke(
+            cli,
+            ["get-state", "ticket-4"],
+            env={
+                **os.environ,
+                "GET_STATE_HOOK": hooks.get_state,
+            },
+        )
+        ticket_2_state_result = CliRunner().invoke(
+            cli,
+            ["get-state", "ticket-2"],
+            env={
+                **os.environ,
+                "GET_STATE_HOOK": hooks.get_state,
+            },
+        )
+
+        # THEN the first pull stands and the second pull did not happen
+        assert ticket_3_state_result.exception is None
+        assert ticket_3_state_result.output == "In Work\n"
+        assert ticket_4_state_result.exception is None
+        assert ticket_4_state_result.output == "Backlog\n"
+        assert ticket_2_state_result.exception is None
+        assert ticket_2_state_result.output == "Done\n"
+
+        # WHEN the operator counts In Work, In Progress, and Done
+        in_work_count_result = CliRunner().invoke(
+            cli,
+            ["count", "In Work"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+        in_progress_count_result = CliRunner().invoke(
+            cli,
+            ["count", "In Progress"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+        done_count_result = CliRunner().invoke(
+            cli,
+            ["count", "Done"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+
+        # THEN In Progress is at its limit and the other states hold one each
+        assert in_work_count_result.exception is None
+        assert in_work_count_result.output == "count = 1\n"
+        assert in_progress_count_result.exception is None
+        assert in_progress_count_result.output == "count = 3\n"
+        assert done_count_result.exception is None
+        assert done_count_result.output == "count = 1\n"
+
+        # AND the mock backend holds the partly cascaded state
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="Backlog",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-2",
+                    state="Done",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-3",
+                    state="In Work",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-4",
+                    state="Backlog",
+                    priority="a0",
+                    token=None,
+                    finished=True,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-6",
+                    state="In Progress",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-7",
+                    state="In Progress",
+                    priority="a1",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-8",
+                    state="In Progress",
+                    priority="a2",
+                    token=None,
+                    finished=False,
+                ),
             ),
-            MockBackendTicket(
-                ticket_id="ticket-4",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for="In Progress",
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-6",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-7",
-                state="In Progress",
-                priority="a1",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-8",
-                state="In Progress",
-                priority="a2",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
+            unadopted=(),
+        )
 
 
 def test_component_discard_removes_claimed_ticket_and_its_wip(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
 ) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="In Progress",
-                priority="a1",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
-    # WHEN
+    # GIVEN the mock backend holding one Backlog ticket and two In Progress tickets
     with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["COUNT_HOOK"] = hooks.count
-        env["GET_STATE_HOOK"] = hooks.get_state
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["DISCARD_HOOK"] = hooks.discard
-        claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        discard = runner.invoke(
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="In Progress",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-3",
+                        state="In Progress",
+                        priority="a1",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
+            ),
+        )
+
+        # WHEN the worker claims the top ticket from Backlog
+        claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claim returns ticket-1 and its token
+        assert claim_result.exception is None
+        assert claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+
+        # WHEN the worker discards ticket-1
+        discard_result = CliRunner().invoke(
             cli,
             ["discard", "ticket-1", "token-ticket-1"],
-            env=env,
-            obj={},
+            env={
+                **os.environ,
+                "DISCARD_HOOK": hooks.discard,
+            },
         )
-        discarded_state = runner.invoke(cli, ["get-state", "ticket-1"], env=env, obj={})
-        backlog_count = runner.invoke(cli, ["count", "Backlog"], env=env, obj={})
-        in_progress_count = runner.invoke(
-            cli, ["count", "In Progress"], env=env, obj={}
+
+        # THEN the discard succeeds and prints ticket-1
+        assert discard_result.exception is None
+        assert discard_result.output == "ticket-1\n"
+
+        # WHEN the operator reads the state of ticket-1
+        state_result = CliRunner().invoke(
+            cli,
+            ["get-state", "ticket-1"],
+            env={
+                **os.environ,
+                "GET_STATE_HOOK": hooks.get_state,
+            },
         )
-        state = read_mock_backend_state()
-    # THEN
-    assert claim.exception is None
-    assert claim.output.strip() == 'ticket = "ticket-1"\ntoken = "token-ticket-1"'
-    assert discard.exception is None
-    assert discard.output.strip() == "ticket-1"
-    assert discarded_state.exit_code == 1
-    assert discarded_state.output.strip() == ""
-    assert backlog_count.exception is None
-    assert backlog_count.output.strip() == "wait = 0\nwork = 0"
-    assert in_progress_count.exception is None
-    assert in_progress_count.output.strip() == "wait = 0\nwork = 2"
-    assert state == MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
+
+        # THEN the read exits 1 because the ticket is gone
+        assert state_result.exit_code == 1
+        assert state_result.output == ""
+
+        # WHEN the operator counts Backlog and In Progress
+        backlog_count_result = CliRunner().invoke(
+            cli,
+            ["count", "Backlog"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+        in_progress_count_result = CliRunner().invoke(
+            cli,
+            ["count", "In Progress"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+
+        # THEN the discarded ticket counts against no state
+        assert backlog_count_result.exception is None
+        assert backlog_count_result.output == "count = 0\n"
+        assert in_progress_count_result.exception is None
+        assert in_progress_count_result.output == "count = 2\n"
+
+        # AND the mock backend holds only ticket-2 and ticket-3
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-2",
+                    state="In Progress",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-3",
+                    state="In Progress",
+                    priority="a1",
+                    token=None,
+                    finished=False,
+                ),
             ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="In Progress",
-                priority="a1",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
+            unadopted=(),
+        )
 
 
 def test_component_discard_makes_token_invalid(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
 ) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
-    # WHEN
+    # GIVEN the mock backend holding one Backlog ticket and one In Progress ticket
     with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["DESCRIBE_HOOK"] = hooks.describe
-        env["COUNT_HOOK"] = hooks.count
-        env["GET_STATE_HOOK"] = hooks.get_state
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["TRANSITION_HOOK"] = hooks.transition
-        env["SYSTEM_MOVE_HOOK"] = hooks.system_move
-        env["LIST_WAITING_HOOK"] = hooks.list_waiting
-        env["RELEASE_HOOK"] = hooks.release
-        env["DISCARD_HOOK"] = hooks.discard
-        claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        discard = runner.invoke(
-            cli,
-            ["discard", "ticket-1", "token-ticket-1"],
-            env=env,
-            obj={},
-        )
-        release = runner.invoke(
-            cli,
-            ["release", "ticket-1", "token-ticket-1"],
-            env=env,
-            obj={},
-        )
-        transition = runner.invoke(
-            cli,
-            ["transition", "ticket-1", "In Progress", "token-ticket-1"],
-            env=env,
-            obj={},
-        )
-        second_discard = runner.invoke(
-            cli,
-            ["discard", "ticket-1", "token-ticket-1"],
-            env=env,
-            obj={},
-        )
-        state = read_mock_backend_state()
-    # THEN
-    assert claim.exception is None
-    assert claim.output.strip() == 'ticket = "ticket-1"\ntoken = "token-ticket-1"'
-    assert discard.exception is None
-    assert discard.output.strip() == "ticket-1"
-    assert release.exit_code == 1
-    assert release.output.strip() == ""
-    assert transition.exit_code == 1
-    assert transition.output.strip() == ""
-    assert second_discard.exit_code == 1
-    assert second_discard.output.strip() == ""
-    assert state == MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="In Progress",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
             ),
-        ),
-        unadopted=(),
-    )
+        )
+
+        # WHEN the worker claims and discards ticket-1
+        claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+        discard_result = CliRunner().invoke(
+            cli,
+            ["discard", "ticket-1", "token-ticket-1"],
+            env={
+                **os.environ,
+                "DISCARD_HOOK": hooks.discard,
+            },
+        )
+
+        # THEN the claim and the discard succeed
+        assert claim_result.exception is None
+        assert claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        assert discard_result.exception is None
+        assert discard_result.output == "ticket-1\n"
+
+        # WHEN the worker stops, finishes, and discards again with the same token
+        stop_result = CliRunner().invoke(
+            cli,
+            ["stop", "ticket-1", "token-ticket-1"],
+            env={
+                **os.environ,
+                "STOP_HOOK": hooks.stop,
+            },
+        )
+        finish_result = CliRunner().invoke(
+            cli,
+            ["finish", "ticket-1", "token-ticket-1"],
+            env={
+                **os.environ,
+                "DESCRIBE_HOOK": hooks.describe,
+                "COUNT_HOOK": hooks.count,
+                "GET_STATE_HOOK": hooks.get_state,
+                "FINISH_HOOK": hooks.finish,
+                "SYSTEM_MOVE_HOOK": hooks.system_move,
+            },
+        )
+        second_discard_result = CliRunner().invoke(
+            cli,
+            ["discard", "ticket-1", "token-ticket-1"],
+            env={
+                **os.environ,
+                "DISCARD_HOOK": hooks.discard,
+            },
+        )
+
+        # THEN each later command exits 1 with no output
+        assert isinstance(stop_result.exception, SystemExit)
+        assert stop_result.exit_code == 1
+        assert stop_result.output == ""
+        assert isinstance(finish_result.exception, SystemExit)
+        assert finish_result.exit_code == 1
+        assert finish_result.output == ""
+        assert second_discard_result.exit_code == 1
+        assert second_discard_result.output == ""
+
+        # AND the mock backend holds only ticket-2
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-2",
+                    state="In Progress",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+            ),
+            unadopted=(),
+        )
 
 
 def test_component_discard_with_another_tickets_token_keeps_claim(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
 ) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Backlog",
-                priority="a1",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
-    # WHEN
+    # GIVEN the mock backend holding two Backlog tickets and one In Progress ticket
     with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["DISCARD_HOOK"] = hooks.discard
-        first_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        second_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        discard = runner.invoke(
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="Backlog",
+                        priority="a1",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-3",
+                        state="In Progress",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
+            ),
+        )
+
+        # WHEN the worker claims the top ticket from Backlog twice
+        first_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+        second_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claims return ticket-1 and ticket-2 with their tokens
+        assert first_claim_result.exception is None
+        assert (
+            first_claim_result.output
+            == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        )
+        assert second_claim_result.exception is None
+        assert (
+            second_claim_result.output
+            == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
+        )
+
+        # WHEN the worker discards ticket-1 with ticket-2's token
+        discard_result = CliRunner().invoke(
             cli,
             ["discard", "ticket-1", "token-ticket-2"],
-            env=env,
-            obj={},
+            env={
+                **os.environ,
+                "DISCARD_HOOK": hooks.discard,
+            },
         )
-        state = read_mock_backend_state()
-    # THEN
-    assert first_claim.exception is None
-    assert first_claim.output.strip() == 'ticket = "ticket-1"\ntoken = "token-ticket-1"'
-    assert second_claim.exception is None
-    assert (
-        second_claim.output.strip() == 'ticket = "ticket-2"\ntoken = "token-ticket-2"'
-    )
-    assert discard.exit_code == 1
-    assert discard.output.strip() == ""
-    assert state == MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token="token-ticket-1",
-                waiting_for=None,
+
+        # THEN the discard exits 1 with no output
+        assert discard_result.exit_code == 1
+        assert discard_result.output == ""
+
+        # AND the mock backend still holds both tickets with their own tokens
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="Backlog",
+                    priority="a0",
+                    token="token-ticket-1",
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-2",
+                    state="Backlog",
+                    priority="a1",
+                    token="token-ticket-2",
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-3",
+                    state="In Progress",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
             ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Backlog",
-                priority="a1",
-                token="token-ticket-2",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
+            unadopted=(),
+        )
 
 
 def test_component_discard_without_claim_fails(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
 ) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
-    # WHEN
+    # GIVEN the mock backend holding one unclaimed ticket
     with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["DISCARD_HOOK"] = hooks.discard
-        discard = runner.invoke(
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
+            ),
+        )
+
+        # WHEN the worker discards ticket-1 with a token
+        discard_result = CliRunner().invoke(
             cli,
             ["discard", "ticket-1", "token-ticket-1"],
-            env=env,
-            obj={},
+            env={
+                **os.environ,
+                "DISCARD_HOOK": hooks.discard,
+            },
         )
-        state = read_mock_backend_state()
-    # THEN
-    assert discard.exit_code == 1
-    assert discard.output.strip() == ""
-    assert state == initial_state
+
+        # THEN the discard exits 1 with no output
+        assert discard_result.exit_code == 1
+        assert discard_result.output == ""
+
+        # AND the mock backend is unchanged
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="Backlog",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+            ),
+            unadopted=(),
+        )
 
 
-def test_component_release_ends_claim_and_ticket_can_be_claimed_again(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
+def test_component_discard_opens_slot_without_triggering_cascade(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
 ) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
-    # WHEN
+    # GIVEN the mock backend holding a full In Progress and a done ticket
+    # in its predecessor
     with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["DESCRIBE_HOOK"] = hooks.describe
-        env["COUNT_HOOK"] = hooks.count
-        env["GET_STATE_HOOK"] = hooks.get_state
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["TRANSITION_HOOK"] = hooks.transition
-        env["RELEASE_HOOK"] = hooks.release
-        claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        release = runner.invoke(
-            cli,
-            ["release", "ticket-1", "token-ticket-1"],
-            env=env,
-            obj={},
-        )
-        stale_transition = runner.invoke(
-            cli,
-            ["transition", "ticket-1", "In Progress", "token-ticket-1"],
-            env=env,
-            obj={},
-        )
-        second_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        ticket_state = runner.invoke(cli, ["get-state", "ticket-1"], env=env, obj={})
-        state = read_mock_backend_state()
-    # THEN
-    assert claim.exception is None
-    assert claim.output.strip() == 'ticket = "ticket-1"\ntoken = "token-ticket-1"'
-    assert release.exception is None
-    assert release.output.strip() == "ticket-1"
-    assert stale_transition.exit_code == 1
-    assert stale_transition.output.strip() == ""
-    assert second_claim.exception is None
-    assert (
-        second_claim.output.strip() == 'ticket = "ticket-1"\ntoken = "token-ticket-1"'
-    )
-    assert ticket_state.exception is None
-    assert ticket_state.output.strip() == "Backlog"
-    assert state == MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token="token-ticket-1",
-                waiting_for=None,
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="In Progress",
+                        priority="a0",
+                        token="token-ticket-1",
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="In Progress",
+                        priority="a1",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-3",
+                        state="In Progress",
+                        priority="a2",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-4",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=True,
+                    ),
+                ),
+                unadopted=(),
             ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
+        )
+
+        # WHEN the worker discards ticket-1, with every hook a
+        # cascade would need configured
+        discard_result = CliRunner().invoke(
+            cli,
+            ["discard", "ticket-1", "token-ticket-1"],
+            env={
+                **os.environ,
+                "DESCRIBE_HOOK": hooks.describe,
+                "COUNT_HOOK": hooks.count,
+                "LIST_DONE_HOOK": hooks.list_done,
+                "SYSTEM_MOVE_HOOK": hooks.system_move,
+                "DISCARD_HOOK": hooks.discard,
+            },
+        )
+
+        # THEN the discard succeeds and prints ticket-1
+        assert discard_result.exception is None
+        assert discard_result.output == "ticket-1\n"
+
+        # WHEN the operator reads the state of ticket-4
+        state_result = CliRunner().invoke(
+            cli,
+            ["get-state", "ticket-4"],
+            env={
+                **os.environ,
+                "GET_STATE_HOOK": hooks.get_state,
+            },
+        )
+
+        # THEN the done ticket was not pulled into the opened slot
+        assert state_result.exception is None
+        assert state_result.output == "Backlog\n"
+
+        # WHEN the operator counts In Progress
+        count_result = CliRunner().invoke(
+            cli,
+            ["count", "In Progress"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+
+        # THEN the opened slot stands empty
+        assert count_result.exception is None
+        assert count_result.output == "count = 2\n"
+
+        # AND the mock backend holds ticket-4 still done in Backlog
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-2",
+                    state="In Progress",
+                    priority="a1",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-3",
+                    state="In Progress",
+                    priority="a2",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-4",
+                    state="Backlog",
+                    priority="a0",
+                    token=None,
+                    finished=True,
+                ),
             ),
-        ),
-        unadopted=(),
-    )
+            unadopted=(),
+        )
 
 
-def test_component_release_with_another_tickets_token_keeps_claim(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
+def test_component_stop_ends_claim_and_ticket_can_be_claimed_again(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
 ) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Backlog",
-                priority="a1",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
-    # WHEN
+    # GIVEN the mock backend holding one Backlog ticket and one In Progress ticket
     with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["RELEASE_HOOK"] = hooks.release
-        first_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        second_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        release = runner.invoke(
-            cli,
-            ["release", "ticket-1", "token-ticket-2"],
-            env=env,
-            obj={},
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="In Progress",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
+            ),
         )
-        state = read_mock_backend_state()
-    # THEN
-    assert first_claim.exception is None
-    assert first_claim.output.strip() == 'ticket = "ticket-1"\ntoken = "token-ticket-1"'
-    assert second_claim.exception is None
-    assert (
-        second_claim.output.strip() == 'ticket = "ticket-2"\ntoken = "token-ticket-2"'
-    )
-    assert release.exit_code == 1
-    assert release.output.strip() == ""
-    assert state == MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token="token-ticket-1",
-                waiting_for=None,
+
+        # WHEN the worker claims the top ticket from Backlog
+        claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claim returns ticket-1 and its token
+        assert claim_result.exception is None
+        assert claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+
+        # WHEN the worker stops ticket-1
+        stop_result = CliRunner().invoke(
+            cli,
+            ["stop", "ticket-1", "token-ticket-1"],
+            env={
+                **os.environ,
+                "STOP_HOOK": hooks.stop,
+            },
+        )
+
+        # THEN the stop succeeds and prints ticket-1
+        assert stop_result.exception is None
+        assert stop_result.output == "ticket-1\n"
+
+        # WHEN the worker finishes ticket-1 with the stopped claim's token
+        finish_result = CliRunner().invoke(
+            cli,
+            ["finish", "ticket-1", "token-ticket-1"],
+            env={
+                **os.environ,
+                "DESCRIBE_HOOK": hooks.describe,
+                "COUNT_HOOK": hooks.count,
+                "GET_STATE_HOOK": hooks.get_state,
+                "FINISH_HOOK": hooks.finish,
+                "SYSTEM_MOVE_HOOK": hooks.system_move,
+            },
+        )
+
+        # THEN the finish exits 1 because the claim is gone
+        assert isinstance(finish_result.exception, SystemExit)
+        assert finish_result.exit_code == 1
+        assert finish_result.output == ""
+
+        # WHEN the worker claims the top ticket from Backlog again
+        second_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claim returns ticket-1 with a token
+        assert second_claim_result.exception is None
+        assert (
+            second_claim_result.output
+            == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        )
+
+        # WHEN the operator reads the state of ticket-1
+        state_result = CliRunner().invoke(
+            cli,
+            ["get-state", "ticket-1"],
+            env={
+                **os.environ,
+                "GET_STATE_HOOK": hooks.get_state,
+            },
+        )
+
+        # THEN the state is Backlog
+        assert state_result.exception is None
+        assert state_result.output == "Backlog\n"
+
+        # AND the mock backend holds ticket-1 under the second claim
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="Backlog",
+                    priority="a0",
+                    token="token-ticket-1",
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-2",
+                    state="In Progress",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
             ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Backlog",
-                priority="a1",
-                token="token-ticket-2",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="In Progress",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
+            unadopted=(),
+        )
 
 
-def test_component_release_without_claim_fails(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
+def test_component_stop_with_another_tickets_token_keeps_claim(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
 ) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
-    # WHEN
+    # GIVEN the mock backend holding two Backlog tickets and one In Progress ticket
     with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["RELEASE_HOOK"] = hooks.release
-        release = runner.invoke(
-            cli,
-            ["release", "ticket-1", "token-ticket-1"],
-            env=env,
-            obj={},
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="Backlog",
+                        priority="a1",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-3",
+                        state="In Progress",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
+            ),
         )
-        state = read_mock_backend_state()
-    # THEN
-    assert release.exit_code == 1
-    assert release.output.strip() == ""
-    assert state == initial_state
+
+        # WHEN the worker claims the top ticket from Backlog twice
+        first_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+        second_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claims return ticket-1 and ticket-2 with their tokens
+        assert first_claim_result.exception is None
+        assert (
+            first_claim_result.output
+            == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        )
+        assert second_claim_result.exception is None
+        assert (
+            second_claim_result.output
+            == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
+        )
+
+        # WHEN the worker stops ticket-1 with ticket-2's token
+        stop_result = CliRunner().invoke(
+            cli,
+            ["stop", "ticket-1", "token-ticket-2"],
+            env={
+                **os.environ,
+                "STOP_HOOK": hooks.stop,
+            },
+        )
+
+        # THEN the stop exits 1 with no output
+        assert isinstance(stop_result.exception, SystemExit)
+        assert stop_result.exit_code == 1
+        assert stop_result.output == ""
+
+        # AND the mock backend still holds both tickets with their own tokens
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="Backlog",
+                    priority="a0",
+                    token="token-ticket-1",
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-2",
+                    state="Backlog",
+                    priority="a1",
+                    token="token-ticket-2",
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-3",
+                    state="In Progress",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+            ),
+            unadopted=(),
+        )
+
+
+def test_component_stop_without_claim_fails(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN the mock backend holding one unclaimed ticket
+    with isolated_filesystem():
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
+            ),
+        )
+
+        # WHEN the worker stops ticket-1 with a token
+        stop_result = CliRunner().invoke(
+            cli,
+            ["stop", "ticket-1", "token-ticket-1"],
+            env={
+                **os.environ,
+                "STOP_HOOK": hooks.stop,
+            },
+        )
+
+        # THEN the stop exits 1 with no output
+        assert isinstance(stop_result.exception, SystemExit)
+        assert stop_result.exit_code == 1
+        assert stop_result.output == ""
+
+        # AND the mock backend is unchanged
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="Backlog",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+            ),
+            unadopted=(),
+        )
 
 
 def test_component_adopt_assigns_first_state_and_lowest_priority(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
 ) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Backlog",
-                priority="a1",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=("ticket-3",),
-    )
-    # WHEN
+    # GIVEN the mock backend holding two Backlog tickets and one unadopted ticket
     with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["ADOPT_HOOK"] = hooks.adopt
-        adopt = runner.invoke(cli, ["adopt", "ticket-3"], env=env, obj={})
-        first_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        second_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        third_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        state = read_mock_backend_state()
-    # THEN
-    assert adopt.exception is None
-    assert adopt.output.strip() == "ticket-3"
-    assert first_claim.exception is None
-    assert first_claim.output.strip() == 'ticket = "ticket-1"\ntoken = "token-ticket-1"'
-    assert second_claim.exception is None
-    assert (
-        second_claim.output.strip() == 'ticket = "ticket-2"\ntoken = "token-ticket-2"'
-    )
-    assert third_claim.exception is None
-    assert third_claim.output.strip() == 'ticket = "ticket-3"\ntoken = "token-ticket-3"'
-    assert state == MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token="token-ticket-1",
-                waiting_for=None,
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="Backlog",
+                        priority="a1",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=("ticket-3",),
             ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Backlog",
-                priority="a1",
-                token="token-ticket-2",
-                waiting_for=None,
+        )
+
+        # WHEN the operator adopts ticket-3
+        adopt_result = CliRunner().invoke(
+            cli,
+            ["adopt", "ticket-3"],
+            env={
+                **os.environ,
+                "ADOPT_HOOK": hooks.adopt,
+            },
+        )
+
+        # THEN the adopt succeeds and prints ticket-3
+        assert adopt_result.exception is None
+        assert adopt_result.output == "ticket-3\n"
+
+        # WHEN the worker claims the top ticket from Backlog three times
+        first_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+        second_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+        third_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claims return ticket-1, ticket-2, and ticket-3 in order
+        assert first_claim_result.exception is None
+        assert (
+            first_claim_result.output
+            == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        )
+        assert second_claim_result.exception is None
+        assert (
+            second_claim_result.output
+            == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
+        )
+        assert third_claim_result.exception is None
+        assert (
+            third_claim_result.output
+            == 'ticket = "ticket-3"\ntoken = "token-ticket-3"\n'
+        )
+
+        # AND the mock backend holds ticket-3 last in Backlog
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="Backlog",
+                    priority="a0",
+                    token="token-ticket-1",
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-2",
+                    state="Backlog",
+                    priority="a1",
+                    token="token-ticket-2",
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-3",
+                    state="Backlog",
+                    priority="a2",
+                    token="token-ticket-3",
+                    finished=False,
+                ),
             ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="Backlog",
-                priority="a2",
-                token="token-ticket-3",
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
+            unadopted=(),
+        )
 
 
-class ComponentAdoptRejectionCase(NamedTuple):
+class ComponentAdoptRejectCase(NamedTuple):
     case_name: str
     initial_state: MockBackendState
-    ticket_id: str
-
-
-def _component_adopt_rejection_case_id(case: ComponentAdoptRejectionCase) -> str:
-    return case.case_name
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        ComponentAdoptRejectionCase(
-            case_name="already_adopted",
+        ComponentAdoptRejectCase(
+            case_name="ticket_in_backlog",
             initial_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -2302,15 +2783,14 @@ def _component_adopt_rejection_case_id(case: ComponentAdoptRejectionCase) -> str
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                 ),
                 unadopted=(),
             ),
-            ticket_id="ticket-1",
         ),
-        ComponentAdoptRejectionCase(
-            case_name="already_in_progress",
+        ComponentAdoptRejectCase(
+            case_name="ticket_in_progress",
             initial_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -2318,446 +2798,58 @@ def _component_adopt_rejection_case_id(case: ComponentAdoptRejectionCase) -> str
                         state="In Progress",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                 ),
                 unadopted=(),
             ),
-            ticket_id="ticket-1",
         ),
     ],
-    ids=_component_adopt_rejection_case_id,
+    ids=lambda case: case.case_name,
 )
 def test_component_adopt_rejects_ticket_already_in_system(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
     hook_command: HookCommand,
-    case: ComponentAdoptRejectionCase,
-) -> None:
-    # GIVEN
-    initial_state = case.initial_state
-    # WHEN
-    with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["ADOPT_HOOK"] = hooks.adopt
-        adopt = runner.invoke(cli, ["adopt", case.ticket_id], env=env, obj={})
-        state = read_mock_backend_state()
-    # THEN
-    assert adopt.exit_code == 1
-    assert adopt.output.strip() == ""
-    assert state == initial_state
-
-
-def test_component_adopt_with_many_tickets_claims_adopted_ticket_last(
-    runner: CliRunner,
     isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
+    case: ComponentAdoptRejectCase,
 ) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Backlog",
-                priority="a1",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="Backlog",
-                priority="a2",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-4",
-                state="Backlog",
-                priority="a3",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-5",
-                state="Backlog",
-                priority="a4",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-6",
-                state="Backlog",
-                priority="a5",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-7",
-                state="Backlog",
-                priority="a6",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-8",
-                state="Backlog",
-                priority="a7",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-9",
-                state="Backlog",
-                priority="a8",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-10",
-                state="Backlog",
-                priority="a9",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-11",
-                state="Backlog",
-                priority="b10",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=("ticket-12",),
-    )
-    expected_claim_order = (
-        "ticket-1",
-        "ticket-2",
-        "ticket-3",
-        "ticket-4",
-        "ticket-5",
-        "ticket-6",
-        "ticket-7",
-        "ticket-8",
-        "ticket-9",
-        "ticket-10",
-        "ticket-11",
-        "ticket-12",
-    )
-    # WHEN
+    # GIVEN the mock backend already holding ticket-1
     with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["ADOPT_HOOK"] = hooks.adopt
-        adopt = runner.invoke(cli, ["adopt", "ticket-12"], env=env, obj={})
-        claims = [
-            runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-            for _ in expected_claim_order
-        ]
-        state = read_mock_backend_state()
-    # THEN
-    assert adopt.exception is None
-    assert adopt.output.strip() == "ticket-12"
-    for claim, ticket_id in zip(claims, expected_claim_order, strict=True):
-        assert claim.exception is None
-        assert (
-            claim.output.strip()
-            == f'ticket = "{ticket_id}"\ntoken = "token-{ticket_id}"'
-        )
-    assert state == MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token="token-ticket-1",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Backlog",
-                priority="a1",
-                token="token-ticket-2",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="Backlog",
-                priority="a2",
-                token="token-ticket-3",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-4",
-                state="Backlog",
-                priority="a3",
-                token="token-ticket-4",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-5",
-                state="Backlog",
-                priority="a4",
-                token="token-ticket-5",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-6",
-                state="Backlog",
-                priority="a5",
-                token="token-ticket-6",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-7",
-                state="Backlog",
-                priority="a6",
-                token="token-ticket-7",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-8",
-                state="Backlog",
-                priority="a7",
-                token="token-ticket-8",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-9",
-                state="Backlog",
-                priority="a8",
-                token="token-ticket-9",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-10",
-                state="Backlog",
-                priority="a9",
-                token="token-ticket-10",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-11",
-                state="Backlog",
-                priority="b10",
-                token="token-ticket-11",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-12",
-                state="Backlog",
-                priority="b11",
-                token="token-ticket-12",
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
+        hooks = write_mock_backend(hook_command, case.initial_state)
 
-
-def test_component_adopt_two_tickets_keys_increase_in_adoption_order(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
-) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=("ticket-2", "ticket-3"),
-    )
-    # WHEN
-    with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["ADOPT_HOOK"] = hooks.adopt
-        first_adopt = runner.invoke(cli, ["adopt", "ticket-2"], env=env, obj={})
-        second_adopt = runner.invoke(cli, ["adopt", "ticket-3"], env=env, obj={})
-        first_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        second_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        third_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        state = read_mock_backend_state()
-    # THEN
-    assert first_adopt.exception is None
-    assert first_adopt.output.strip() == "ticket-2"
-    assert second_adopt.exception is None
-    assert second_adopt.output.strip() == "ticket-3"
-    assert first_claim.exception is None
-    assert first_claim.output.strip() == 'ticket = "ticket-1"\ntoken = "token-ticket-1"'
-    assert second_claim.exception is None
-    assert (
-        second_claim.output.strip() == 'ticket = "ticket-2"\ntoken = "token-ticket-2"'
-    )
-    assert third_claim.exception is None
-    assert third_claim.output.strip() == 'ticket = "ticket-3"\ntoken = "token-ticket-3"'
-    assert state == MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token="token-ticket-1",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Backlog",
-                priority="a1",
-                token="token-ticket-2",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="Backlog",
-                priority="a2",
-                token="token-ticket-3",
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
-
-
-def test_component_adopt_after_discard_of_highest_key_comes_after_every_issued_key(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
-) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Backlog",
-                priority="a1",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=("ticket-3",),
-    )
-    # WHEN
-    with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["DISCARD_HOOK"] = hooks.discard
-        env["ADOPT_HOOK"] = hooks.adopt
-        first_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        second_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        discard = runner.invoke(
+        # WHEN the operator adopts ticket-1
+        adopt_result = CliRunner().invoke(
             cli,
-            ["discard", "ticket-2", "token-ticket-2"],
-            env=env,
-            obj={},
+            ["adopt", "ticket-1"],
+            env={
+                **os.environ,
+                "ADOPT_HOOK": hooks.adopt,
+            },
         )
-        adopt = runner.invoke(cli, ["adopt", "ticket-3"], env=env, obj={})
-        third_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        state = read_mock_backend_state()
-    # THEN
-    assert first_claim.exception is None
-    assert first_claim.output.strip() == 'ticket = "ticket-1"\ntoken = "token-ticket-1"'
-    assert second_claim.exception is None
-    assert (
-        second_claim.output.strip() == 'ticket = "ticket-2"\ntoken = "token-ticket-2"'
-    )
-    assert discard.exception is None
-    assert discard.output.strip() == "ticket-2"
-    assert adopt.exception is None
-    assert adopt.output.strip() == "ticket-3"
-    assert third_claim.exception is None
-    assert third_claim.output.strip() == 'ticket = "ticket-3"\ntoken = "token-ticket-3"'
-    assert state == MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token="token-ticket-1",
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-3",
-                state="Backlog",
-                priority="a2",
-                token="token-ticket-3",
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
+
+        # THEN the adopt exits 1 with no output
+        assert adopt_result.exit_code == 1
+        assert adopt_result.output == ""
+
+        # AND the mock backend is unchanged
+        assert read_mock_backend_state() == case.initial_state
 
 
 class ComponentPrioritizeCase(NamedTuple):
     case_name: str
-    initial_state: MockBackendState
-    ticket_id: str
+    ticket: str
     after: str
     expected_claim_output: str
     expected_final_state: MockBackendState
-
-
-def _component_prioritize_case_id(case: ComponentPrioritizeCase) -> str:
-    return case.case_name
 
 
 @pytest.mark.parametrize(
     "case",
     [
         ComponentPrioritizeCase(
-            case_name="move_after_last_ticket",
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-2",
-                        state="Backlog",
-                        priority="a1",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-3",
-                        state="Backlog",
-                        priority="a2",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-            ticket_id="ticket-1",
+            case_name="move_first_after_last",
+            ticket="ticket-1",
             after="ticket-3",
-            expected_claim_output='ticket = "ticket-2"\ntoken = "token-ticket-2"',
+            expected_claim_output='ticket = "ticket-2"\ntoken = "token-ticket-2"\n',
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -2765,57 +2857,31 @@ def _component_prioritize_case_id(case: ComponentPrioritizeCase) -> str:
                         state="Backlog",
                         priority="a2",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="Backlog",
                         priority="a0",
                         token="token-ticket-2",
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="Backlog",
                         priority="a1",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                 ),
                 unadopted=(),
             ),
         ),
         ComponentPrioritizeCase(
-            case_name="move_to_top",
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-2",
-                        state="Backlog",
-                        priority="a1",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-3",
-                        state="Backlog",
-                        priority="a2",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-            ticket_id="ticket-3",
+            case_name="move_last_to_top",
+            ticket="ticket-3",
             after="WORKPULL_TOP",
-            expected_claim_output='ticket = "ticket-3"\ntoken = "token-ticket-3"',
+            expected_claim_output='ticket = "ticket-3"\ntoken = "token-ticket-3"\n',
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -2823,248 +2889,511 @@ def _component_prioritize_case_id(case: ComponentPrioritizeCase) -> str:
                         state="Backlog",
                         priority="a1",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="Backlog",
                         priority="a2",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="Backlog",
                         priority="a0",
                         token="token-ticket-3",
-                        waiting_for=None,
+                        finished=False,
                     ),
                 ),
                 unadopted=(),
             ),
         ),
     ],
-    ids=_component_prioritize_case_id,
+    ids=lambda case: case.case_name,
 )
 def test_component_prioritize_reorders_tickets(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
     hook_command: HookCommand,
+    isolated_filesystem: IsolatedFilesystem,
     case: ComponentPrioritizeCase,
 ) -> None:
-    # GIVEN
-    initial_state = case.initial_state
-    # WHEN
+    # GIVEN the mock backend holding three Backlog tickets
     with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["PRIORITIZE_HOOK"] = hooks.prioritize
-        prioritize = runner.invoke(
-            cli,
-            ["prioritize", case.ticket_id, case.after],
-            env=env,
-            obj={},
-        )
-        claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        state = read_mock_backend_state()
-    # THEN
-    assert prioritize.exception is None
-    assert prioritize.output.strip() == case.ticket_id
-    assert claim.exception is None
-    assert claim.output.strip() == case.expected_claim_output
-    assert state == case.expected_final_state
-
-
-def test_component_prioritize_with_unknown_after_ticket_fails(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
-) -> None:
-    # GIVEN
-    initial_state = MockBackendState(
-        tickets=(
-            MockBackendTicket(
-                ticket_id="ticket-1",
-                state="Backlog",
-                priority="a0",
-                token=None,
-                waiting_for=None,
-            ),
-            MockBackendTicket(
-                ticket_id="ticket-2",
-                state="Backlog",
-                priority="a1",
-                token=None,
-                waiting_for=None,
-            ),
-        ),
-        unadopted=(),
-    )
-    # WHEN
-    with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["PRIORITIZE_HOOK"] = hooks.prioritize
-        prioritize = runner.invoke(
-            cli,
-            ["prioritize", "ticket-1", "ticket-9"],
-            env=env,
-            obj={},
-        )
-        state = read_mock_backend_state()
-    # THEN
-    assert prioritize.exit_code == 1
-    assert prioritize.output.strip() == ""
-    assert state == initial_state
-
-
-class ComponentCanTransitionCase(NamedTuple):
-    case_name: str
-    initial_state: MockBackendState
-    ticket_id: str
-    to_state: str
-    expected_output: str
-
-
-def _component_can_transition_case_id(case: ComponentCanTransitionCase) -> str:
-    return case.case_name
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        ComponentCanTransitionCase(
-            case_name="reachable_with_wait_capacity",
-            initial_state=MockBackendState(
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
                 tickets=(
                     MockBackendTicket(
                         ticket_id="ticket-1",
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-            ticket_id="ticket-1",
-            to_state="In Progress",
-            expected_output="true",
-        ),
-        ComponentCanTransitionCase(
-            case_name="unreachable_from_backlog",
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-            ticket_id="ticket-1",
-            to_state="Done",
-            expected_output="false",
-        ),
-        ComponentCanTransitionCase(
-            case_name="unknown_to_state",
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-            ticket_id="ticket-1",
-            to_state="Nowhere",
-            expected_output="false",
-        ),
-        ComponentCanTransitionCase(
-            case_name="wait_limit_reached",
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="Backlog",
                         priority="a1",
                         token=None,
-                        waiting_for="In Progress",
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="Backlog",
                         priority="a2",
                         token=None,
-                        waiting_for="In Progress",
+                        finished=False,
                     ),
                 ),
                 unadopted=(),
             ),
-            ticket_id="ticket-1",
-            to_state="In Progress",
-            expected_output="false",
-        ),
-    ],
-    ids=_component_can_transition_case_id,
-)
-def test_component_can_transition_answers_from_backend_facts(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
-    hook_command: HookCommand,
-    case: ComponentCanTransitionCase,
-) -> None:
-    # GIVEN
-    initial_state = case.initial_state
-    # WHEN
-    with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["DESCRIBE_HOOK"] = hooks.describe
-        env["COUNT_HOOK"] = hooks.count
-        env["GET_STATE_HOOK"] = hooks.get_state
-        result = runner.invoke(
-            cli,
-            ["can-transition", case.ticket_id, case.to_state],
-            env=env,
-            obj={},
         )
-        state = read_mock_backend_state()
-    # THEN
-    assert result.exception is None
-    assert result.output.strip() == case.expected_output
-    assert state == initial_state
+
+        # WHEN the operator prioritizes the ticket
+        prioritize_result = CliRunner().invoke(
+            cli,
+            ["prioritize", case.ticket, case.after],
+            env={
+                **os.environ,
+                "PRIORITIZE_HOOK": hooks.prioritize,
+            },
+        )
+
+        # THEN the prioritize succeeds and prints the ticket
+        assert prioritize_result.exception is None
+        assert prioritize_result.output == f"{case.ticket}\n"
+
+        # WHEN the worker claims the top ticket from Backlog
+        claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claim returns the new top ticket
+        assert claim_result.exception is None
+        assert claim_result.output == case.expected_claim_output
+
+        # AND the mock backend shows the new order in the priority keys
+        assert read_mock_backend_state() == case.expected_final_state
+
+
+def test_component_prioritize_with_unknown_after_ticket_fails(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN the mock backend holding two Backlog tickets
+    with isolated_filesystem():
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="Backlog",
+                        priority="a1",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
+            ),
+        )
+
+        # WHEN the operator prioritizes ticket-1 after an unknown ticket
+        prioritize_result = CliRunner().invoke(
+            cli,
+            ["prioritize", "ticket-1", "ticket-9"],
+            env={
+                **os.environ,
+                "PRIORITIZE_HOOK": hooks.prioritize,
+            },
+        )
+
+        # THEN the prioritize exits 1 with no output
+        assert prioritize_result.exit_code == 1
+        assert prioritize_result.output == ""
+
+        # AND the mock backend is unchanged
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="Backlog",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-2",
+                    state="Backlog",
+                    priority="a1",
+                    token=None,
+                    finished=False,
+                ),
+            ),
+            unadopted=(),
+        )
+
+
+def test_component_describe_prints_mock_backend_view(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN the mock backend holding no tickets
+    with isolated_filesystem():
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(tickets=(), unadopted=()),
+        )
+
+        # WHEN the operator describes the backend
+        describe_result = CliRunner().invoke(
+            cli,
+            ["describe"],
+            env={
+                **os.environ,
+                "DESCRIBE_HOOK": hooks.describe,
+            },
+        )
+
+        # THEN the describe prints the mock's view, normalized
+        assert describe_result.exception is None
+        assert describe_result.output == (
+            'states = ["Backlog", "In Progress", "In Work", "Done"]\n'
+            "\n"
+            "[transitions]\n"
+            '"Backlog" = "In Progress"\n'
+            '"In Progress" = "Done"\n'
+            "\n"
+            "[wip_limits]\n"
+            '"Backlog" = inf\n'
+            '"In Progress" = 3\n'
+            '"In Work" = 3\n'
+            '"Done" = inf\n'
+        )
+
+
+def test_component_adopt_with_many_tickets_claims_adopted_ticket_last(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN the mock backend holding eleven Backlog tickets and one unadopted ticket
+    priorities = ("a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "b10")
+    with isolated_filesystem():
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=tuple(
+                    MockBackendTicket(
+                        ticket_id=f"ticket-{number}",
+                        state="Backlog",
+                        priority=priority,
+                        token=None,
+                        finished=False,
+                    )
+                    for number, priority in enumerate(priorities, start=1)
+                ),
+                unadopted=("ticket-12",),
+            ),
+        )
+
+        # WHEN the operator adopts ticket-12
+        adopt_result = CliRunner().invoke(
+            cli,
+            ["adopt", "ticket-12"],
+            env={
+                **os.environ,
+                "ADOPT_HOOK": hooks.adopt,
+            },
+        )
+
+        # THEN the adopt succeeds and prints ticket-12
+        assert adopt_result.exception is None
+        assert adopt_result.output == "ticket-12\n"
+
+        # WHEN the worker claims the top ticket from Backlog twelve times
+        for number in range(1, 13):
+            claim_result = CliRunner().invoke(
+                cli,
+                ["claim-ticket", "Backlog"],
+                env={
+                    **os.environ,
+                    "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+                },
+            )
+
+            # THEN each claim returns the next ticket in priority order
+            assert claim_result.exception is None
+            assert claim_result.output == (
+                f'ticket = "ticket-{number}"\ntoken = "token-ticket-{number}"\n'
+            )
+
+        # AND the mock backend holds ticket-12 last at priority b11
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=tuple(
+                MockBackendTicket(
+                    ticket_id=f"ticket-{number}",
+                    state="Backlog",
+                    priority=priority,
+                    token=f"token-ticket-{number}",
+                    finished=False,
+                )
+                for number, priority in enumerate(priorities + ("b11",), start=1)
+            ),
+            unadopted=(),
+        )
+
+
+def test_component_adopt_two_tickets_keys_increase_in_adoption_order(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN the mock backend holding one Backlog ticket and two unadopted tickets
+    with isolated_filesystem():
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=("ticket-2", "ticket-3"),
+            ),
+        )
+
+        # WHEN the operator adopts ticket-2 and ticket-3
+        first_adopt_result = CliRunner().invoke(
+            cli,
+            ["adopt", "ticket-2"],
+            env={
+                **os.environ,
+                "ADOPT_HOOK": hooks.adopt,
+            },
+        )
+        second_adopt_result = CliRunner().invoke(
+            cli,
+            ["adopt", "ticket-3"],
+            env={
+                **os.environ,
+                "ADOPT_HOOK": hooks.adopt,
+            },
+        )
+
+        # THEN both adopts succeed and print their tickets
+        assert first_adopt_result.exception is None
+        assert first_adopt_result.output == "ticket-2\n"
+        assert second_adopt_result.exception is None
+        assert second_adopt_result.output == "ticket-3\n"
+
+        # WHEN the worker claims the top ticket from Backlog three times
+        first_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+        second_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+        third_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claims return ticket-1, ticket-2, and ticket-3 in order
+        assert first_claim_result.exception is None
+        assert (
+            first_claim_result.output
+            == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        )
+        assert second_claim_result.exception is None
+        assert (
+            second_claim_result.output
+            == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
+        )
+        assert third_claim_result.exception is None
+        assert (
+            third_claim_result.output
+            == 'ticket = "ticket-3"\ntoken = "token-ticket-3"\n'
+        )
+
+        # AND the mock backend holds the adopted keys in adoption order
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="Backlog",
+                    priority="a0",
+                    token="token-ticket-1",
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-2",
+                    state="Backlog",
+                    priority="a1",
+                    token="token-ticket-2",
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-3",
+                    state="Backlog",
+                    priority="a2",
+                    token="token-ticket-3",
+                    finished=False,
+                ),
+            ),
+            unadopted=(),
+        )
+
+
+def test_component_adopt_after_discard_of_highest_key_comes_after_every_issued_key(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN the mock backend holding two Backlog tickets and one unadopted ticket
+    with isolated_filesystem():
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="Backlog",
+                        priority="a1",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=("ticket-3",),
+            ),
+        )
+
+        # WHEN the worker claims the top ticket from Backlog twice
+        first_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+        second_claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claims return ticket-1 and ticket-2 with their tokens
+        assert first_claim_result.exception is None
+        assert (
+            first_claim_result.output
+            == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        )
+        assert second_claim_result.exception is None
+        assert (
+            second_claim_result.output
+            == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
+        )
+
+        # WHEN the worker discards ticket-2 and the operator adopts ticket-3
+        discard_result = CliRunner().invoke(
+            cli,
+            ["discard", "ticket-2", "token-ticket-2"],
+            env={
+                **os.environ,
+                "DISCARD_HOOK": hooks.discard,
+            },
+        )
+        adopt_result = CliRunner().invoke(
+            cli,
+            ["adopt", "ticket-3"],
+            env={
+                **os.environ,
+                "ADOPT_HOOK": hooks.adopt,
+            },
+        )
+
+        # THEN the discard and the adopt succeed
+        assert discard_result.exception is None
+        assert discard_result.output == "ticket-2\n"
+        assert adopt_result.exception is None
+        assert adopt_result.output == "ticket-3\n"
+
+        # WHEN the worker claims the top ticket from Backlog
+        claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Backlog"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claim returns ticket-3
+        assert claim_result.exception is None
+        assert claim_result.output == 'ticket = "ticket-3"\ntoken = "token-ticket-3"\n'
+
+        # AND the mock backend holds ticket-3 after the discarded key a1
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="Backlog",
+                    priority="a0",
+                    token="token-ticket-1",
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-3",
+                    state="Backlog",
+                    priority="a2",
+                    token="token-ticket-3",
+                    finished=False,
+                ),
+            ),
+            unadopted=(),
+        )
 
 
 class ComponentFabricatedTokenCase(NamedTuple):
     case_name: str
-    initial_state: MockBackendState
     claim_first: bool
-    expected_untouched_state: MockBackendState
-    proof_arguments: tuple[str, ...]
-    expected_proof_output: str
+    closing_args: tuple[str, ...]
+    closing_env_var: str
+    expected_closing_output: str
     expected_final_state: MockBackendState
-
-
-def _component_fabricated_token_case_id(
-    case: ComponentFabricatedTokenCase,
-) -> str:
-    return case.case_name
 
 
 @pytest.mark.parametrize(
@@ -3072,47 +3401,10 @@ def _component_fabricated_token_case_id(
     [
         ComponentFabricatedTokenCase(
             case_name="ticket_claimed",
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-2",
-                        state="In Progress",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
             claim_first=True,
-            expected_untouched_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token="token-ticket-1",
-                        waiting_for=None,
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-2",
-                        state="In Progress",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-            proof_arguments=("release", "ticket-1", "token-ticket-1"),
-            expected_proof_output="ticket-1",
+            closing_args=("stop", "ticket-1", "token-ticket-1"),
+            closing_env_var="STOP_HOOK",
+            expected_closing_output="ticket-1\n",
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -3120,14 +3412,14 @@ def _component_fabricated_token_case_id(
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="In Progress",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                 ),
                 unadopted=(),
@@ -3135,47 +3427,10 @@ def _component_fabricated_token_case_id(
         ),
         ComponentFabricatedTokenCase(
             case_name="ticket_unclaimed",
-            initial_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-2",
-                        state="In Progress",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
             claim_first=False,
-            expected_untouched_state=MockBackendState(
-                tickets=(
-                    MockBackendTicket(
-                        ticket_id="ticket-1",
-                        state="Backlog",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                    MockBackendTicket(
-                        ticket_id="ticket-2",
-                        state="In Progress",
-                        priority="a0",
-                        token=None,
-                        waiting_for=None,
-                    ),
-                ),
-                unadopted=(),
-            ),
-            proof_arguments=("claim-ticket", "Backlog"),
-            expected_proof_output='ticket = "ticket-1"\ntoken = "token-ticket-1"',
+            closing_args=("claim-ticket", "Backlog"),
+            closing_env_var="CLAIM_TICKET_HOOK",
+            expected_closing_output='ticket = "ticket-1"\ntoken = "token-ticket-1"\n',
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -3183,102 +3438,142 @@ def _component_fabricated_token_case_id(
                         state="Backlog",
                         priority="a0",
                         token="token-ticket-1",
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="In Progress",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                 ),
                 unadopted=(),
             ),
         ),
     ],
-    ids=_component_fabricated_token_case_id,
+    ids=lambda case: case.case_name,
 )
 def test_component_fabricated_token_cannot_act_on_ticket(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
     hook_command: HookCommand,
+    isolated_filesystem: IsolatedFilesystem,
     case: ComponentFabricatedTokenCase,
 ) -> None:
-    # GIVEN
-    initial_state = case.initial_state
-    # WHEN
+    # GIVEN the mock backend holding one Backlog ticket and one In Progress ticket
     with isolated_filesystem():
-        hooks = write_mock_backend(hook_command, initial_state)
-        env = dict(os.environ)
-        env["DESCRIBE_HOOK"] = hooks.describe
-        env["COUNT_HOOK"] = hooks.count
-        env["GET_STATE_HOOK"] = hooks.get_state
-        env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-        env["TRANSITION_HOOK"] = hooks.transition
-        env["SYSTEM_MOVE_HOOK"] = hooks.system_move
-        env["LIST_WAITING_HOOK"] = hooks.list_waiting
-        env["RELEASE_HOOK"] = hooks.release
-        env["DISCARD_HOOK"] = hooks.discard
-        claim = (
-            runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-            if case.claim_first
-            else None
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="In Progress",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
+            ),
         )
-        transition = runner.invoke(
+
+        # WHEN a holder claims the ticket first, in the claimed case
+        if case.claim_first:
+            claim_result = CliRunner().invoke(
+                cli,
+                ["claim-ticket", "Backlog"],
+                env={
+                    **os.environ,
+                    "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+                },
+            )
+
+            # THEN the claim returns ticket-1 and its token
+            assert claim_result.exception is None
+            assert (
+                claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+            )
+
+        # WHEN the worker finishes, stops, and discards with a fabricated token
+        finish_result = CliRunner().invoke(
             cli,
-            ["transition", "ticket-1", "In Progress", "forged-token"],
-            env=env,
-            obj={},
+            ["finish", "ticket-1", "forged-token"],
+            env={
+                **os.environ,
+                "DESCRIBE_HOOK": hooks.describe,
+                "COUNT_HOOK": hooks.count,
+                "GET_STATE_HOOK": hooks.get_state,
+                "FINISH_HOOK": hooks.finish,
+                "SYSTEM_MOVE_HOOK": hooks.system_move,
+            },
         )
-        release = runner.invoke(
+        stop_result = CliRunner().invoke(
             cli,
-            ["release", "ticket-1", "forged-token"],
-            env=env,
-            obj={},
+            ["stop", "ticket-1", "forged-token"],
+            env={
+                **os.environ,
+                "STOP_HOOK": hooks.stop,
+            },
         )
-        discard = runner.invoke(
+        discard_result = CliRunner().invoke(
             cli,
             ["discard", "ticket-1", "forged-token"],
-            env=env,
-            obj={},
+            env={
+                **os.environ,
+                "DISCARD_HOOK": hooks.discard,
+            },
         )
-        untouched_state = read_mock_backend_state()
-        proof = runner.invoke(cli, list(case.proof_arguments), env=env, obj={})
-        state = read_mock_backend_state()
-    # THEN
-    if claim is not None:
-        assert claim.exception is None
-        assert claim.output.strip() == 'ticket = "ticket-1"\ntoken = "token-ticket-1"'
-    assert transition.exit_code == 1
-    assert transition.output.strip() == ""
-    assert release.exit_code == 1
-    assert release.output.strip() == ""
-    assert discard.exit_code == 1
-    assert discard.output.strip() == ""
-    assert untouched_state == case.expected_untouched_state
-    assert proof.exception is None
-    assert proof.output.strip() == case.expected_proof_output
-    assert state == case.expected_final_state
+
+        # THEN each command exits 1 with no output
+        assert isinstance(finish_result.exception, SystemExit)
+        assert finish_result.exit_code == 1
+        assert finish_result.output == ""
+        assert isinstance(stop_result.exception, SystemExit)
+        assert stop_result.exit_code == 1
+        assert stop_result.output == ""
+        assert discard_result.exit_code == 1
+        assert discard_result.output == ""
+
+        # WHEN the closing command runs
+        closing_hook = (
+            hooks.stop if case.closing_env_var == "STOP_HOOK" else hooks.claim_ticket
+        )
+        closing_result = CliRunner().invoke(
+            cli,
+            list(case.closing_args),
+            env={
+                **os.environ,
+                case.closing_env_var: closing_hook,
+            },
+        )
+
+        # THEN the closing command succeeds with the expected output
+        assert closing_result.exception is None
+        assert closing_result.output == case.expected_closing_output
+
+        # AND the mock backend holds the expected final state
+        assert read_mock_backend_state() == case.expected_final_state
 
 
-class ComponentSweepCase(NamedTuple):
+class ComponentPullSweepCase(NamedTuple):
     case_name: str
     describe_view: str
     initial_state: MockBackendState
     expected_output: str
-    expected_done_count_output: str
     expected_final_state: MockBackendState
-
-
-def _component_sweep_case_id(case: ComponentSweepCase) -> str:
-    return case.case_name
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        ComponentSweepCase(
+        ComponentPullSweepCase(
             case_name="sweep_drains_chained_board",
             describe_view=CHAINED_DESCRIBE_VIEW,
             initial_state=MockBackendState(
@@ -3288,48 +3583,47 @@ def _component_sweep_case_id(case: ComponentSweepCase) -> str:
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="In Progress",
                         priority="a0",
                         token=None,
-                        waiting_for="In Work",
+                        finished=True,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="Backlog",
                         priority="a1",
                         token=None,
-                        waiting_for="In Progress",
+                        finished=True,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-4",
                         state="In Progress",
                         priority="a1",
                         token=None,
-                        waiting_for="In Work",
+                        finished=True,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-5",
                         state="In Work",
                         priority="a0",
                         token=None,
-                        waiting_for="Done",
+                        finished=True,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-6",
                         state="In Progress",
                         priority="a2",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                 ),
                 unadopted=(),
             ),
-            expected_output="ticket-5\nticket-2\nticket-4\nticket-3",
-            expected_done_count_output="wait = 0\nwork = 1",
+            expected_output="ticket-5\nticket-2\nticket-4\nticket-3\n",
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -3337,48 +3631,48 @@ def _component_sweep_case_id(case: ComponentSweepCase) -> str:
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="In Work",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="In Progress",
                         priority="a1",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-4",
                         state="In Work",
                         priority="a1",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-5",
                         state="Done",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-6",
                         state="In Progress",
                         priority="a2",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                 ),
                 unadopted=(),
             ),
         ),
-        ComponentSweepCase(
+        ComponentPullSweepCase(
             case_name="sweep_at_limit_moves_nothing",
             describe_view=DESCRIBE_VIEW,
             initial_state=MockBackendState(
@@ -3388,34 +3682,33 @@ def _component_sweep_case_id(case: ComponentSweepCase) -> str:
                         state="In Progress",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="In Progress",
                         priority="a1",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="In Progress",
                         priority="a2",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-4",
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for="In Progress",
+                        finished=True,
                     ),
                 ),
                 unadopted=(),
             ),
             expected_output="",
-            expected_done_count_output="wait = 0\nwork = 0",
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -3423,62 +3716,483 @@ def _component_sweep_case_id(case: ComponentSweepCase) -> str:
                         state="In Progress",
                         priority="a0",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
                         state="In Progress",
                         priority="a1",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
                         state="In Progress",
                         priority="a2",
                         token=None,
-                        waiting_for=None,
+                        finished=False,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-4",
                         state="Backlog",
                         priority="a0",
                         token=None,
-                        waiting_for="In Progress",
+                        finished=True,
+                    ),
+                ),
+                unadopted=(),
+            ),
+        ),
+        ComponentPullSweepCase(
+            case_name="sweep_skips_claimed_done_ticket",
+            describe_view=DESCRIBE_VIEW,
+            initial_state=MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token="token-ticket-1",
+                        finished=True,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="Backlog",
+                        priority="a1",
+                        token=None,
+                        finished=True,
+                    ),
+                ),
+                unadopted=(),
+            ),
+            expected_output="ticket-2\n",
+            expected_final_state=MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token="token-ticket-1",
+                        finished=True,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="In Progress",
+                        priority="a1",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
+            ),
+        ),
+        ComponentPullSweepCase(
+            case_name="sweep_moves_nothing_when_only_candidate_is_claimed",
+            describe_view=DESCRIBE_VIEW,
+            initial_state=MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token="token-ticket-1",
+                        finished=True,
+                    ),
+                ),
+                unadopted=(),
+            ),
+            expected_output="",
+            expected_final_state=MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Backlog",
+                        priority="a0",
+                        token="token-ticket-1",
+                        finished=True,
                     ),
                 ),
                 unadopted=(),
             ),
         ),
     ],
-    ids=_component_sweep_case_id,
+    ids=lambda case: case.case_name,
 )
 def test_component_pull_sweep(
-    runner: CliRunner,
-    isolated_filesystem: IsolatedFilesystem,
     hook_command: HookCommand,
-    case: ComponentSweepCase,
+    isolated_filesystem: IsolatedFilesystem,
+    case: ComponentPullSweepCase,
 ) -> None:
-    # GIVEN
-    initial_state = case.initial_state
-    # WHEN
+    # GIVEN the mock backend holding the case's board
     with isolated_filesystem():
         hooks = write_mock_backend_with_describe(
-            hook_command, initial_state, case.describe_view
+            hook_command, case.initial_state, case.describe_view
         )
-        env = dict(os.environ)
-        env["DESCRIBE_HOOK"] = hooks.describe
-        env["COUNT_HOOK"] = hooks.count
-        env["GET_STATE_HOOK"] = hooks.get_state
-        env["SYSTEM_MOVE_HOOK"] = hooks.system_move
-        env["LIST_WAITING_HOOK"] = hooks.list_waiting
-        pull = runner.invoke(cli, ["pull"], env=env, obj={})
-        done_count = runner.invoke(cli, ["count", "Done"], env=env, obj={})
-        state = read_mock_backend_state()
-    # THEN
-    assert pull.exception is None
-    assert pull.exit_code == 0
-    assert pull.output.strip() == case.expected_output
-    assert done_count.exception is None
-    assert done_count.output.strip() == case.expected_done_count_output
-    assert state == case.expected_final_state
+
+        # WHEN the operator pulls
+        pull_result = CliRunner().invoke(
+            cli,
+            ["pull"],
+            env={
+                **os.environ,
+                "DESCRIBE_HOOK": hooks.describe,
+                "COUNT_HOOK": hooks.count,
+                "LIST_DONE_HOOK": hooks.list_done,
+                "SYSTEM_MOVE_HOOK": hooks.system_move,
+            },
+        )
+
+        # THEN the pull succeeds and prints the moved tickets in order
+        assert pull_result.exception is None
+        assert pull_result.output == case.expected_output
+
+        # AND the mock backend holds the expected final state
+        assert read_mock_backend_state() == case.expected_final_state
+
+
+def test_component_continue_returns_done_ticket_to_work(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN the mock backend holding a done ticket and a full In Work
+    with isolated_filesystem():
+        hooks = write_mock_backend_with_describe(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="In Progress",
+                        priority="a0",
+                        token=None,
+                        finished=True,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="In Progress",
+                        priority="a1",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-3",
+                        state="In Work",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-4",
+                        state="In Work",
+                        priority="a1",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-5",
+                        state="In Work",
+                        priority="a2",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
+            ),
+            CHAINED_DESCRIBE_VIEW,
+        )
+
+        # WHEN the worker claims the top ticket from In Progress
+        claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "In Progress"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claim returns the done ticket-1 and its token
+        assert claim_result.exception is None
+        assert claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+
+        # WHEN the worker continues ticket-1
+        continue_result = CliRunner().invoke(
+            cli,
+            ["continue", "ticket-1", "token-ticket-1"],
+            env={
+                **os.environ,
+                "CONTINUE_HOOK": hooks.continue_ticket,
+            },
+        )
+
+        # THEN the continue succeeds and prints ticket-1
+        assert continue_result.exception is None
+        assert continue_result.output == "ticket-1\n"
+
+        # WHEN the worker finishes ticket-1 with the same token
+        finish_result = CliRunner().invoke(
+            cli,
+            ["finish", "ticket-1", "token-ticket-1"],
+            env={
+                **os.environ,
+                "DESCRIBE_HOOK": hooks.describe,
+                "COUNT_HOOK": hooks.count,
+                "GET_STATE_HOOK": hooks.get_state,
+                "FINISH_HOOK": hooks.finish,
+                "SYSTEM_MOVE_HOOK": hooks.system_move,
+                "LIST_DONE_HOOK": hooks.list_done,
+            },
+        )
+
+        # THEN the finish succeeds and prints ticket-1
+        assert finish_result.exception is None
+        assert finish_result.output == "ticket-1\n"
+
+        # AND the mock backend holds ticket-1 done in In Progress
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="In Progress",
+                    priority="a0",
+                    token=None,
+                    finished=True,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-2",
+                    state="In Progress",
+                    priority="a1",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-3",
+                    state="In Work",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-4",
+                    state="In Work",
+                    priority="a1",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-5",
+                    state="In Work",
+                    priority="a2",
+                    token=None,
+                    finished=False,
+                ),
+            ),
+            unadopted=(),
+        )
+
+
+def test_component_claim_picks_higher_priority_wait_ticket_over_done_ticket(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN the mock backend holding a wait ticket ahead of a done ticket
+    with isolated_filesystem():
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="In Progress",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-2",
+                        state="In Progress",
+                        priority="a1",
+                        token=None,
+                        finished=True,
+                    ),
+                ),
+                unadopted=(),
+            ),
+        )
+
+        # WHEN the worker claims the top ticket from In Progress
+        claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "In Progress"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claim returns the higher-priority wait ticket
+        assert claim_result.exception is None
+        assert claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+
+        # AND the mock backend holds the done ticket still unclaimed
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="In Progress",
+                    priority="a0",
+                    token="token-ticket-1",
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-2",
+                    state="In Progress",
+                    priority="a1",
+                    token=None,
+                    finished=True,
+                ),
+            ),
+            unadopted=(),
+        )
+
+
+def test_component_continue_without_claim_fails(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN the mock backend holding one done unclaimed ticket
+    with isolated_filesystem():
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="In Progress",
+                        priority="a0",
+                        token=None,
+                        finished=True,
+                    ),
+                ),
+                unadopted=(),
+            ),
+        )
+
+        # WHEN the worker continues ticket-1 with a token
+        continue_result = CliRunner().invoke(
+            cli,
+            ["continue", "ticket-1", "token-ticket-1"],
+            env={
+                **os.environ,
+                "CONTINUE_HOOK": hooks.continue_ticket,
+            },
+        )
+
+        # THEN the continue exits 1 with no output
+        assert isinstance(continue_result.exception, SystemExit)
+        assert continue_result.exit_code == 1
+        assert continue_result.output == ""
+
+        # AND the mock backend is unchanged
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="In Progress",
+                    priority="a0",
+                    token=None,
+                    finished=True,
+                ),
+            ),
+            unadopted=(),
+        )
+
+
+def test_component_finish_in_terminal_state_stays_done(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN the mock backend holding one ticket in Done
+    with isolated_filesystem():
+        hooks = write_mock_backend(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-1",
+                        state="Done",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
+            ),
+        )
+
+        # WHEN the worker claims the top ticket from Done
+        claim_result = CliRunner().invoke(
+            cli,
+            ["claim-ticket", "Done"],
+            env={
+                **os.environ,
+                "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+            },
+        )
+
+        # THEN the claim returns ticket-1 and its token
+        assert claim_result.exception is None
+        assert claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+
+        # WHEN the worker finishes ticket-1
+        finish_result = CliRunner().invoke(
+            cli,
+            ["finish", "ticket-1", "token-ticket-1"],
+            env={
+                **os.environ,
+                "DESCRIBE_HOOK": hooks.describe,
+                "COUNT_HOOK": hooks.count,
+                "GET_STATE_HOOK": hooks.get_state,
+                "FINISH_HOOK": hooks.finish,
+                "SYSTEM_MOVE_HOOK": hooks.system_move,
+                "LIST_DONE_HOOK": hooks.list_done,
+            },
+        )
+
+        # THEN the finish succeeds and prints ticket-1
+        assert finish_result.exception is None
+        assert finish_result.output == "ticket-1\n"
+
+        # WHEN the operator reads the state of ticket-1 and counts Done
+        state_result = CliRunner().invoke(
+            cli,
+            ["get-state", "ticket-1"],
+            env={
+                **os.environ,
+                "GET_STATE_HOOK": hooks.get_state,
+            },
+        )
+        count_result = CliRunner().invoke(
+            cli,
+            ["count", "Done"],
+            env={
+                **os.environ,
+                "COUNT_HOOK": hooks.count,
+            },
+        )
+
+        # THEN the ticket is still in Done and Done holds one ticket
+        assert state_result.exception is None
+        assert state_result.output == "Done\n"
+        assert count_result.exception is None
+        assert count_result.output == "count = 1\n"
+
+        # AND the mock backend holds ticket-1 done in Done
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-1",
+                    state="Done",
+                    priority="a0",
+                    token=None,
+                    finished=True,
+                ),
+            ),
+            unadopted=(),
+        )

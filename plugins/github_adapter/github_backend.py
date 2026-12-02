@@ -73,13 +73,11 @@ class Claim(NamedTuple):
 
 class LaneCount(NamedTuple):
     lane: str
-    wait: int
-    work: int
+    count: int
 
 
 class StateCount(NamedTuple):
-    wait: int
-    work: int
+    count: int
     lanes: tuple[LaneCount, ...]
 
 
@@ -653,10 +651,8 @@ def discard_ticket(store: GithubStore, ticket: str, token: str) -> str:
 def count_state(store: GithubStore, state: str) -> StateCount:
     swimlanes = _swimlanes(store)
     default_lane = _default_lane(store)
-    work = 0
-    wait = 0
-    lane_work = {lane: 0 for lane in swimlanes}
-    lane_wait = {lane: 0 for lane in swimlanes}
+    count = 0
+    lane_counts = {lane: 0 for lane in swimlanes}
     for issue in store.list_issues():
         record = parse_record(issue.body)
         if record is None:
@@ -665,18 +661,11 @@ def count_state(store: GithubStore, state: str) -> StateCount:
         if lane is None:
             lane = default_lane
         if state_of(issue) == state:
-            work += 1
-            if lane is not None and lane in lane_work:
-                lane_work[lane] += 1
-        if record.waiting_for == state:
-            wait += 1
-            if lane is not None and lane in lane_wait:
-                lane_wait[lane] += 1
-    lanes = tuple(
-        LaneCount(lane=lane, wait=lane_wait[lane], work=lane_work[lane])
-        for lane in swimlanes
-    )
-    return StateCount(wait=wait, work=work, lanes=lanes)
+            count += 1
+            if lane is not None and lane in lane_counts:
+                lane_counts[lane] += 1
+    lanes = tuple(LaneCount(lane=lane, count=lane_counts[lane]) for lane in swimlanes)
+    return StateCount(count=count, lanes=lanes)
 
 
 def get_lane(store: GithubStore, ticket: str) -> str:
@@ -817,11 +806,10 @@ def run_count(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         state = _require_env(env, "WORKPULL_STATE")
         counts = count_state(store_from_env(env), state)
-        output = f"wait = {counts.wait}\nwork = {counts.work}\n"
+        output = f"count = {counts.count}\n"
         if counts.lanes:
             entries = ", ".join(
-                f'"{entry.lane}" = {{work = {entry.work}, wait = {entry.wait}}}'
-                for entry in counts.lanes
+                f'"{entry.lane}" = {entry.count}' for entry in counts.lanes
             )
             output += f"lanes = {{{entries}}}\n"
         return (0, output)

@@ -34,7 +34,7 @@ class CanTransitionCase(NamedTuple):
     case_name: str
     current_state: str
     to_state: str
-    wait_count: int
+    count: int
     expected_output: str
 
 
@@ -45,10 +45,10 @@ Backlog = "In Progress"
 "In Progress" = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2}
-"In Work" = {work = 3, wait = 2}
-Done = {work = inf, wait = inf}
+Backlog = inf
+"In Progress" = 3
+"In Work" = 3
+Done = inf
 """
 
 
@@ -84,7 +84,7 @@ def write_mock_count_hook(hook_command: HookCommand) -> str:
         "    sys.exit(1)\n"
         "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_STATE'}:\n"
         "    sys.exit(1)\n"
-        "sys.stdout.write('wait = 1\\nwork = 3\\n')\n"
+        "sys.stdout.write('count = 3\\n')\n"
     )
     return hook_command("mock_count.py")
 
@@ -144,28 +144,28 @@ def _case_id(case: CanTransitionCase) -> str:
             case_name="true",
             current_state="Backlog",
             to_state="In Progress",
-            wait_count=1,
+            count=1,
             expected_output="true",
         ),
         CanTransitionCase(
             case_name="false_unreachable",
             current_state="Backlog",
             to_state="In Work",
-            wait_count=1,
+            count=1,
             expected_output="false",
         ),
         CanTransitionCase(
-            case_name="false_at_limit",
+            case_name="true_at_limit",
             current_state="Backlog",
             to_state="In Progress",
-            wait_count=2,
-            expected_output="false",
+            count=3,
+            expected_output="true",
         ),
         CanTransitionCase(
-            case_name="true_inf_wait_limit",
+            case_name="true_inf_limit",
             current_state="In Progress",
             to_state="Done",
-            wait_count=99,
+            count=99,
             expected_output="true",
         ),
     ],
@@ -190,7 +190,7 @@ def test_can_transition(
         env,
         HookResult(0, f"{case.current_state}\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, f"wait = {case.wait_count}\nwork = 3\n", ""),
+        HookResult(0, f"count = {case.count}\n", ""),
     )
     # THEN
     assert result.exception is None
@@ -214,7 +214,7 @@ def test_can_transition_missing_get_state_hook(
         env,
         HookResult(0, "Backlog\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 1\nwork = 3\n", ""),
+        HookResult(0, "count = 3\n", ""),
     )
     # THEN
     actual: CanTransitionOutcome = can_transition_outcome(result)
@@ -237,7 +237,7 @@ def test_can_transition_missing_describe_hook(
         env,
         HookResult(0, "Backlog\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 1\nwork = 3\n", ""),
+        HookResult(0, "count = 3\n", ""),
     )
     # THEN
     actual: CanTransitionOutcome = can_transition_outcome(result)
@@ -260,7 +260,7 @@ def test_can_transition_missing_count_hook(
         env,
         HookResult(0, "Backlog\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 1\nwork = 3\n", ""),
+        HookResult(0, "count = 3\n", ""),
     )
     # THEN
     actual: CanTransitionOutcome = can_transition_outcome(result)
@@ -283,7 +283,7 @@ def test_can_transition_failing_get_state_hook(
         env,
         HookResult(3, "", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 1\nwork = 3\n", ""),
+        HookResult(0, "count = 3\n", ""),
     )
     # THEN
     actual: CanTransitionOutcome = can_transition_outcome(result)
@@ -306,7 +306,7 @@ def test_can_transition_failing_describe_hook(
         env,
         HookResult(0, "Backlog\n", ""),
         HookResult(3, "", ""),
-        HookResult(0, "wait = 1\nwork = 3\n", ""),
+        HookResult(0, "count = 3\n", ""),
     )
     # THEN
     actual: CanTransitionOutcome = can_transition_outcome(result)
@@ -352,7 +352,7 @@ def test_can_transition_invalid_describe_toml(
         env,
         HookResult(0, "Backlog\n", ""),
         HookResult(0, "wait = \n", ""),
-        HookResult(0, "wait = 1\nwork = 3\n", ""),
+        HookResult(0, "count = 3\n", ""),
     )
     # THEN
     actual: CanTransitionOutcome = can_transition_outcome(result)
@@ -393,8 +393,8 @@ def test_can_transition_invalid_describe_output(
 Backlog = "Backlog"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-Done = {work = inf, wait = inf}
+Backlog = inf
+Done = inf
 """
     # WHEN
     env = dict(os.environ)
@@ -407,7 +407,7 @@ Done = {work = inf, wait = inf}
         env,
         HookResult(0, "Backlog\n", ""),
         HookResult(0, invalid_view, ""),
-        HookResult(0, "wait = 1\nwork = 3\n", ""),
+        HookResult(0, "count = 3\n", ""),
     )
     # THEN
     actual: CanTransitionOutcome = can_transition_outcome(result)
@@ -430,7 +430,7 @@ def test_can_transition_empty_state(
         env,
         HookResult(0, "", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 1\nwork = 3\n", ""),
+        HookResult(0, "count = 3\n", ""),
     )
     # THEN
     actual: CanTransitionOutcome = can_transition_outcome(result)
@@ -453,7 +453,7 @@ def test_can_transition_unknown_to_state_is_false(
         env,
         HookResult(0, "Backlog\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 1\nwork = 3\n", ""),
+        HookResult(0, "count = 3\n", ""),
     )
     # THEN
     assert result.exception is None

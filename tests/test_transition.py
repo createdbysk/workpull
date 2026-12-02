@@ -50,7 +50,7 @@ class HelpOutcome(TypedDict, total=False):
 class TransitionCheckCase(NamedTuple):
     case_name: str
     to_state: str
-    wait_count: int
+    count: int
 
 
 class TransitionMissingHookCase(NamedTuple):
@@ -72,7 +72,7 @@ class TransitionHappyCase(NamedTuple):
     case_name: str
     current_state: str
     to_state: str
-    wait_count: int
+    count: int
     ticket_id: str
 
 
@@ -112,10 +112,10 @@ Backlog = "In Progress"
 "In Progress" = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2}
-"In Work" = {work = 3, wait = 2}
-Done = {work = inf, wait = inf}
+Backlog = inf
+"In Progress" = 3
+"In Work" = 3
+Done = inf
 """
 
 CHAINED_DESCRIBE_VIEW = """states = ["Backlog", "In Progress", "In Work", "Done"]
@@ -126,10 +126,10 @@ Backlog = "In Progress"
 "In Work" = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2}
-"In Work" = {work = 3, wait = 2}
-Done = {work = inf, wait = inf}
+Backlog = inf
+"In Progress" = 3
+"In Work" = 3
+Done = inf
 """
 
 AMBIGUOUS_DESCRIBE_VIEW = """states = ["Backlog", "In Progress", "In Work", "Done"]
@@ -140,10 +140,10 @@ Backlog = "In Work"
 "In Work" = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2}
-"In Work" = {work = 3, wait = 2}
-Done = {work = inf, wait = inf}
+Backlog = inf
+"In Progress" = 3
+"In Work" = 3
+Done = inf
 """
 
 FIVE_STATE_CHAINED_DESCRIBE_VIEW = """states = ["Backlog", "Ready", "In Progress", "In Work", "Done"]
@@ -155,11 +155,11 @@ Ready = "In Progress"
 "In Work" = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-Ready = {work = 3, wait = 2}
-"In Progress" = {work = 3, wait = 2}
-"In Work" = {work = 3, wait = 2}
-Done = {work = inf, wait = inf}
+Backlog = inf
+Ready = 3
+"In Progress" = 3
+"In Work" = 3
+Done = inf
 """
 
 
@@ -215,12 +215,12 @@ def write_mock_count_hook(hook_command: HookCommand) -> str:
         "    sys.exit(1)\n"
         "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_STATE'}:\n"
         "    sys.exit(1)\n"
-        "sys.stdout.write('wait = 1\\nwork = 3\\n')\n"
+        "sys.stdout.write('count = 3\\n')\n"
     )
     return hook_command("mock_count.py")
 
 
-def write_mock_count_hook_below_work_limit(hook_command: HookCommand) -> str:
+def write_mock_count_hook_below_limit(hook_command: HookCommand) -> str:
     hook = Path("mock_count.py")
     hook.write_text(
         "import os, sys\n"
@@ -228,7 +228,7 @@ def write_mock_count_hook_below_work_limit(hook_command: HookCommand) -> str:
         "    sys.exit(1)\n"
         "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_STATE'}:\n"
         "    sys.exit(1)\n"
-        "sys.stdout.write('wait = 1\\nwork = 2\\n')\n"
+        "sys.stdout.write('count = 2\\n')\n"
     )
     return hook_command("mock_count.py")
 
@@ -338,21 +338,21 @@ def run_transition(runner: CliRunner) -> RunTransition:
             case_name="ticket_1",
             current_state="Backlog",
             to_state="In Progress",
-            wait_count=1,
+            count=3,
             ticket_id="ticket-1",
         ),
         TransitionHappyCase(
             case_name="ticket_0",
             current_state="Backlog",
             to_state="In Progress",
-            wait_count=1,
+            count=3,
             ticket_id="0",
         ),
         TransitionHappyCase(
-            case_name="inf_wait_limit",
+            case_name="inf_limit",
             current_state="In Progress",
             to_state="Done",
-            wait_count=99,
+            count=99,
             ticket_id="ticket-1",
         ),
     ],
@@ -377,7 +377,7 @@ def test_transition_happy_path(
         env,
         HookResult(0, f"{case.current_state}\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, f"wait = {case.wait_count}\nwork = 3\n", ""),
+        HookResult(0, f"count = {case.count}\n", ""),
         HookResult(0, f"{case.ticket_id}\n", ""),
         HookResult(0, f"{case.ticket_id}\n", ""),
     )
@@ -410,12 +410,7 @@ def _invalid_toml_case_id(case: TransitionInvalidTomlCase) -> str:
         TransitionCheckCase(
             case_name="false_unreachable",
             to_state="In Work",
-            wait_count=1,
-        ),
-        TransitionCheckCase(
-            case_name="false_at_limit",
-            to_state="In Progress",
-            wait_count=2,
+            count=1,
         ),
     ],
     ids=_case_id,
@@ -438,7 +433,7 @@ def test_transition_check_is_false(
         env,
         HookResult(0, "Backlog\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, f"wait = {case.wait_count}\nwork = 3\n", ""),
+        HookResult(0, f"count = {case.count}\n", ""),
         HookResult(0, "ticket-1\n", ""),
         HookResult(0, "ticket-1\n", ""),
     )
@@ -486,7 +481,7 @@ def test_transition_check_missing_hook(
         env,
         HookResult(0, "Backlog\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 1\nwork = 3\n", ""),
+        HookResult(0, "count = 3\n", ""),
         HookResult(0, "ticket-1\n", ""),
         HookResult(0, "ticket-1\n", ""),
     )
@@ -540,7 +535,7 @@ def test_transition_check_failing_hook(
     count_result = (
         failing
         if case.failing_hook == "COUNT_HOOK"
-        else HookResult(0, "wait = 1\nwork = 3\n", "")
+        else HookResult(0, "count = 3\n", "")
     )
     run = run_transition(
         "ticket-1",
@@ -594,7 +589,7 @@ def test_transition_check_invalid_toml(
     count_result = (
         invalid
         if case.invalid_hook == "COUNT_HOOK"
-        else HookResult(0, "wait = 1\nwork = 3\n", "")
+        else HookResult(0, "count = 3\n", "")
     )
     run = run_transition(
         "ticket-1",
@@ -627,17 +622,17 @@ def test_transition_check_invalid_toml(
 Backlog = "Backlog"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-Done = {work = inf, wait = inf}
+Backlog = inf
+Done = inf
 """,
-            count_stdout="wait = 1\nwork = 3\n",
+            count_stdout="count = 3\n",
         ),
         TransitionCheckInvalidCase(
             case_name="empty_state",
             to_state="In Progress",
             get_state_stdout="",
             describe_stdout=DESCRIBE_VIEW,
-            count_stdout="wait = 1\nwork = 3\n",
+            count_stdout="count = 3\n",
         ),
         TransitionCheckInvalidCase(
             case_name="invalid_count_output",
@@ -714,7 +709,7 @@ def test_transition_check_unknown_state(
         env,
         HookResult(0, f"{case.current_state}\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 1\nwork = 3\n", ""),
+        HookResult(0, "count = 3\n", ""),
         HookResult(0, "ticket-1\n", ""),
         HookResult(0, "ticket-1\n", ""),
     )
@@ -730,8 +725,7 @@ class SystemMoveHappyCase(NamedTuple):
     case_name: str
     current_state: str
     to_state: str
-    wait_count: int
-    work_count: int
+    count: int
     ticket_id: str
     system_move_called: bool
 
@@ -747,8 +741,7 @@ def _system_move_happy_case_id(case: SystemMoveHappyCase) -> str:
             case_name="capacity_available",
             current_state="Backlog",
             to_state="In Progress",
-            wait_count=1,
-            work_count=2,
+            count=2,
             ticket_id="ticket-1",
             system_move_called=True,
         ),
@@ -756,17 +749,15 @@ def _system_move_happy_case_id(case: SystemMoveHappyCase) -> str:
             case_name="no_capacity_at_limit",
             current_state="Backlog",
             to_state="In Progress",
-            wait_count=1,
-            work_count=3,
+            count=3,
             ticket_id="ticket-1",
             system_move_called=False,
         ),
         SystemMoveHappyCase(
-            case_name="inf_work_limit",
+            case_name="inf_limit",
             current_state="In Progress",
             to_state="Done",
-            wait_count=1,
-            work_count=99,
+            count=99,
             ticket_id="ticket-1",
             system_move_called=True,
         ),
@@ -774,8 +765,7 @@ def _system_move_happy_case_id(case: SystemMoveHappyCase) -> str:
             case_name="ticket_0",
             current_state="Backlog",
             to_state="In Progress",
-            wait_count=1,
-            work_count=2,
+            count=2,
             ticket_id="0",
             system_move_called=True,
         ),
@@ -801,7 +791,7 @@ def test_transition_system_move(
         env,
         HookResult(0, f"{case.current_state}\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, f"wait = {case.wait_count}\nwork = {case.work_count}\n", ""),
+        HookResult(0, f"count = {case.count}\n", ""),
         HookResult(0, f"{case.ticket_id}\n", ""),
         HookResult(0, f"{case.ticket_id}\n", ""),
     )
@@ -868,7 +858,7 @@ def test_transition_system_move_failure(
         env,
         HookResult(0, "Backlog\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 1\nwork = 2\n", ""),
+        HookResult(0, "count = 2\n", ""),
         HookResult(0, "ticket-1\n", ""),
         case.system_move_result,
     )
@@ -889,7 +879,7 @@ def test_transition_system_move_real_hook(
     with isolated_filesystem():
         get_state_hook = write_mock_get_state_hook(hook_command)
         describe_hook = write_mock_describe_hook(hook_command)
-        count_hook = write_mock_count_hook_below_work_limit(hook_command)
+        count_hook = write_mock_count_hook_below_limit(hook_command)
         hook = write_mock_hook("ticket-1", "In Progress", hook_command)
         system_move_hook = write_mock_system_move_hook(hook_command)
         env = dict(os.environ)
@@ -982,7 +972,7 @@ def test_transition_hook_failure(
         env,
         HookResult(0, "Backlog\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 1\nwork = 3\n", ""),
+        HookResult(0, "count = 3\n", ""),
         case.transition_result,
         HookResult(0, "ticket-1\n", ""),
     )
@@ -1413,8 +1403,8 @@ def test_transition_pull_list_waiting_failure(
         env,
         HookResult(0, "In Progress\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 0\nwork = 0\n", ""),
-        HookResult(0, "wait = 1\nwork = 0\n", ""),
+        HookResult(0, "count = 0\n", ""),
+        HookResult(0, "count = 0\n", ""),
         HookResult(0, "ticket-2\n", ""),
         HookResult(0, "ticket-2\n", ""),
         HookResult(0, "ticket-3\n", ""),
@@ -1451,7 +1441,7 @@ def test_transition_pull_count_failure(
         env,
         HookResult(0, "In Progress\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 0\nwork = 0\n", ""),
+        HookResult(0, "count = 0\n", ""),
         HookResult(3, "", ""),
         HookResult(0, "ticket-2\n", ""),
         HookResult(0, "ticket-2\n", ""),
@@ -1484,14 +1474,14 @@ def _pull_early_return_case_id(case: PullEarlyReturnCase) -> str:
     [
         PullEarlyReturnCase(
             case_name="no_capacity",
-            count_old_result=HookResult(0, "wait = 1\nwork = 3\n", ""),
+            count_old_result=HookResult(0, "count = 3\n", ""),
             list_waiting_result=HookResult(0, 'tickets = ["ticket-3"]\n', ""),
             expected_list_calls=0,
             expected_system_move_calls=1,
         ),
         PullEarlyReturnCase(
             case_name="empty_waiting_list",
-            count_old_result=HookResult(0, "wait = 0\nwork = 0\n", ""),
+            count_old_result=HookResult(0, "count = 0\n", ""),
             list_waiting_result=HookResult(0, "tickets = []\n", ""),
             expected_list_calls=1,
             expected_system_move_calls=1,
@@ -1521,7 +1511,7 @@ def test_transition_pull_early_return(
         env,
         HookResult(0, "In Progress\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 0\nwork = 0\n", ""),
+        HookResult(0, "count = 0\n", ""),
         case.count_old_result,
         HookResult(0, "ticket-2\n", ""),
         HookResult(0, "ticket-2\n", ""),
@@ -1546,8 +1536,7 @@ class PullTransitionCase(NamedTuple):
     get_state_stdout: str
     count_to_result: HookResult
     count_old_result: HookResult
-    count_old_work_tickets: tuple[str, ...]
-    count_old_wait_tickets: tuple[str, ...]
+    count_old_tickets: tuple[str, ...]
     list_waiting_result: HookResult
     expected_system_move_calls: int
     predecessor_state: str
@@ -1571,14 +1560,13 @@ def _pull_transition_case_id(case: PullTransitionCase) -> str:
             old_state="In Progress",
             pull_ticket="ticket-3",
             get_state_stdout="In Progress\n",
-            count_to_result=HookResult(0, "wait = 0\nwork = 0\n", ""),
-            count_old_result=HookResult(0, "wait = 1\nwork = 0\n", ""),
-            count_old_work_tickets=(),
-            count_old_wait_tickets=("ticket-3",),
+            count_to_result=HookResult(0, "count = 0\n", ""),
+            count_old_result=HookResult(0, "count = 0\n", ""),
+            count_old_tickets=(),
             list_waiting_result=HookResult(0, 'tickets = ["ticket-3"]\n', ""),
             expected_system_move_calls=2,
             predecessor_state="Backlog",
-            count_predecessor_result=HookResult(0, "wait = 0\nwork = 0\n", ""),
+            count_predecessor_result=HookResult(0, "count = 0\n", ""),
             list_waiting_predecessor_result=HookResult(0, "tickets = []\n", ""),
             expected_count_calls=3,
             expected_list_calls=2,
@@ -1590,18 +1578,17 @@ def _pull_transition_case_id(case: PullTransitionCase) -> str:
             old_state="In Progress",
             pull_ticket="ticket-3",
             get_state_stdout="In Progress\n",
-            count_to_result=HookResult(0, "wait = 0\nwork = 0\n", ""),
-            count_old_result=HookResult(0, "wait = 2\nwork = 0\n", ""),
-            count_old_work_tickets=(),
-            count_old_wait_tickets=("ticket-3", "ticket-4"),
+            count_to_result=HookResult(0, "count = 0\n", ""),
+            count_old_result=HookResult(0, "count = 0\n", ""),
+            count_old_tickets=(),
             list_waiting_result=HookResult(
                 0, 'tickets = ["ticket-3", "ticket-4"]\n', ""
             ),
             expected_system_move_calls=2,
             predecessor_state="Backlog",
-            # Ticket-4 still counts as Backlog work while it
-            # waits for In Progress, so work is 1 here.
-            count_predecessor_result=HookResult(0, "wait = 0\nwork = 1\n", ""),
+            # Ticket-4 still counts in Backlog while it
+            # waits for In Progress, so count is 1 here.
+            count_predecessor_result=HookResult(0, "count = 1\n", ""),
             list_waiting_predecessor_result=HookResult(0, "tickets = []\n", ""),
             expected_count_calls=3,
             expected_list_calls=2,
@@ -1613,16 +1600,15 @@ def _pull_transition_case_id(case: PullTransitionCase) -> str:
             old_state="Backlog",
             pull_ticket="ticket-3",
             get_state_stdout="Backlog\n",
-            count_to_result=HookResult(0, "wait = 1\nwork = 3\n", ""),
-            count_old_result=HookResult(0, "wait = 1\nwork = 2\n", ""),
-            count_old_work_tickets=("ticket-1", "ticket-3"),
-            count_old_wait_tickets=("ticket-3",),
+            count_to_result=HookResult(0, "count = 3\n", ""),
+            count_old_result=HookResult(0, "count = 2\n", ""),
+            count_old_tickets=("ticket-1", "ticket-3"),
             list_waiting_result=HookResult(0, 'tickets = ["ticket-3"]\n', ""),
             expected_system_move_calls=1,
             # Backlog has no predecessor, so no second pull
             # runs and these results are never consumed.
             predecessor_state="",
-            count_predecessor_result=HookResult(0, "wait = 0\nwork = 0\n", ""),
+            count_predecessor_result=HookResult(0, "count = 0\n", ""),
             list_waiting_predecessor_result=HookResult(0, "tickets = []\n", ""),
             expected_count_calls=2,
             expected_list_calls=1,
@@ -1669,10 +1655,7 @@ def test_transition_pull(
     assert result.exception is None
     actual: TicketOutcome = transition_outcome(result)
     assert expected == actual
-    assert case.count_old_result.stdout == (
-        f"wait = {len(case.count_old_wait_tickets)}\n"
-        f"work = {len(case.count_old_work_tickets)}\n"
-    )
+    assert case.count_old_result.stdout == f"count = {len(case.count_old_tickets)}\n"
     assert run.called_hooks.count("fake-list-waiting") == case.expected_list_calls
     assert run.called_hooks.count("fake-system-move") == case.expected_system_move_calls
     assert run.called_hooks.count("fake-get-state") == 1
@@ -1732,8 +1715,8 @@ def test_transition_pull_system_move_failure(
         env,
         HookResult(0, "In Progress\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 0\nwork = 0\n", ""),
-        HookResult(0, "wait = 1\nwork = 0\n", ""),
+        HookResult(0, "count = 0\n", ""),
+        HookResult(0, "count = 0\n", ""),
         HookResult(0, "ticket-2\n", ""),
         HookResult(0, "ticket-2\n", ""),
         case.pull_system_move_result,
@@ -1770,11 +1753,11 @@ def test_transition_pull_system_move_missing_hook_after_event_9(
         env,
         HookResult(0, "Backlog\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 1\nwork = 3\n", ""),
-        # Backlog after Event 9: work is ticket-1, still in
+        HookResult(0, "count = 3\n", ""),
+        # Backlog after Event 9: count is ticket-1, still in
         # Backlog waiting for In Progress, and ticket-3, in
-        # Backlog waiting for Backlog; wait is ticket-3.
-        HookResult(0, "wait = 1\nwork = 2\n", ""),
+        # Backlog waiting for Backlog.
+        HookResult(0, "count = 2\n", ""),
         HookResult(0, "ticket-1\n", ""),
         HookResult(0, "ticket-1\n", ""),
         HookResult(0, "ticket-3\n", ""),
@@ -1817,14 +1800,14 @@ def test_transition_cascade_ambiguous_predecessor_first_in_states_order(
         env,
         HookResult(0, "In Work\n", ""),
         HookResult(0, AMBIGUOUS_DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 0\nwork = 0\n", ""),
-        HookResult(0, "wait = 1\nwork = 0\n", ""),
+        HookResult(0, "count = 0\n", ""),
+        HookResult(0, "count = 0\n", ""),
         HookResult(0, "ticket-2\n", ""),
         HookResult(0, "ticket-2\n", ""),
         HookResult(0, "ticket-3\n", ""),
         HookResult(0, 'tickets = ["ticket-3"]\n', ""),
         "Backlog",
-        HookResult(0, "wait = 1\nwork = 0\n", ""),
+        HookResult(0, "count = 0\n", ""),
         HookResult(0, 'tickets = ["ticket-4"]\n', ""),
         "ticket-4",
         HookResult(0, "ticket-4\n", ""),
@@ -1864,14 +1847,14 @@ def _cascade_chain_case_id(case: CascadeChainCase) -> str:
             cascade_steps=(
                 CascadeStepResults(
                     state="In Progress",
-                    count_result=HookResult(0, "wait = 1\nwork = 0\n", ""),
+                    count_result=HookResult(0, "count = 0\n", ""),
                     list_waiting_result=HookResult(0, 'tickets = ["ticket-4"]\n', ""),
                     pulled_ticket="ticket-4",
                     system_move_result=HookResult(0, "ticket-4\n", ""),
                 ),
                 CascadeStepResults(
                     state="Backlog",
-                    count_result=HookResult(0, "wait = 1\nwork = 0\n", ""),
+                    count_result=HookResult(0, "count = 0\n", ""),
                     list_waiting_result=HookResult(0, 'tickets = ["ticket-5"]\n', ""),
                     pulled_ticket="ticket-5",
                     system_move_result=HookResult(0, "ticket-5\n", ""),
@@ -1887,21 +1870,21 @@ def _cascade_chain_case_id(case: CascadeChainCase) -> str:
             cascade_steps=(
                 CascadeStepResults(
                     state="In Progress",
-                    count_result=HookResult(0, "wait = 1\nwork = 0\n", ""),
+                    count_result=HookResult(0, "count = 0\n", ""),
                     list_waiting_result=HookResult(0, 'tickets = ["ticket-4"]\n', ""),
                     pulled_ticket="ticket-4",
                     system_move_result=HookResult(0, "ticket-4\n", ""),
                 ),
                 CascadeStepResults(
                     state="Ready",
-                    count_result=HookResult(0, "wait = 1\nwork = 0\n", ""),
+                    count_result=HookResult(0, "count = 0\n", ""),
                     list_waiting_result=HookResult(0, 'tickets = ["ticket-5"]\n', ""),
                     pulled_ticket="ticket-5",
                     system_move_result=HookResult(0, "ticket-5\n", ""),
                 ),
                 CascadeStepResults(
                     state="Backlog",
-                    count_result=HookResult(0, "wait = 1\nwork = 0\n", ""),
+                    count_result=HookResult(0, "count = 0\n", ""),
                     list_waiting_result=HookResult(0, 'tickets = ["ticket-6"]\n', ""),
                     pulled_ticket="ticket-6",
                     system_move_result=HookResult(0, "ticket-6\n", ""),
@@ -1936,8 +1919,8 @@ def test_transition_cascade_pulls_backwards_n_steps(
         env,
         HookResult(0, "In Work\n", ""),
         case.describe_result,
-        HookResult(0, "wait = 0\nwork = 0\n", ""),
-        HookResult(0, "wait = 1\nwork = 0\n", ""),
+        HookResult(0, "count = 0\n", ""),
+        HookResult(0, "count = 0\n", ""),
         HookResult(0, "ticket-2\n", ""),
         HookResult(0, "ticket-2\n", ""),
         HookResult(0, "ticket-3\n", ""),
@@ -1977,7 +1960,7 @@ def _cascade_failure_case_id(case: CascadeFailureCase) -> str:
     [
         CascadeFailureCase(
             case_name="cascade_count_at_limit",
-            count_cascade_result=HookResult(0, "wait = 1\nwork = 3\n", ""),
+            count_cascade_result=HookResult(0, "count = 3\n", ""),
             list_waiting_cascade_result=HookResult(0, 'tickets = ["ticket-4"]\n', ""),
             cascade_system_move_result=HookResult(0, "ticket-4\n", ""),
             expected_exit_code=0,
@@ -1987,7 +1970,7 @@ def _cascade_failure_case_id(case: CascadeFailureCase) -> str:
         ),
         CascadeFailureCase(
             case_name="cascade_list_waiting_failing",
-            count_cascade_result=HookResult(0, "wait = 1\nwork = 0\n", ""),
+            count_cascade_result=HookResult(0, "count = 0\n", ""),
             list_waiting_cascade_result=HookResult(3, "", ""),
             cascade_system_move_result=HookResult(0, "ticket-4\n", ""),
             expected_exit_code=3,
@@ -1997,7 +1980,7 @@ def _cascade_failure_case_id(case: CascadeFailureCase) -> str:
         ),
         CascadeFailureCase(
             case_name="cascade_system_move_failing",
-            count_cascade_result=HookResult(0, "wait = 1\nwork = 0\n", ""),
+            count_cascade_result=HookResult(0, "count = 0\n", ""),
             list_waiting_cascade_result=HookResult(0, 'tickets = ["ticket-4"]\n', ""),
             cascade_system_move_result=HookResult(3, "", ""),
             expected_exit_code=3,
@@ -2033,8 +2016,8 @@ def test_transition_cascade_failure(
         env,
         HookResult(0, "In Work\n", ""),
         HookResult(0, CHAINED_DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 0\nwork = 0\n", ""),
-        HookResult(0, "wait = 1\nwork = 0\n", ""),
+        HookResult(0, "count = 0\n", ""),
+        HookResult(0, "count = 0\n", ""),
         HookResult(0, "ticket-2\n", ""),
         HookResult(0, "ticket-2\n", ""),
         HookResult(0, "ticket-3\n", ""),

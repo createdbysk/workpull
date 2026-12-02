@@ -36,7 +36,7 @@ def write_mock_hook(state: str, hook_command: HookCommand) -> str:
         "    sys.exit(1)\n"
         "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_STATE'}:\n"
         "    sys.exit(1)\n"
-        "sys.stdout.write('wait = 2\\nwork = 3\\n')\n"
+        "sys.stdout.write('count = 3\\n')\n"
     )
     return hook_command("mock_count.py")
 
@@ -74,11 +74,11 @@ def run_count(runner: CliRunner) -> RunCount:
 
 def test_count_happy_path(run_count: RunCount) -> None:
     # GIVEN
-    expected: CountOutcome = {"exit_code": 0, "output": "wait = 2\nwork = 3"}
+    expected: CountOutcome = {"exit_code": 0, "output": "count = 3"}
     # WHEN
     env = dict(os.environ)
     env["COUNT_HOOK"] = "fake-hook"
-    result = run_count("In Progress", env, HookResult(0, "wait = 2\nwork = 3\n", ""))
+    result = run_count("In Progress", env, HookResult(0, "count = 3\n", ""))
     # THEN
     assert result.exception is None
     actual: CountOutcome = count_outcome(result)
@@ -91,7 +91,7 @@ def test_count_missing_hook(run_count: RunCount) -> None:
     # WHEN
     env = dict(os.environ)
     env.pop("COUNT_HOOK", None)
-    result = run_count("In Progress", env, HookResult(0, "wait = 2\nwork = 3\n", ""))
+    result = run_count("In Progress", env, HookResult(0, "count = 3\n", ""))
     # THEN
     actual: CountOutcome = count_outcome(result)
     assert expected == actual
@@ -103,7 +103,7 @@ def test_count_failing_hook(run_count: RunCount) -> None:
     # WHEN
     env = dict(os.environ)
     env["COUNT_HOOK"] = "fake-hook"
-    result = run_count("In Progress", env, HookResult(3, "wait = 2\nwork = 3\n", ""))
+    result = run_count("In Progress", env, HookResult(3, "count = 3\n", ""))
     # THEN
     actual: CountOutcome = count_outcome(result)
     assert expected == actual
@@ -115,7 +115,7 @@ def test_count_invalid_toml(run_count: RunCount) -> None:
     # WHEN
     env = dict(os.environ)
     env["COUNT_HOOK"] = "fake-hook"
-    result = run_count("In Progress", env, HookResult(0, "wait = \n", ""))
+    result = run_count("In Progress", env, HookResult(0, "count = \n", ""))
     # THEN
     actual: CountOutcome = count_outcome(result)
     assert expected == actual
@@ -129,48 +129,32 @@ def _invalid_case_id(case: CountInvalidCase) -> str:
     "case",
     [
         CountInvalidCase(
-            case_name="missing_work",
-            hook_stdout="wait = 2\n",
+            case_name="missing_count",
+            hook_stdout="extra = 1\n",
         ),
         CountInvalidCase(
-            case_name="missing_wait",
-            hook_stdout="work = 3\n",
+            case_name="old_wait_work_shape",
+            hook_stdout="wait = 2\nwork = 3\n",
         ),
         CountInvalidCase(
             case_name="extra_field",
-            hook_stdout="wait = 2\nwork = 3\nextra = 1\n",
+            hook_stdout="count = 3\nextra = 1\n",
         ),
         CountInvalidCase(
-            case_name="wait_string",
-            hook_stdout='wait = "2"\nwork = 3\n',
+            case_name="count_string",
+            hook_stdout='count = "3"\n',
         ),
         CountInvalidCase(
-            case_name="wait_negative",
-            hook_stdout="wait = -1\nwork = 3\n",
+            case_name="count_negative",
+            hook_stdout="count = -1\n",
         ),
         CountInvalidCase(
-            case_name="wait_bool",
-            hook_stdout="wait = true\nwork = 3\n",
+            case_name="count_bool",
+            hook_stdout="count = true\n",
         ),
         CountInvalidCase(
-            case_name="work_string",
-            hook_stdout='wait = 2\nwork = "3"\n',
-        ),
-        CountInvalidCase(
-            case_name="work_negative",
-            hook_stdout="wait = 2\nwork = -1\n",
-        ),
-        CountInvalidCase(
-            case_name="work_bool",
-            hook_stdout="wait = 2\nwork = true\n",
-        ),
-        CountInvalidCase(
-            case_name="wait_float",
-            hook_stdout="wait = 2.5\nwork = 3\n",
-        ),
-        CountInvalidCase(
-            case_name="work_float",
-            hook_stdout="wait = 2\nwork = 3.5\n",
+            case_name="count_float",
+            hook_stdout="count = 3.5\n",
         ),
     ],
     ids=_invalid_case_id,
@@ -193,7 +177,7 @@ def test_count_real_hook(
     hook_command: HookCommand,
 ) -> None:
     # GIVEN
-    expected: CountOutcome = {"exit_code": 0, "output": "wait = 2\nwork = 3"}
+    expected: CountOutcome = {"exit_code": 0, "output": "count = 3"}
     # WHEN
     with isolated_filesystem():
         hook = write_mock_hook("In Progress", hook_command)

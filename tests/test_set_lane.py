@@ -52,13 +52,13 @@ Backlog = "In Progress"
 "In Progress" = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2}
-Done = {work = inf, wait = inf}
+Backlog = inf
+"In Progress" = 3
+Done = inf
 
 [lane_limits]
-Bug = {work = 1, wait = 1}
-Feature = {work = 2, wait = 1}
+Bug = 1
+Feature = 2
 """
 
 NO_DEFAULT_LANE_VIEW = """states = ["Backlog", "In Progress", "Done"]
@@ -69,13 +69,13 @@ Backlog = "In Progress"
 "In Progress" = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2}
-Done = {work = inf, wait = inf}
+Backlog = inf
+"In Progress" = 3
+Done = inf
 
 [lane_limits]
-Bug = {work = 1, wait = 1}
-Feature = {work = 2, wait = 1}
+Bug = 1
+Feature = 2
 """
 
 MULTI_LANE_VIEW = """states = ["Backlog", "In Progress", "Review", "Done"]
@@ -88,14 +88,14 @@ Backlog = "In Progress"
 Review = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 2, wait = 1}
-Review = {work = 2, wait = 1}
-Done = {work = inf, wait = inf}
+Backlog = inf
+"In Progress" = 2
+Review = 2
+Done = inf
 
 [lane_limits]
-Bug = {work = 1, wait = 1}
-Feature = {work = 3, wait = 1}
+Bug = 1
+Feature = 3
 """
 
 LANE_FREE_VIEW = """states = ["Backlog", "In Progress", "Done"]
@@ -105,18 +105,14 @@ Backlog = "In Progress"
 "In Progress" = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2}
-Done = {work = inf, wait = inf}
+Backlog = inf
+"In Progress" = 3
+Done = inf
 """
 
 
-def lane_count(work: int, bug_work: int, feature_work: int) -> str:
-    return (
-        f"wait = 0\nwork = {work}\n"
-        f'lanes = {{"Bug" = {{work = {bug_work}, wait = 0}}, '
-        f'"Feature" = {{work = {feature_work}, wait = 0}}}}\n'
-    )
+def lane_count(count: int, bug: int, feature: int) -> str:
+    return f"count = {count}\n" f'lanes = {{"Bug" = {bug}, "Feature" = {feature}}}\n'
 
 
 def set_lane_env() -> dict[str, str]:
@@ -356,7 +352,7 @@ def _set_lane_refusal_case_id(case: SetLaneRefusalCase) -> str:
             lane="Bug",
             get_state_stdout="Backlog\n",
             describe_stdout=LANE_FREE_VIEW,
-            count_stdout="wait = 0\nwork = 1\n",
+            count_stdout="count = 1\n",
             get_lane_result=HookResult(0, "Bug\n", ""),
             expected_output="set-lane refused: 'Bug' is not a declared swimlane\n",
             expected_get_lane_calls=0,
@@ -374,13 +370,26 @@ def _set_lane_refusal_case_id(case: SetLaneRefusalCase) -> str:
             expected_count_calls=0,
         ),
         SetLaneRefusalCase(
-            case_name="target_lane_work_full",
+            case_name="target_lane_full",
             lane="Bug",
             get_state_stdout="In Progress\n",
             describe_stdout=LANE_VIEW,
             count_stdout=lane_count(1, 1, 1),
             get_lane_result=HookResult(0, "Feature\n", ""),
-            expected_output="set-lane refused: lane 'Bug' is at its work limit\n",
+            expected_output="set-lane refused: lane 'Bug' is at its limit\n",
+            expected_get_lane_calls=1,
+            expected_count_calls=1,
+        ),
+        SetLaneRefusalCase(
+            case_name="zero_limit_lane",
+            lane="Bug",
+            get_state_stdout="In Progress\n",
+            describe_stdout=LANE_VIEW.replace("Bug = 1", "Bug = 0").replace(
+                "Feature = 2", "Feature = 3"
+            ),
+            count_stdout=lane_count(1, 0, 1),
+            get_lane_result=HookResult(0, "Feature\n", ""),
+            expected_output="set-lane refused: lane 'Bug' is at its limit\n",
             expected_get_lane_calls=1,
             expected_count_calls=1,
         ),
@@ -496,7 +505,7 @@ def test_set_lane_blocked_by_lane_total_from_other_state(
     )
     # THEN
     assert result.exit_code == 2
-    assert result.output == "set-lane refused: lane 'Bug' is at its work limit\n"
+    assert result.output == "set-lane refused: lane 'Bug' is at its limit\n"
     assert "fake-set-lane" not in called_hooks
 
 

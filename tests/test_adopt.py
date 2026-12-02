@@ -146,9 +146,9 @@ Backlog = "In Progress"
 "In Progress" = "Done"
 
 [wip_limits]
-Backlog = {work = inf, wait = 3}
-"In Progress" = {work = 3, wait = 2}
-Done = {work = inf, wait = inf}
+Backlog = inf
+"In Progress" = 3
+Done = inf
 """
 
 
@@ -235,7 +235,7 @@ def test_adopt_in_progress_with_capacity_enters_matching_state(
         in_progress_env(),
         HookResult(0, "In Progress\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 0\nwork = 1\n", ""),
+        HookResult(0, "count = 1\n", ""),
         HookResult(0, "ticket-1\n", ""),
     )
     # THEN
@@ -283,30 +283,30 @@ _ADOPT_FIRST_STATE_CALL = HookCall(
     "case",
     [
         AdoptPreCheckCase(
-            case_name="matching_state_at_work_limit_is_refused",
+            case_name="matching_state_at_limit_is_refused",
             get_state_result=HookResult(0, "In Progress\n", ""),
             describe_result=HookResult(0, DESCRIBE_VIEW, ""),
-            count_result=HookResult(0, "wait = 0\nwork = 3\n", ""),
+            count_result=HookResult(0, "count = 3\n", ""),
             adopt_result=HookResult(0, "ticket-1\n", ""),
             expected_exit_code=2,
-            expected_output="adopt refused: 'In Progress' is at its work limit\n",
+            expected_output="adopt refused: 'In Progress' is at its limit\n",
             expected_calls=(_GET_STATE_CALL, _DESCRIBE_CALL, _COUNT_CALL),
         ),
         AdoptPreCheckCase(
-            case_name="matching_state_above_work_limit_is_refused",
+            case_name="matching_state_above_limit_is_refused",
             get_state_result=HookResult(0, "In Progress\n", ""),
             describe_result=HookResult(0, DESCRIBE_VIEW, ""),
-            count_result=HookResult(0, "wait = 0\nwork = 4\n", ""),
+            count_result=HookResult(0, "count = 4\n", ""),
             adopt_result=HookResult(0, "ticket-1\n", ""),
             expected_exit_code=2,
-            expected_output="adopt refused: 'In Progress' is at its work limit\n",
+            expected_output="adopt refused: 'In Progress' is at its limit\n",
             expected_calls=(_GET_STATE_CALL, _DESCRIBE_CALL, _COUNT_CALL),
         ),
         AdoptPreCheckCase(
-            case_name="matching_state_one_below_work_limit_is_adopted",
+            case_name="matching_state_one_below_limit_is_adopted",
             get_state_result=HookResult(0, "In Progress\n", ""),
             describe_result=HookResult(0, DESCRIBE_VIEW, ""),
-            count_result=HookResult(0, "wait = 0\nwork = 2\n", ""),
+            count_result=HookResult(0, "count = 2\n", ""),
             adopt_result=HookResult(0, "ticket-1\n", ""),
             expected_exit_code=0,
             expected_output="ticket-1\n",
@@ -318,25 +318,10 @@ _ADOPT_FIRST_STATE_CALL = HookCall(
             ),
         ),
         AdoptPreCheckCase(
-            case_name="wait_at_or_over_limit_does_not_block_in_progress_adopt",
-            get_state_result=HookResult(0, "In Progress\n", ""),
-            describe_result=HookResult(0, DESCRIBE_VIEW, ""),
-            count_result=HookResult(0, "wait = 2\nwork = 1\n", ""),
-            adopt_result=HookResult(0, "ticket-1\n", ""),
-            expected_exit_code=0,
-            expected_output="ticket-1\n",
-            expected_calls=(
-                _GET_STATE_CALL,
-                _DESCRIBE_CALL,
-                _COUNT_CALL,
-                _ADOPT_IN_PROGRESS_CALL,
-            ),
-        ),
-        AdoptPreCheckCase(
-            case_name="infinite_work_limit_always_has_capacity",
+            case_name="infinite_limit_always_has_capacity",
             get_state_result=HookResult(0, "Done\n", ""),
             describe_result=HookResult(0, DESCRIBE_VIEW, ""),
-            count_result=HookResult(0, "wait = 0\nwork = 100\n", ""),
+            count_result=HookResult(0, "count = 100\n", ""),
             adopt_result=HookResult(0, "ticket-1\n", ""),
             expected_exit_code=0,
             expected_output="ticket-1\n",
@@ -351,7 +336,7 @@ _ADOPT_FIRST_STATE_CALL = HookCall(
             case_name="state_not_in_describe_is_refused",
             get_state_result=HookResult(0, "Nope\n", ""),
             describe_result=HookResult(0, DESCRIBE_VIEW, ""),
-            count_result=HookResult(0, "wait = 0\nwork = 0\n", ""),
+            count_result=HookResult(0, "count = 0\n", ""),
             adopt_result=HookResult(0, "ticket-1\n", ""),
             expected_exit_code=2,
             expected_output="adopt refused: 'Nope' is not in describe\n",
@@ -361,7 +346,7 @@ _ADOPT_FIRST_STATE_CALL = HookCall(
             case_name="first_state_reported_adopts_ungated",
             get_state_result=HookResult(0, "Backlog\n", ""),
             describe_result=HookResult(0, DESCRIBE_VIEW, ""),
-            count_result=HookResult(0, "wait = 0\nwork = 0\n", ""),
+            count_result=HookResult(0, "count = 0\n", ""),
             adopt_result=HookResult(0, "ticket-1\n", ""),
             expected_exit_code=0,
             expected_output="ticket-1\n",
@@ -375,7 +360,7 @@ _ADOPT_FIRST_STATE_CALL = HookCall(
             case_name="get_state_failure_adopts_into_first_state",
             get_state_result=HookResult(1, "", ""),
             describe_result=HookResult(0, DESCRIBE_VIEW, ""),
-            count_result=HookResult(0, "wait = 0\nwork = 0\n", ""),
+            count_result=HookResult(0, "count = 0\n", ""),
             adopt_result=HookResult(0, "ticket-1\n", ""),
             expected_exit_code=0,
             expected_output="ticket-1\n",
@@ -385,7 +370,7 @@ _ADOPT_FIRST_STATE_CALL = HookCall(
             case_name="get_state_empty_output_is_refused",
             get_state_result=HookResult(0, "", ""),
             describe_result=HookResult(0, DESCRIBE_VIEW, ""),
-            count_result=HookResult(0, "wait = 0\nwork = 0\n", ""),
+            count_result=HookResult(0, "count = 0\n", ""),
             adopt_result=HookResult(0, "ticket-1\n", ""),
             expected_exit_code=2,
             expected_output="get-state hook returned no state\n",
@@ -395,7 +380,7 @@ _ADOPT_FIRST_STATE_CALL = HookCall(
             case_name="describe_failure_preserves_exit_code",
             get_state_result=HookResult(0, "In Progress\n", ""),
             describe_result=HookResult(4, "", ""),
-            count_result=HookResult(0, "wait = 0\nwork = 0\n", ""),
+            count_result=HookResult(0, "count = 0\n", ""),
             adopt_result=HookResult(0, "ticket-1\n", ""),
             expected_exit_code=4,
             expected_output="",
@@ -415,7 +400,7 @@ _ADOPT_FIRST_STATE_CALL = HookCall(
             case_name="malformed_describe_toml_is_refused",
             get_state_result=HookResult(0, "In Progress\n", ""),
             describe_result=HookResult(0, "wait = \n", ""),
-            count_result=HookResult(0, "wait = 0\nwork = 0\n", ""),
+            count_result=HookResult(0, "count = 0\n", ""),
             adopt_result=HookResult(0, "ticket-1\n", ""),
             expected_exit_code=2,
             expected_output=(
@@ -441,7 +426,7 @@ _ADOPT_FIRST_STATE_CALL = HookCall(
             case_name="adopt_hook_failure_preserves_exit_code",
             get_state_result=HookResult(0, "In Progress\n", ""),
             describe_result=HookResult(0, DESCRIBE_VIEW, ""),
-            count_result=HookResult(0, "wait = 0\nwork = 1\n", ""),
+            count_result=HookResult(0, "count = 1\n", ""),
             adopt_result=HookResult(3, "", ""),
             expected_exit_code=3,
             expected_output="",
@@ -520,7 +505,7 @@ def test_adopt_in_progress_missing_check_hook_exits_2(
         env,
         HookResult(0, "In Progress\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 0\nwork = 1\n", ""),
+        HookResult(0, "count = 1\n", ""),
         HookResult(0, "ticket-1\n", ""),
     )
     # THEN
@@ -541,7 +526,7 @@ def test_adopt_missing_adopt_hook_runs_no_other_hook(
         env,
         HookResult(0, "In Progress\n", ""),
         HookResult(0, DESCRIBE_VIEW, ""),
-        HookResult(0, "wait = 0\nwork = 1\n", ""),
+        HookResult(0, "count = 1\n", ""),
         HookResult(0, "ticket-1\n", ""),
     )
     # THEN

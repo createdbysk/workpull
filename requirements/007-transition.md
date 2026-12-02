@@ -13,9 +13,9 @@ that state has capacity.
   requirement 004. The system moves a ticket from the
   wait state for the next state. If the next state is at
   its limit, the ticket stays in the wait state.
-- WIP limits are provided by describe, for each
-  non-terminal state. Terminal states are not listed
-  in wip_limits; they are unlimited by definition.
+- WIP limits are provided by describe, one per state.
+  A terminal state is listed in wip_limits like any
+  other state; unlimited is `inf`.
 - Done is infinite. Done is not a working state, it is
   proof of doneness. In reality it could be just trash,
   except humans want that proof. A ticket closes at Done,

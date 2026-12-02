@@ -33,9 +33,9 @@ CONFIG = (
     '"In Progress" = "Done"\n'
     "\n"
     "[wip_limits]\n"
-    "Backlog = {work = inf, wait = inf}\n"
-    '"In Progress" = {work = 1, wait = inf}\n'
-    "Done = {work = inf, wait = inf}\n"
+    "Backlog = inf\n"
+    '"In Progress" = 1\n'
+    "Done = inf\n"
 )
 
 
@@ -55,14 +55,14 @@ CONFIG_LANES = (
     '"In Progress" = "Done"\n'
     "\n"
     "[wip_limits]\n"
-    "Backlog = {work = inf, wait = inf}\n"
-    '"In Progress" = {work = 3, wait = 3}\n'
-    "Done = {work = inf, wait = inf}\n"
+    "Backlog = inf\n"
+    '"In Progress" = 3\n'
+    "Done = inf\n"
     "\n"
     "[lane_limits]\n"
-    "Bug = {work = 1, wait = 1}\n"
-    "Feature = {work = 1, wait = 1}\n"
-    "Unsorted = {work = 1, wait = 1}\n"
+    "Bug = 1\n"
+    "Feature = 1\n"
+    "Unsorted = 1\n"
 )
 
 
@@ -231,9 +231,9 @@ def test_component_end_to_end_flow(
         '"In Progress" = "Done"\n'
         "\n"
         "[wip_limits]\n"
-        '"Backlog" = {work = inf, wait = inf}\n'
-        '"In Progress" = {work = 1, wait = inf}\n'
-        '"Done" = {work = inf, wait = inf}'
+        '"Backlog" = inf\n'
+        '"In Progress" = 1\n'
+        '"Done" = inf'
     )
     assert adopt_one.exception is None
     assert adopt_one.output.strip() == "1"
@@ -254,7 +254,7 @@ def test_component_end_to_end_flow(
     assert waiting_state.exception is None
     assert waiting_state.output.strip() == "In Progress"
     assert full_count.exception is None
-    assert full_count.output.strip() == "wait = 1\nwork = 1"
+    assert full_count.output.strip() == "count = 1"
     assert done_claim.exception is None
     assert tomllib.loads(done_claim.output)["ticket"] == "1"
     assert done_move.exception is None
@@ -262,13 +262,13 @@ def test_component_end_to_end_flow(
     assert pulled_state.exception is None
     assert pulled_state.output.strip() == "In Progress"
     assert pulled_count.exception is None
-    assert pulled_count.output.strip() == "wait = 0\nwork = 1"
+    assert pulled_count.output.strip() == "count = 1"
     assert discard_claim.exception is None
     assert tomllib.loads(discard_claim.output)["ticket"] == "2"
     assert discard.exception is None
     assert discard.output.strip() == "2"
     assert empty_count.exception is None
-    assert empty_count.output.strip() == "wait = 0\nwork = 0"
+    assert empty_count.output.strip() == "count = 0"
     assert discarded_state.exit_code == 1
     assert discarded_state.output.strip() == ""
 
@@ -339,7 +339,7 @@ def test_component_adopt_in_progress_issue_enters_matching_state(
     assert state_two.exception is None
     assert state_two.output.strip() == "In Progress"
     assert count.exception is None
-    assert count.output.strip() == "wait = 0\nwork = 1"
+    assert count.output.strip() == "count = 1"
     assert claim.exception is None
     assert tomllib.loads(claim.output)["ticket"] == "2"
     assert backlog_claim.exception is None
@@ -382,11 +382,9 @@ def test_component_adopt_in_progress_refused_when_state_full(
         claim = runner.invoke(cli, ["claim-ticket", "In Progress"], env=env, obj={})
     # THEN
     assert adopt_two.exit_code == 2
-    assert adopt_two.output.strip() == (
-        "adopt refused: 'In Progress' is at its work limit"
-    )
+    assert adopt_two.output.strip() == ("adopt refused: 'In Progress' is at its limit")
     assert count.exception is None
-    assert count.output.strip() == "wait = 0\nwork = 1"
+    assert count.output.strip() == "count = 1"
     assert claim.exception is None
     assert tomllib.loads(claim.output)["ticket"] == "1"
 
@@ -421,7 +419,7 @@ def test_component_pull_moves_waiting_ticket_into_open_slot(
     assert state.exception is None
     assert state.output.strip() == "In Progress"
     assert count.exception is None
-    assert count.output.strip() == "wait = 0\nwork = 1"
+    assert count.output.strip() == "count = 1"
 
 
 def test_component_swimlane_flow(
@@ -499,14 +497,14 @@ def test_component_swimlane_flow(
         '"In Progress" = "Done"\n'
         "\n"
         "[wip_limits]\n"
-        '"Backlog" = {work = inf, wait = inf}\n'
-        '"In Progress" = {work = 3, wait = 3}\n'
-        '"Done" = {work = inf, wait = inf}\n'
+        '"Backlog" = inf\n'
+        '"In Progress" = 3\n'
+        '"Done" = inf\n'
         "\n"
         "[lane_limits]\n"
-        '"Bug" = {work = 1, wait = 1}\n'
-        '"Feature" = {work = 1, wait = 1}\n'
-        '"Unsorted" = {work = 1, wait = 1}'
+        '"Bug" = 1\n'
+        '"Feature" = 1\n'
+        '"Unsorted" = 1'
     )
     assert first_blocked.exit_code == 2
     assert first_blocked.output.strip() == (
@@ -525,16 +523,11 @@ def test_component_swimlane_flow(
     assert third_move.exception is None
     assert third_move.output.strip() == "3"
     assert fourth_lane.exception is None
-    assert fourth_move.exit_code == 2
-    assert fourth_move.output.strip() == (
-        "transition is not allowed: lane 'Bug' is at its wait limit"
-    )
+    assert fourth_move.exception is None
+    assert fourth_move.output.strip() == "4"
     assert count.exception is None
     assert count.output.strip() == (
-        "wait = 1\nwork = 2\n"
-        'lanes = {"Bug" = {work = 1, wait = 1}, '
-        '"Feature" = {work = 1, wait = 0}, '
-        '"Unsorted" = {work = 0, wait = 0}}'
+        "count = 2\n" 'lanes = {"Bug" = 1, ' '"Feature" = 1, ' '"Unsorted" = 0}'
     )
     assert started_lane.exit_code == 2
     assert started_lane.output.strip() == (
@@ -551,7 +544,7 @@ def test_component_swimlane_flow(
 
 class WaitingSetLaneCase(NamedTuple):
     case_name: str
-    destination_bug_work_full: bool
+    destination_bug_full: bool
     expected_count_output: str
     expected_exit_code: int
     expected_output: str
@@ -566,29 +559,23 @@ def _waiting_set_lane_case_id(case: WaitingSetLaneCase) -> str:
     "case",
     [
         WaitingSetLaneCase(
-            case_name="destination_lane_work_full_refuses",
-            destination_bug_work_full=True,
+            case_name="destination_lane_full_refuses",
+            destination_bug_full=True,
             expected_count_output=(
-                "wait = 1\nwork = 1\n"
-                'lanes = {"Bug" = {work = 1, wait = 0}, '
-                '"Feature" = {work = 0, wait = 1}, '
-                '"Unsorted" = {work = 0, wait = 0}}'
+                "count = 1\n" 'lanes = {"Bug" = 1, ' '"Feature" = 0, ' '"Unsorted" = 0}'
             ),
             expected_exit_code=2,
-            expected_output="set-lane refused: lane 'Bug' is at its work limit",
+            expected_output="set-lane refused: lane 'Bug' is at its limit",
             expected_waiting_labels=[
                 "workpull:Backlog",
                 "workpull-lane:Feature",
             ],
         ),
         WaitingSetLaneCase(
-            case_name="destination_lane_work_room_allows",
-            destination_bug_work_full=False,
+            case_name="destination_lane_room_allows",
+            destination_bug_full=False,
             expected_count_output=(
-                "wait = 1\nwork = 0\n"
-                'lanes = {"Bug" = {work = 0, wait = 0}, '
-                '"Feature" = {work = 0, wait = 1}, '
-                '"Unsorted" = {work = 0, wait = 0}}'
+                "count = 0\n" 'lanes = {"Bug" = 0, ' '"Feature" = 0, ' '"Unsorted" = 0}'
             ),
             expected_exit_code=0,
             expected_output="3",
@@ -623,7 +610,7 @@ def test_component_waiting_ticket_set_lane_checked_against_lane_total(
             labels=("workpull:Backlog", "workpull-lane:Feature"),
         )
     ]
-    if case.destination_bug_work_full:
+    if case.destination_bug_full:
         working_body = (
             "Working issue\n"
             "\n"

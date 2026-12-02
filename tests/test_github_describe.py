@@ -14,7 +14,7 @@ import sys
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
-from typing import NamedTuple, TypedDict
+from typing import TypedDict
 
 import pytest
 from click.testing import CliRunner, Result
@@ -30,15 +30,10 @@ HookCommand = Callable[[str], str]
 
 
 # A WIP limit is a positive int, or inf, the only float allowed.
-class WipLimits(NamedTuple):
-    work: int | float
-    wait: int | float
-
-
 class View(TypedDict):
     states: list[str]
     transitions: dict[str, str]
-    wip_limits: dict[str, WipLimits]
+    wip_limits: dict[str, int | float]
 
 
 class Outcome(TypedDict, total=False):
@@ -53,10 +48,7 @@ def parse_view(text: str) -> View:
     return View(
         states=parsed["states"],
         transitions=parsed["transitions"],
-        wip_limits={
-            state: WipLimits(work=limits["work"], wait=limits["wait"])
-            for state, limits in parsed["wip_limits"].items()
-        },
+        wip_limits={state: limit for state, limit in parsed["wip_limits"].items()},
     )
 
 
@@ -77,8 +69,8 @@ def test_cli_via_github_adapter(run_cli: RunCli, hook_command: HookCommand) -> N
             "states": ["Open", "Closed"],
             "transitions": {"Open": "Closed"},
             "wip_limits": {
-                "Open": WipLimits(work=float("inf"), wait=3),
-                "Closed": WipLimits(work=float("inf"), wait=float("inf")),
+                "Open": float("inf"),
+                "Closed": float("inf"),
             },
         },
     }
@@ -102,8 +94,8 @@ def test_adapter_direct_output_is_exact() -> None:
             "states": ["Open", "Closed"],
             "transitions": {"Open": "Closed"},
             "wip_limits": {
-                "Open": WipLimits(work=float("inf"), wait=3),
-                "Closed": WipLimits(work=float("inf"), wait=float("inf")),
+                "Open": float("inf"),
+                "Closed": float("inf"),
             },
         },
         "output_contains": False,

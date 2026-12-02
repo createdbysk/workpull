@@ -40,9 +40,9 @@ CONFIG = (
     '"In Progress" = "Done"\n'
     "\n"
     "[wip_limits]\n"
-    "Backlog = {work = inf, wait = inf}\n"
-    '"In Progress" = {work = 1, wait = inf}\n'
-    "Done = {work = inf, wait = inf}\n"
+    "Backlog = inf\n"
+    '"In Progress" = 1\n'
+    "Done = inf\n"
 )
 
 
@@ -318,7 +318,7 @@ def test_adopt_in_progress_issue_enters_label_state() -> None:
     )
     assert backend.get_state(store, "2") == "In Progress"
     assert backend.count_state(store, "In Progress") == backend.StateCount(
-        wait=0, work=1, lanes=()
+        count=1, lanes=()
     )
     claim = backend.claim_ticket(store, "In Progress")
     assert claim.ticket == "2"
@@ -422,7 +422,7 @@ def test_count_and_get_state_of_label_only_issue() -> None:
     # WHEN / THEN
     assert backend.get_state(store, "1") == "In Progress"
     assert backend.count_state(store, "In Progress") == backend.StateCount(
-        wait=0, work=0, lanes=()
+        count=0, lanes=()
     )
 
 
@@ -629,10 +629,10 @@ def test_transition_writes_waiting_for_and_ends_claim() -> None:
     assert issue.labels == ("workpull:Backlog",)
     assert backend.get_state(store, "1") == "In Progress"
     assert backend.count_state(store, "Backlog") == backend.StateCount(
-        wait=0, work=1, lanes=()
+        count=1, lanes=()
     )
     assert backend.count_state(store, "In Progress") == backend.StateCount(
-        wait=1, work=0, lanes=()
+        count=0, lanes=()
     )
 
 
@@ -654,7 +654,7 @@ def test_system_move_swaps_label_and_clears_waiting() -> None:
     )
     assert backend.get_state(store, "1") == "In Progress"
     assert backend.count_state(store, "In Progress") == backend.StateCount(
-        wait=0, work=1, lanes=()
+        count=1, lanes=()
     )
 
 
@@ -695,7 +695,7 @@ def test_discard_removes_record_and_label_together() -> None:
     assert issue.labels == ()
     assert issue.body == "Body of 1"
     assert backend.count_state(store, "Backlog") == backend.StateCount(
-        wait=0, work=0, lanes=()
+        count=0, lanes=()
     )
     with pytest.raises(backend.AdapterFailure):
         backend.get_state(store, "1")
@@ -1154,7 +1154,7 @@ def test_http_closed_adopted_issue_drops_out_of_list_operations() -> None:
     # WHEN / THEN
     assert store.get_issue("4") is not None
     assert backend.count_state(store, "Backlog") == backend.StateCount(
-        wait=0, work=0, lanes=()
+        count=0, lanes=()
     )
     assert backend.list_waiting(store, "In Progress") == ()
     with pytest.raises(backend.AdapterFailure):
@@ -1203,7 +1203,7 @@ def test_run_hooks_against_file_store(
     # THEN
     assert describe == (0, CONFIG)
     assert adopt == (0, "1\n")
-    assert count == (0, "wait = 0\nwork = 1\n")
+    assert count == (0, "count = 1\n")
     assert claim_code == 0
     assert claim["ticket"] == "1"
     assert claim["token"] != ""
@@ -1305,13 +1305,13 @@ CONFIG_LANES = (
     '"In Progress" = "Done"\n'
     "\n"
     "[wip_limits]\n"
-    "Backlog = {work = inf, wait = inf}\n"
-    '"In Progress" = {work = 3, wait = 2}\n'
-    "Done = {work = inf, wait = inf}\n"
+    "Backlog = inf\n"
+    '"In Progress" = 3\n'
+    "Done = inf\n"
     "\n"
     "[lane_limits]\n"
-    "Bug = {work = 1, wait = 1}\n"
-    "Feature = {work = 2, wait = 1}\n"
+    "Bug = 1\n"
+    "Feature = 2\n"
 )
 
 CONFIG_LANES_NO_DEFAULT = CONFIG_LANES.replace('default_lane = "Feature"\n', "")
@@ -1453,19 +1453,17 @@ def test_count_groups_by_lane_with_default_for_unlabeled() -> None:
     )
     # WHEN / THEN
     assert backend.count_state(store, "In Progress") == backend.StateCount(
-        wait=1,
-        work=4,
+        count=4,
         lanes=(
-            backend.LaneCount(lane="Bug", wait=1, work=1),
-            backend.LaneCount(lane="Feature", wait=0, work=2),
+            backend.LaneCount(lane="Bug", count=1),
+            backend.LaneCount(lane="Feature", count=2),
         ),
     )
     assert backend.count_state(store, "Backlog") == backend.StateCount(
-        wait=0,
-        work=1,
+        count=1,
         lanes=(
-            backend.LaneCount(lane="Bug", wait=0, work=1),
-            backend.LaneCount(lane="Feature", wait=0, work=0),
+            backend.LaneCount(lane="Bug", count=1),
+            backend.LaneCount(lane="Feature", count=0),
         ),
     )
 
@@ -1476,7 +1474,7 @@ def test_count_lane_free_config_has_no_breakdown() -> None:
     backend.adopt_ticket(store, "1", None)
     # WHEN / THEN
     assert backend.count_state(store, "Backlog") == backend.StateCount(
-        wait=0, work=1, lanes=()
+        count=1, lanes=()
     )
 
 
@@ -1706,17 +1704,13 @@ def test_run_lane_hooks_against_file_store(
     assert lane_before == (0, "Feature\n")
     assert count_before == (
         0,
-        "wait = 0\nwork = 1\n"
-        'lanes = {"Bug" = {work = 0, wait = 0}, '
-        '"Feature" = {work = 1, wait = 0}}\n',
+        "count = 1\n" 'lanes = {"Bug" = 0, ' '"Feature" = 1}\n',
     )
     assert set_lane == (0, "1\n")
     assert lane_after == (0, "Bug\n")
     assert count_after == (
         0,
-        "wait = 0\nwork = 1\n"
-        'lanes = {"Bug" = {work = 1, wait = 0}, '
-        '"Feature" = {work = 0, wait = 0}}\n',
+        "count = 1\n" 'lanes = {"Bug" = 1, ' '"Feature" = 0}\n',
     )
 
 

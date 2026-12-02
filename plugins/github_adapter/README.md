@@ -10,12 +10,11 @@ environment exactly like any other backend's hooks.
 
 Write `workpull.toml` at the target repository root, in
 the describe shape: `states` in workflow order,
-`[transitions]`, and `[wip_limits]` with exactly `work`
-and `wait` per state. To partition tickets into
+`[transitions]`, and `[wip_limits]` with one limit
+per state. To partition tickets into
 swimlanes, add a global `swimlanes` list, an optional
 `default_lane` naming one declared lane, and a
-`[lane_limits]` table with one `work` and `wait`
-limit per lane. The
+`[lane_limits]` table with one limit per lane. The
 describe hook reads that file through the GitHub API
 and prints it.
 

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Live GitHub adapter hook: count.
 
-Counts a state's tickets: work from the state labels,
-wait from the per-ticket records.
+Counts a state's tickets from the state labels.
 """
 
 import os
