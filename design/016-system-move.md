@@ -1,5 +1,9 @@
 # Design 016 — System move, piggybacked on transition
 
+Superseded in part by `design/023-three-substate-model.md`:
+the system move is triggered by finish, not
+transition, and pulls the predecessor's done tickets.
+
 ## Trigger
 
 - Transition is the only reliable trigger for the system

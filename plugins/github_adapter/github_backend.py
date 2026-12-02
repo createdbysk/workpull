@@ -19,7 +19,7 @@ set, the file is read from the default branch.
 
 Per-ticket data lives on the issue itself: the state
 is the workpull: label, and the priority key, the
-waiting-for state, and the claim token's SHA-256 hash
+finished flag, and the claim token's SHA-256 hash
 live in the marked TOML block in the issue body. The
 plaintext token is returned once, by the claim hook,
 and is never stored.
@@ -62,7 +62,7 @@ class Issue(NamedTuple):
 
 class Record(NamedTuple):
     key: str
-    waiting_for: str | None
+    finished: bool
     token_hash: str | None
 
 
@@ -295,19 +295,19 @@ def parse_record(body: str) -> Record | None:
     key = data.get("key")
     if not isinstance(key, str):
         raise AdapterFailure("malformed workpull record")
-    waiting_for = data.get("waiting_for")
-    if waiting_for is not None and not isinstance(waiting_for, str):
+    finished = data.get("finished", False)
+    if not isinstance(finished, bool):
         raise AdapterFailure("malformed workpull record")
     token_hash = data.get("token_hash")
     if token_hash is not None and not isinstance(token_hash, str):
         raise AdapterFailure("malformed workpull record")
-    return Record(key=key, waiting_for=waiting_for, token_hash=token_hash)
+    return Record(key=key, finished=finished, token_hash=token_hash)
 
 
 def _record_block(record: Record) -> str:
     lines = [f'key = "{record.key}"']
-    if record.waiting_for is not None:
-        lines.append(f'waiting_for = "{record.waiting_for}"')
+    if record.finished:
+        lines.append("finished = true")
     if record.token_hash is not None:
         lines.append(f'token_hash = "{record.token_hash}"')
     return RECORD_START + "\n```toml\n" + "\n".join(lines) + "\n```\n" + RECORD_END
@@ -375,6 +375,18 @@ def _default_lane(store: GithubStore) -> str | None:
     if not isinstance(default_lane, str):
         raise AdapterFailure("malformed workpull.toml")
     return default_lane
+
+
+def _transitions(store: GithubStore) -> dict[str, str]:
+    raw = _config_view(store).get("transitions")
+    if not isinstance(raw, dict):
+        raise AdapterFailure("malformed workpull.toml")
+    transitions: dict[str, str] = {}
+    for source, target in raw.items():
+        if not isinstance(source, str) or not isinstance(target, str):
+            raise AdapterFailure("malformed workpull.toml")
+        transitions[source] = target
+    return transitions
 
 
 def _key_to_fraction(key: str) -> Fraction:
@@ -479,7 +491,7 @@ def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
     adopted = _adopted(store)
     keys = [record.key for _, record in adopted]
     key = key_between(max(keys) if keys else None, None)
-    record = Record(key=key, waiting_for=None, token_hash=None)
+    record = Record(key=key, finished=False, token_hash=None)
     target_label = STATE_LABEL_PREFIX + target_state
     labels = (
         issue.labels if target_label in issue.labels else issue.labels + (target_label,)
@@ -495,7 +507,7 @@ def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
         ):
             spread_record = Record(
                 key=spread_key,
-                waiting_for=target_record.waiting_for,
+                finished=target_record.finished,
                 token_hash=target_record.token_hash,
             )
             if target.number == ticket:
@@ -563,7 +575,7 @@ def prioritize_ticket(store: GithubStore, ticket: str, after: str) -> str:
                 target,
                 Record(
                     key=spread_key,
-                    waiting_for=record.waiting_for,
+                    finished=record.finished,
                     token_hash=record.token_hash,
                 ),
             )
@@ -574,7 +586,7 @@ def prioritize_ticket(store: GithubStore, ticket: str, after: str) -> str:
         issue,
         Record(
             key=new_key,
-            waiting_for=record.waiting_for,
+            finished=record.finished,
             token_hash=record.token_hash,
         ),
     )
@@ -585,9 +597,7 @@ def claim_ticket(store: GithubStore, state: str) -> Claim:
     candidates = [
         (issue, record)
         for issue, record in _adopted(store)
-        if state_of(issue) == state
-        and record.waiting_for is None
-        and record.token_hash is None
+        if state_of(issue) == state and record.token_hash is None
     ]
     if not candidates:
         raise AdapterFailure(f"no claimable ticket in state: {state}")
@@ -599,33 +609,48 @@ def claim_ticket(store: GithubStore, state: str) -> Claim:
         issue,
         Record(
             key=record.key,
-            waiting_for=record.waiting_for,
+            finished=record.finished,
             token_hash=_token_hash(token),
         ),
     )
     return Claim(ticket=issue.number, token=token)
 
 
-def release_ticket(store: GithubStore, ticket: str, token: str) -> str:
+def stop_ticket(store: GithubStore, ticket: str, token: str) -> str:
     issue = _require_issue(store, ticket)
     record = _validate_token(issue, token)
+    if record.finished:
+        raise AdapterFailure(f"ticket is not in work: {ticket}")
     _save_record(
         store,
         issue,
-        Record(key=record.key, waiting_for=record.waiting_for, token_hash=None),
+        Record(key=record.key, finished=False, token_hash=None),
     )
     return ticket
 
 
-def transition_ticket(
-    store: GithubStore, ticket: str, to_state: str, token: str
-) -> str:
+def finish_ticket(store: GithubStore, ticket: str, token: str) -> str:
     issue = _require_issue(store, ticket)
     record = _validate_token(issue, token)
+    if record.finished:
+        raise AdapterFailure(f"ticket is not in work: {ticket}")
     _save_record(
         store,
         issue,
-        Record(key=record.key, waiting_for=to_state, token_hash=None),
+        Record(key=record.key, finished=True, token_hash=None),
+    )
+    return ticket
+
+
+def continue_ticket(store: GithubStore, ticket: str, token: str) -> str:
+    issue = _require_issue(store, ticket)
+    record = _validate_token(issue, token)
+    if not record.finished:
+        raise AdapterFailure(f"ticket is not done: {ticket}")
+    _save_record(
+        store,
+        issue,
+        Record(key=record.key, finished=False, token_hash=record.token_hash),
     )
     return ticket
 
@@ -694,27 +719,27 @@ def get_state(store: GithubStore, ticket: str) -> str:
     state = state_of(issue)
     if state is None:
         raise AdapterFailure(f"ticket is not adopted: {ticket}")
-    record = parse_record(issue.body)
-    if record is not None and record.waiting_for is not None:
-        return record.waiting_for
     return state
 
 
-def list_waiting(store: GithubStore, state: str) -> tuple[str, ...]:
-    waiting = [
+def list_done(store: GithubStore, state: str) -> tuple[str, ...]:
+    done = [
         (issue, record)
         for issue, record in _adopted(store)
-        if record.waiting_for == state
+        if state_of(issue) == state and record.finished and record.token_hash is None
     ]
-    waiting.sort(key=lambda pair: pair[1].key)
-    return tuple(issue.number for issue, _ in waiting)
+    done.sort(key=lambda pair: pair[1].key)
+    return tuple(issue.number for issue, _ in done)
 
 
 def system_move(store: GithubStore, ticket: str, to_state: str) -> str:
     issue = _require_issue(store, ticket)
     record = _require_record(issue)
-    if record.waiting_for != to_state:
-        raise AdapterFailure(f"ticket is not waiting for: {to_state}")
+    if not record.finished or record.token_hash is not None:
+        raise AdapterFailure(f"ticket is not done and unclaimed: {ticket}")
+    current_state = state_of(issue)
+    if current_state is None or _transitions(store).get(current_state) != to_state:
+        raise AdapterFailure(f"ticket cannot move to: {to_state}")
     labels = tuple(
         STATE_LABEL_PREFIX + to_state if label.startswith(STATE_LABEL_PREFIX) else label
         for label in issue.labels
@@ -724,7 +749,7 @@ def system_move(store: GithubStore, ticket: str, to_state: str) -> str:
             number=issue.number,
             body=render_body(
                 issue.body,
-                Record(key=record.key, waiting_for=None, token_hash=record.token_hash),
+                Record(key=record.key, finished=False, token_hash=record.token_hash),
             ),
             labels=labels,
         )
@@ -773,22 +798,29 @@ def run_claim_ticket(env: Mapping[str, str]) -> tuple[int, str]:
         return (1, "")
 
 
-def run_release(env: Mapping[str, str]) -> tuple[int, str]:
+def run_stop(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         ticket = _require_env(env, "WORKPULL_TICKET")
         token = _require_env(env, "WORKPULL_TOKEN")
-        return (0, release_ticket(store_from_env(env), ticket, token) + "\n")
+        return (0, stop_ticket(store_from_env(env), ticket, token) + "\n")
     except AdapterFailure:
         return (1, "")
 
 
-def run_transition(env: Mapping[str, str]) -> tuple[int, str]:
+def run_finish(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         ticket = _require_env(env, "WORKPULL_TICKET")
-        to_state = _require_env(env, "WORKPULL_TO_STATE")
         token = _require_env(env, "WORKPULL_TOKEN")
-        result = transition_ticket(store_from_env(env), ticket, to_state, token)
-        return (0, result + "\n")
+        return (0, finish_ticket(store_from_env(env), ticket, token) + "\n")
+    except AdapterFailure:
+        return (1, "")
+
+
+def run_continue(env: Mapping[str, str]) -> tuple[int, str]:
+    try:
+        ticket = _require_env(env, "WORKPULL_TICKET")
+        token = _require_env(env, "WORKPULL_TOKEN")
+        return (0, continue_ticket(store_from_env(env), ticket, token) + "\n")
     except AdapterFailure:
         return (1, "")
 
@@ -843,10 +875,10 @@ def run_get_state(env: Mapping[str, str]) -> tuple[int, str]:
         return (1, "")
 
 
-def run_list_waiting(env: Mapping[str, str]) -> tuple[int, str]:
+def run_list_done(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         state = _require_env(env, "WORKPULL_STATE")
-        tickets = list_waiting(store_from_env(env), state)
+        tickets = list_done(store_from_env(env), state)
         names = ", ".join(f'"{ticket}"' for ticket in tickets)
         return (0, f"tickets = [{names}]\n")
     except AdapterFailure:

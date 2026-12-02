@@ -1,5 +1,8 @@
 # Design 010 — Release
 
+Superseded by `design/023-three-substate-model.md`:
+release is replaced by stop.
+
 ## Command
 
 - `release <ticket> <token>`

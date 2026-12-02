@@ -1,5 +1,9 @@
 # Requirement 004 — Pull
 
+Superseded in part by `design/023-three-substate-model.md`:
+the wait-state mechanics below are replaced by the
+three-substate model; the pull principle stands.
+
 ## Requirement
 
 Work is pulled by a state, not by a worker. A state pulls

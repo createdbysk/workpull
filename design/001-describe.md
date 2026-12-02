@@ -1,5 +1,9 @@
 # Design 001 — Describe
 
+Superseded in part by `design/023-three-substate-model.md`:
+the `wip_limits` pair shape and its validation are
+replaced by one value per state.
+
 ## Hook interface
 
 - The describe hook is an environment variable, not a CLI parameter:

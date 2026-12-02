@@ -1,5 +1,10 @@
 # Design 019 — Pull command
 
+Superseded in part by `design/023-three-substate-model.md`:
+the sweep pulls from the predecessor's done into
+wait, gated by the state total against the single
+limit.
+
 ## Command
 
 - `pull`

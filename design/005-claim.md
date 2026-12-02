@@ -1,5 +1,9 @@
 # Design 005 — Claim ticket
 
+Superseded in part by `design/023-three-substate-model.md`:
+claim now picks among wait and done tickets; the
+lock itself is unchanged.
+
 ## Hook interface
 
 - The claim ticket hook is an environment variable, not a

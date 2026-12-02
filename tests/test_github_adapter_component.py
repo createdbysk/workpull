@@ -71,12 +71,13 @@ class AdapterHooks(NamedTuple):
     adopt: str
     prioritize: str
     claim_ticket: str
-    release: str
-    transition: str
+    stop: str
+    finish: str
+    continue_ticket: str
     discard: str
     count: str
     get_state: str
-    list_waiting: str
+    list_done: str
     system_move: str
     get_lane: str
     set_lane: str
@@ -127,12 +128,13 @@ def adapter_hooks(hook_command: HookCommand) -> AdapterHooks:
         adopt=hook("adopt.py"),
         prioritize=hook("prioritize.py"),
         claim_ticket=hook("claim_ticket.py"),
-        release=hook("release.py"),
-        transition=hook("transition.py"),
+        stop=hook("stop.py"),
+        finish=hook("finish.py"),
+        continue_ticket=hook("continue.py"),
         discard=hook("discard.py"),
         count=hook("count.py"),
         get_state=hook("get_state.py"),
-        list_waiting=hook("list_waiting.py"),
+        list_done=hook("list_done.py"),
         system_move=hook("system_move.py"),
         get_lane=hook("get_lane.py"),
         set_lane=hook("set_lane.py"),
@@ -150,12 +152,13 @@ def adapter_env(hooks: AdapterHooks) -> dict[str, str]:
     env["ADOPT_HOOK"] = hooks.adopt
     env["PRIORITIZE_HOOK"] = hooks.prioritize
     env["CLAIM_TICKET_HOOK"] = hooks.claim_ticket
-    env["RELEASE_HOOK"] = hooks.release
-    env["TRANSITION_HOOK"] = hooks.transition
+    env["STOP_HOOK"] = hooks.stop
+    env["FINISH_HOOK"] = hooks.finish
+    env["CONTINUE_HOOK"] = hooks.continue_ticket
     env["DISCARD_HOOK"] = hooks.discard
     env["COUNT_HOOK"] = hooks.count
     env["GET_STATE_HOOK"] = hooks.get_state
-    env["LIST_WAITING_HOOK"] = hooks.list_waiting
+    env["LIST_DONE_HOOK"] = hooks.list_done
     env["SYSTEM_MOVE_HOOK"] = hooks.system_move
     env["GET_LANE_HOOK"] = hooks.get_lane
     env["SET_LANE_HOOK"] = hooks.set_lane
@@ -190,7 +193,7 @@ def test_component_end_to_end_flow(
         first_token = claim_token(first_claim.output)
         first_move = runner.invoke(
             cli,
-            ["transition", "1", "In Progress", first_token],
+            ["finish", "1", first_token],
             env=env,
             obj={},
         )
@@ -199,19 +202,17 @@ def test_component_end_to_end_flow(
         second_token = claim_token(second_claim.output)
         second_move = runner.invoke(
             cli,
-            ["transition", "2", "In Progress", second_token],
+            ["finish", "2", second_token],
             env=env,
             obj={},
         )
-        waiting_state = runner.invoke(cli, ["get-state", "2"], env=env, obj={})
+        done_state = runner.invoke(cli, ["get-state", "2"], env=env, obj={})
         full_count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
         done_claim = runner.invoke(
             cli, ["claim-ticket", "In Progress"], env=env, obj={}
         )
         done_token = claim_token(done_claim.output)
-        done_move = runner.invoke(
-            cli, ["transition", "1", "Done", done_token], env=env, obj={}
-        )
+        done_move = runner.invoke(cli, ["finish", "1", done_token], env=env, obj={})
         pulled_state = runner.invoke(cli, ["get-state", "2"], env=env, obj={})
         pulled_count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
         discard_claim = runner.invoke(
@@ -251,8 +252,10 @@ def test_component_end_to_end_flow(
     assert tomllib.loads(second_claim.output)["ticket"] == "2"
     assert second_move.exception is None
     assert second_move.output.strip() == "2"
-    assert waiting_state.exception is None
-    assert waiting_state.output.strip() == "In Progress"
+    # Ticket 2 finished in Backlog while In Progress was
+    # full, so it stays done in Backlog until pulled.
+    assert done_state.exception is None
+    assert done_state.output.strip() == "Backlog"
     assert full_count.exception is None
     assert full_count.output.strip() == "count = 1"
     assert done_claim.exception is None
@@ -294,17 +297,17 @@ def test_component_prioritize_changes_claim_order(
         )
         claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
         token = claim_token(claim.output)
-        release = runner.invoke(cli, ["release", "2", token], env=env, obj={})
-        wrong_release = runner.invoke(cli, ["release", "2", token], env=env, obj={})
+        stop = runner.invoke(cli, ["stop", "2", token], env=env, obj={})
+        wrong_stop = runner.invoke(cli, ["stop", "2", token], env=env, obj={})
     # THEN
     assert prioritize.exception is None
     assert prioritize.output.strip() == "2"
     assert claim.exception is None
     assert tomllib.loads(claim.output)["ticket"] == "2"
-    assert release.exception is None
-    assert release.output.strip() == "2"
-    assert wrong_release.exit_code == 1
-    assert wrong_release.output.strip() == ""
+    assert stop.exception is None
+    assert stop.output.strip() == "2"
+    assert wrong_stop.exit_code == 1
+    assert wrong_stop.output.strip() == ""
 
 
 def test_component_adopt_in_progress_issue_enters_matching_state(
@@ -389,23 +392,23 @@ def test_component_adopt_in_progress_refused_when_state_full(
     assert tomllib.loads(claim.output)["ticket"] == "1"
 
 
-def test_component_pull_moves_waiting_ticket_into_open_slot(
+def test_component_pull_moves_done_ticket_into_open_slot(
     runner: CliRunner,
     isolated_filesystem: IsolatedFilesystem,
     hook_command: HookCommand,
 ) -> None:
     # GIVEN
-    waiting_body = (
-        "Waiting issue\n"
+    done_body = (
+        "Done issue\n"
         "\n"
         "<!-- workpull:record:start -->\n"
         "```toml\n"
         'key = "5"\n'
-        'waiting_for = "In Progress"\n'
+        "finished = true\n"
         "```\n"
         "<!-- workpull:record:end -->\n"
     )
-    issues = [FakeIssue(number="3", body=waiting_body, labels=("workpull:Backlog",))]
+    issues = [FakeIssue(number="3", body=done_body, labels=("workpull:Backlog",))]
     # WHEN
     with isolated_filesystem():
         write_github_state(issues)
@@ -444,38 +447,37 @@ def test_component_swimlane_flow(
         first_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
         first_token = claim_token(first_claim.output)
         first_blocked = runner.invoke(
-            cli, ["transition", "1", "In Progress", first_token], env=env, obj={}
+            cli, ["finish", "1", first_token], env=env, obj={}
         )
+        first_reclaim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
+        first_reclaim_token = claim_token(first_reclaim.output)
         first_lane = runner.invoke(
-            cli, ["set-lane", "1", "Bug", first_token], env=env, obj={}
+            cli, ["set-lane", "1", "Bug", first_reclaim_token], env=env, obj={}
+        )
+        first_continue = runner.invoke(
+            cli, ["continue", "1", first_reclaim_token], env=env, obj={}
         )
         first_move = runner.invoke(
-            cli, ["transition", "1", "In Progress", first_token], env=env, obj={}
+            cli, ["finish", "1", first_reclaim_token], env=env, obj={}
         )
         second_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
         second_token = claim_token(second_claim.output)
         second_lane = runner.invoke(
             cli, ["set-lane", "2", "Feature", second_token], env=env, obj={}
         )
-        second_move = runner.invoke(
-            cli, ["transition", "2", "In Progress", second_token], env=env, obj={}
-        )
+        second_move = runner.invoke(cli, ["finish", "2", second_token], env=env, obj={})
         third_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
         third_token = claim_token(third_claim.output)
         third_lane = runner.invoke(
             cli, ["set-lane", "3", "Bug", third_token], env=env, obj={}
-        )
-        third_move = runner.invoke(
-            cli, ["transition", "3", "In Progress", third_token], env=env, obj={}
         )
         fourth_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
         fourth_token = claim_token(fourth_claim.output)
         fourth_lane = runner.invoke(
             cli, ["set-lane", "4", "Bug", fourth_token], env=env, obj={}
         )
-        fourth_move = runner.invoke(
-            cli, ["transition", "4", "In Progress", fourth_token], env=env, obj={}
-        )
+        third_move = runner.invoke(cli, ["finish", "3", third_token], env=env, obj={})
+        fourth_move = runner.invoke(cli, ["finish", "4", fourth_token], env=env, obj={})
         count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
         started_claim = runner.invoke(
             cli, ["claim-ticket", "In Progress"], env=env, obj={}
@@ -506,12 +508,16 @@ def test_component_swimlane_flow(
         '"Feature" = 1\n'
         '"Unsorted" = 1'
     )
-    assert first_blocked.exit_code == 2
-    assert first_blocked.output.strip() == (
-        "transition is not allowed: ticket cannot start in the default lane"
-    )
+    # Finishing in the default lane succeeds; the ticket
+    # stays done in Backlog until it is re-laned and pulled.
+    assert first_blocked.exception is None
+    assert first_blocked.output.strip() == "1"
+    assert first_reclaim.exception is None
+    assert tomllib.loads(first_reclaim.output)["ticket"] == "1"
     assert first_lane.exception is None
     assert first_lane.output.strip() == "1"
+    assert first_continue.exception is None
+    assert first_continue.output.strip() == "1"
     assert first_move.exception is None
     assert first_move.output.strip() == "1"
     assert second_lane.exception is None
@@ -542,63 +548,57 @@ def test_component_swimlane_flow(
     assert labels_by_number["4"] == ["workpull:Backlog", "workpull-lane:Bug"]
 
 
-class WaitingSetLaneCase(NamedTuple):
+class DoneSetLaneCase(NamedTuple):
     case_name: str
     destination_bug_full: bool
     expected_count_output: str
-    expected_exit_code: int
-    expected_output: str
-    expected_waiting_labels: list[str]
+    expected_done_labels: list[str]
 
 
-def _waiting_set_lane_case_id(case: WaitingSetLaneCase) -> str:
+def _done_set_lane_case_id(case: DoneSetLaneCase) -> str:
     return case.case_name
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        WaitingSetLaneCase(
-            case_name="destination_lane_full_refuses",
+        DoneSetLaneCase(
+            case_name="destination_lane_full_still_allows",
             destination_bug_full=True,
             expected_count_output=(
                 "count = 1\n" 'lanes = {"Bug" = 1, ' '"Feature" = 0, ' '"Unsorted" = 0}'
             ),
-            expected_exit_code=2,
-            expected_output="set-lane refused: lane 'Bug' is at its limit",
-            expected_waiting_labels=[
-                "workpull:Backlog",
-                "workpull-lane:Feature",
-            ],
+            expected_done_labels=["workpull:Backlog", "workpull-lane:Bug"],
         ),
-        WaitingSetLaneCase(
+        DoneSetLaneCase(
             case_name="destination_lane_room_allows",
             destination_bug_full=False,
             expected_count_output=(
                 "count = 0\n" 'lanes = {"Bug" = 0, ' '"Feature" = 0, ' '"Unsorted" = 0}'
             ),
-            expected_exit_code=0,
-            expected_output="3",
-            expected_waiting_labels=["workpull:Backlog", "workpull-lane:Bug"],
+            expected_done_labels=["workpull:Backlog", "workpull-lane:Bug"],
         ),
     ],
-    ids=_waiting_set_lane_case_id,
+    ids=_done_set_lane_case_id,
 )
-def test_component_waiting_ticket_set_lane_checked_against_lane_total(
+def test_component_done_ticket_set_lane_not_checked_against_lane_total(
     runner: CliRunner,
     isolated_filesystem: IsolatedFilesystem,
     hook_command: HookCommand,
-    case: WaitingSetLaneCase,
+    case: DoneSetLaneCase,
 ) -> None:
     # GIVEN
+    # A done ticket in the first state has not started, so
+    # set-lane does not check the destination lane's total
+    # even when that lane is full in a working state.
     token_hash = hashlib.sha256(b"token-3").hexdigest()
-    waiting_body = (
-        "Waiting issue\n"
+    done_body = (
+        "Done issue\n"
         "\n"
         "<!-- workpull:record:start -->\n"
         "```toml\n"
         'key = "5"\n'
-        'waiting_for = "In Progress"\n'
+        "finished = true\n"
         f'token_hash = "{token_hash}"\n'
         "```\n"
         "<!-- workpull:record:end -->\n"
@@ -606,7 +606,7 @@ def test_component_waiting_ticket_set_lane_checked_against_lane_total(
     issues = [
         FakeIssue(
             number="3",
-            body=waiting_body,
+            body=done_body,
             labels=("workpull:Backlog", "workpull-lane:Feature"),
         )
     ]
@@ -631,20 +631,19 @@ def test_component_waiting_ticket_set_lane_checked_against_lane_total(
     with isolated_filesystem():
         write_lane_github_state(issues)
         env = adapter_env(adapter_hooks(hook_command))
-        waiting_state = runner.invoke(cli, ["get-state", "3"], env=env, obj={})
+        done_state = runner.invoke(cli, ["get-state", "3"], env=env, obj={})
         count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
         set_lane = runner.invoke(
             cli, ["set-lane", "3", "Bug", "token-3"], env=env, obj={}
         )
         stored = json.loads(Path("github_state.json").read_text())
     # THEN
-    assert waiting_state.exception is None
-    assert waiting_state.output.strip() == "In Progress"
+    assert done_state.exception is None
+    assert done_state.output.strip() == "Backlog"
     assert count.exception is None
     assert count.output.strip() == case.expected_count_output
-    if case.expected_exit_code == 0:
-        assert set_lane.exception is None
-    assert set_lane.exit_code == case.expected_exit_code
-    assert set_lane.output.strip() == case.expected_output
+    assert set_lane.exception is None
+    assert set_lane.exit_code == 0
+    assert set_lane.output.strip() == "3"
     labels_by_number = {issue["number"]: issue["labels"] for issue in stored["issues"]}
-    assert labels_by_number["3"] == case.expected_waiting_labels
+    assert labels_by_number["3"] == case.expected_done_labels

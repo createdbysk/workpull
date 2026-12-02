@@ -42,12 +42,13 @@ and `<path>` with this directory's path:
 - `ADOPT_HOOK="<python> <path>/adopt.py"`
 - `PRIORITIZE_HOOK="<python> <path>/prioritize.py"`
 - `CLAIM_TICKET_HOOK="<python> <path>/claim_ticket.py"`
-- `RELEASE_HOOK="<python> <path>/release.py"`
-- `TRANSITION_HOOK="<python> <path>/transition.py"`
+- `STOP_HOOK="<python> <path>/stop.py"`
+- `FINISH_HOOK="<python> <path>/finish.py"`
+- `CONTINUE_HOOK="<python> <path>/continue.py"`
 - `DISCARD_HOOK="<python> <path>/discard.py"`
 - `COUNT_HOOK="<python> <path>/count.py"`
 - `GET_STATE_HOOK="<python> <path>/get_state.py"`
-- `LIST_WAITING_HOOK="<python> <path>/list_waiting.py"`
+- `LIST_DONE_HOOK="<python> <path>/list_done.py"`
 - `SYSTEM_MOVE_HOOK="<python> <path>/system_move.py"`
 - `GET_LANE_HOOK="<python> <path>/get_lane.py"`
 - `SET_LANE_HOOK="<python> <path>/set_lane.py"`
@@ -80,23 +81,23 @@ sees them.
   for the counted state's per-lane breakdown,
   unlabeled issues under the default lane when one
   is configured. A ticket
-  cannot start in the default lane: Workpull refuses
-  a transition out of the first state, and an
-  in-progress adoption that would land in the
-  default lane, until the ticket is set-lane'd into
-  a named lane. Claim in the default lane stays
-  allowed.
+  cannot start in the default lane: Workpull never
+  pulls a default-lane ticket out of the first state,
+  and refuses an in-progress adoption that would land
+  in the default lane, until the ticket is set-lane'd
+  into a named lane. Claim and finish in the default
+  lane stay allowed.
 - The adapter neither opens nor closes issues. The
   terminal workflow state is a `workpull:` label like
   any other.
 - Everything else lives in one marked block in the
   issue body, between `<!-- workpull:record:start -->`
   and `<!-- workpull:record:end -->`: the priority
-  order key (`key`), the state the ticket waits for
-  (`waiting_for`, only while it waits), and the claim
-  token's hash (`token_hash`, only while it is
-  claimed). The adapter rewrites only that block; the
-  rest of the body is left as it is.
+  order key (`key`), the finished flag (`finished`,
+  only while the ticket is finished in its state),
+  and the claim token's hash (`token_hash`, only
+  while it is claimed). The adapter rewrites only
+  that block; the rest of the body is left as it is.
 - Priority keys are fractional order keys: decimal
   digit strings compared as fractions, never floats.
   A prioritize move computes the midpoint after the
@@ -112,13 +113,12 @@ sees them.
   work already in progress. An issue with both a
   label and a record is already adopted, and adopt
   fails for it. Workpull refuses an in-progress
-  adoption when the matching state is at its work
-  limit, when the issue's lane is at its work limit
-  for a working state, or when the issue would land
-  in the default lane, before the hook runs, so a
-  refused adoption writes nothing. Label an
-  in-progress issue with a named lane before
-  adopting it.
+  adoption when the matching state is at its limit,
+  when the issue's lane is at its limit for a working
+  state, or when the issue would land in the default
+  lane, before the hook runs, so a refused adoption
+  writes nothing. Label an in-progress issue with a
+  named lane before adopting it.
 - The claim token is generated at claim time and
   returned once, in the claim hook's output. Only its
   SHA-256 hash, in hex, is stored. A lost token cannot

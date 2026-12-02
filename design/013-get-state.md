@@ -1,5 +1,8 @@
 # Design 013 — Get State
 
+Superseded in part by `design/023-three-substate-model.md`:
+the waiting-for rule is removed.
+
 ## Command
 
 - `get-state <ticket>`

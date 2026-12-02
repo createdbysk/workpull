@@ -1,5 +1,9 @@
 # Design 022 — Swimlanes
 
+Superseded in part by `design/023-three-substate-model.md`:
+lane limits are one number, and lane totals count
+tickets in working states across sub-states.
+
 ## What a swimlane is
 
 - A swimlane is a named partition of tickets, declared

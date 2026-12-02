@@ -1,5 +1,9 @@
 # Design 011 — Transition
 
+Superseded by `design/023-three-substate-model.md`:
+transition is replaced by finish: no to-state, no
+wait-state entry, no capacity check.
+
 ## Command
 
 - `transition <ticket> <to-state> <token>`

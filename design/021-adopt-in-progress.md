@@ -1,5 +1,9 @@
 # Design 021 — Adopt a ticket already in progress
 
+Superseded in part by `design/023-three-substate-model.md`:
+adopt lands in wait, and the capacity gate compares
+the single limit.
+
 ## Command
 
 - `adopt <ticket>`
