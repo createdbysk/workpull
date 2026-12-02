@@ -1,5 +1,9 @@
 # Requirement 006 — Wait states
 
+Superseded by `design/023-three-substate-model.md`:
+wait is now a sub-state inside a state, not a state
+of its own.
+
 ## Requirement
 
 There are no colors and no signals on a ticket. A ticket

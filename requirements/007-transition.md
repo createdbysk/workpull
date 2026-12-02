@@ -1,5 +1,9 @@
 # Requirement 007 — Transition
 
+Superseded by `design/023-three-substate-model.md`:
+the transition command is removed; a worker finishes
+a ticket inside its state and movement is by pull only.
+
 ## Requirement
 
 A transition moves a ticket to the next state, only if

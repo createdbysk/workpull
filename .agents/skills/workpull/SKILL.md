@@ -16,12 +16,15 @@ defines its own states and transitions. Do not assume them.
   start finishing.
 - A claim gives exclusive access to an item. It does not
   move the item.
-- A transition moves an item to a later state in that
-  backend, only if that state is below its WIP limit.
-- Pull sweeps the whole board: it moves waiting work
+- Finish marks an item done inside its state. Movement
+  between states is by pull only: a state pulls finished
+  work from its predecessor while it is below its WIP
+  limit. Continue returns a finished item to work; stop
+  returns an item in work to wait.
+- Pull sweeps the whole board: it moves finished work
   into open slots, downstream first, until every state
-  is at its WIP limit or its wait is empty. It claims
-  nothing.
+  is at its WIP limit or its predecessor has no finished
+  work left. It claims nothing.
 - Work closer to done gets attention before work farther
   from done, even if the farther work had the higher
   original priority. Within a column, priority is top to
@@ -59,7 +62,7 @@ not load a document for a later step while you are on an earlier one.
 ## Current scope
 
 The available commands are describe, claim-ticket, adopt,
-prioritize, get-state, count, can-transition, transition,
-release, discard, pull, and set-lane. Do not use ready,
+prioritize, get-state, count, finish, continue, stop,
+discard, pull, and set-lane. Do not use ready,
 and do not invent its command, until its requirement,
 design, and implementation documents exist.

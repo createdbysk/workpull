@@ -1,5 +1,8 @@
 # Design 014 — Can Transition
 
+Superseded by `design/023-three-substate-model.md`:
+can-transition is removed, with no can-finish.
+
 ## Command
 
 - `can-transition <ticket> <to-state>`

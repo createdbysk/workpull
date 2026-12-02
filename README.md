@@ -7,10 +7,10 @@ states and transitions. Workpull never assumes them.
 ## Current scope
 
 The CLI has twelve commands: `describe`, `claim-ticket`,
-`adopt`, `prioritize`, `get-state`, `count`, `can-transition`,
-`transition`, `release`, `discard`, `pull`, and `set-lane`.
+`adopt`, `prioritize`, `get-state`, `count`, `finish`,
+`continue`, `stop`, `discard`, `pull`, and `set-lane`.
 `describe` returns a backend's states and transitions as
-TOML. `pull` sweeps the whole board, moving waiting tickets
+TOML. `pull` sweeps the whole board, moving finished tickets
 into open slots, downstream first. Do not invent commands
 beyond these.
 
@@ -85,7 +85,7 @@ and a `[wip_limits]` table with one entry per state:
 a positive integer for a finite limit, or `inf` for unlimited.
 It may also carry a `swimlanes` list, a `default_lane`, and
 a `[lane_limits]` table with one limit per lane;
-see `design/022-swimlanes.md`.
+see `design/023-three-substate-model.md`.
 State names use letters, digits, space, hyphen, or underscore
 only. A state with no outgoing transition is terminal.
 An empty transitions table means every state is terminal.

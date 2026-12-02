@@ -1,9 +1,7 @@
-"""workpull CLI: describe and claim-ticket.
+"""workpull CLI.
 
 Run a hook command from the environment, validate its TOML
-output, print a normalized view. Claim a single ticket in
-a state, printing the ticket id the hook returns. It knows
-no backend.
+output, print a normalized view. It knows no backend.
 
 What this code guarantees, and what it does not:
 - Hook commands are parsed with shlex.split and run with no shell.
@@ -409,22 +407,6 @@ def prioritize(ticket: str, after: str, run_hook_fn: RunHook) -> None:
     click.echo(ticket_id)
 
 
-def release(ticket: str, token: str, run_hook_fn: RunHook) -> None:
-    """Release a ticket's claim."""
-    hook = os.environ.get("RELEASE_HOOK")
-    if not hook:
-        click.echo("RELEASE_HOOK is not set", err=True)
-        raise click.exceptions.Exit(2)
-    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TOKEN": token})
-    if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
-    ticket_id = result.stdout.strip()
-    if not ticket_id:
-        click.echo("release hook returned no ticket id", err=True)
-        raise click.exceptions.Exit(2)
-    click.echo(ticket_id)
-
-
 def discard(ticket: str, token: str, run_hook_fn: RunHook) -> None:
     """Discard a ticket."""
     hook = os.environ.get("DISCARD_HOOK")
@@ -564,16 +546,6 @@ class StateCounts(NamedTuple):
     lanes: dict[str, int]
 
 
-class TransitionCheck(NamedTuple):
-    allowed: bool
-    view: dict[str, Any]
-    count: int
-    current_state: str
-    lane: str
-    lane_room: bool
-    refusal: str
-
-
 def _fetch_lane(ticket: str, view: dict[str, Any], run_hook_fn: RunHook) -> str | None:
     # Caller guarantees describe declares swimlanes: the
     # hook is called only then, so a lane-free backend
@@ -615,12 +587,6 @@ def _lane_totals(
     return totals
 
 
-def _predecessors(view: dict[str, Any], state: str) -> list[str]:
-    return [
-        source for source in view["states"] if view["transitions"].get(source) == state
-    ]
-
-
 def _fetch_counts(
     to_state: str, view: dict[str, Any], run_hook_fn: RunHook
 ) -> StateCounts:
@@ -643,88 +609,6 @@ def _fetch_counts(
     return StateCounts(count=counts["count"], lanes=counts.get("lanes", {}))
 
 
-def _check_transition(
-    ticket: str, to_state: str, run_hook_fn: RunHook
-) -> TransitionCheck:
-    current_state = _fetch_current_state(ticket, run_hook_fn)
-    view = _fetch_describe_view(run_hook_fn)
-    if to_state not in view["wip_limits"]:
-        return TransitionCheck(
-            allowed=False,
-            view=view,
-            count=0,
-            current_state=current_state,
-            lane="",
-            lane_room=True,
-            refusal="transition is not allowed",
-        )
-    counts = _fetch_counts(to_state, view, run_hook_fn)
-    reachable = view["transitions"].get(current_state) == to_state
-    if not reachable:
-        return TransitionCheck(
-            allowed=False,
-            view=view,
-            count=counts.count,
-            current_state=current_state,
-            lane="",
-            lane_room=True,
-            refusal="transition is not allowed",
-        )
-    lane = ""
-    lane_room = True
-    if "swimlanes" in view:
-        working_states = _working_states(view)
-        needs_lane = to_state in working_states or (
-            current_state == view["states"][0] and "default_lane" in view
-        )
-        if needs_lane:
-            reported_lane = _fetch_lane(ticket, view, run_hook_fn)
-            if reported_lane is None:
-                return TransitionCheck(
-                    allowed=False,
-                    view=view,
-                    count=counts.count,
-                    current_state=current_state,
-                    lane="",
-                    lane_room=True,
-                    refusal="transition is not allowed: ticket reports no lane",
-                )
-            lane = reported_lane
-            if current_state == view["states"][0] and lane == view.get("default_lane"):
-                return TransitionCheck(
-                    allowed=False,
-                    view=view,
-                    count=counts.count,
-                    current_state=current_state,
-                    lane=lane,
-                    lane_room=True,
-                    refusal=(
-                        "transition is not allowed: ticket cannot start in "
-                        "the default lane"
-                    ),
-                )
-            if to_state in working_states:
-                totals = _lane_totals(view, {to_state: counts}, run_hook_fn)
-                lane_room = current_state in working_states or (
-                    totals[lane] < view["lane_limits"][lane]
-                )
-    return TransitionCheck(
-        allowed=True,
-        view=view,
-        count=counts.count,
-        current_state=current_state,
-        lane=lane,
-        lane_room=lane_room,
-        refusal="",
-    )
-
-
-def can_transition(ticket: str, to_state: str, run_hook_fn: RunHook) -> None:
-    """Check whether a ticket can move to a state."""
-    check = _check_transition(ticket, to_state, run_hook_fn)
-    click.echo("true" if check.allowed else "false")
-
-
 def _system_move(ticket: str, to_state: str, run_hook_fn: RunHook) -> None:
     # Callers check capacity first, in the state and in
     # the ticket's lane; this only runs the hook.
@@ -742,8 +626,8 @@ def _system_move(ticket: str, to_state: str, run_hook_fn: RunHook) -> None:
         raise click.exceptions.Exit(2)
 
 
-def validate_list_waiting(waiting: dict[str, Any]) -> str | None:
-    """Validate a parsed list-waiting document. Returns an error string or None.
+def validate_list_done(done: dict[str, Any]) -> str | None:
+    """Validate a parsed list-done document. Returns an error string or None.
 
     Contract, for hook authors: exactly tickets, a list of
     non-empty strings, in priority order, first is highest.
@@ -751,154 +635,160 @@ def validate_list_waiting(waiting: dict[str, Any]) -> str | None:
     dict for every input, so no non-dict check is needed.
     """
     if (
-        set(waiting) != {"tickets"}
-        or not isinstance(waiting["tickets"], list)
-        or any(
-            not isinstance(ticket, str) or not ticket for ticket in waiting["tickets"]
-        )
+        set(done) != {"tickets"}
+        or not isinstance(done["tickets"], list)
+        or any(not isinstance(ticket, str) or not ticket for ticket in done["tickets"])
     ):
-        return "invalid list-waiting output: expected tickets"
+        return "invalid list-done output: expected tickets"
     return None
 
 
-def _fetch_waiting_tickets(state: str, run_hook_fn: RunHook) -> list[str]:
-    # Caller guarantees LIST_WAITING_HOOK is set: an unset
-    # hook means Event 10 is not configured, and the pull
-    # is skipped before this is called.
-    hook = os.environ["LIST_WAITING_HOOK"]
+def _fetch_done_tickets(state: str, run_hook_fn: RunHook) -> list[str]:
+    # Caller guarantees LIST_DONE_HOOK is set: an unset
+    # hook means the cascade and the sweep are not
+    # configured, and the pull is skipped before this
+    # is called.
+    hook = os.environ["LIST_DONE_HOOK"]
     result = run_hook_fn(hook, {"WORKPULL_STATE": state})
     if result.returncode != 0:
         raise click.exceptions.Exit(result.returncode)
     try:
-        waiting = tomllib.loads(result.stdout)
+        done = tomllib.loads(result.stdout)
     except tomllib.TOMLDecodeError as exc:
-        click.echo(f"list-waiting hook output is not valid TOML: {exc}", err=True)
+        click.echo(f"list-done hook output is not valid TOML: {exc}", err=True)
         raise click.exceptions.Exit(2)
-    error = validate_list_waiting(waiting)
+    error = validate_list_done(done)
     if error:
         click.echo(error, err=True)
         raise click.exceptions.Exit(2)
-    return waiting["tickets"]
-
-
-def _pull_one_waiting_ticket_into_opened_slot(
-    old_state: str, view: dict[str, Any], run_hook_fn: RunHook
-) -> str | None:
-    # No list hook means no pull is attempted, so a transition
-    # without Event 10 configured keeps its old behaviour.
-    if not os.environ.get("LIST_WAITING_HOOK"):
-        return None
-    counts = _fetch_counts(old_state, view, run_hook_fn)
-    limit = view["wip_limits"][old_state]
-    if not counts.count < limit:
-        return None
-    waiting = _fetch_waiting_tickets(old_state, run_hook_fn)
-    if not waiting:
-        return None
-    working_states = _working_states(view)
-    if "swimlanes" not in view or old_state not in working_states:
-        _system_move(waiting[0], old_state, run_hook_fn)
-        return waiting[0]
-    totals = _lane_totals(view, {old_state: counts}, run_hook_fn)
-    predecessors = _predecessors(view, old_state)
-    already_counted = bool(predecessors) and all(
-        predecessor in working_states for predecessor in predecessors
-    )
-    for candidate in waiting:
-        lane = _fetch_lane(candidate, view, run_hook_fn)
-        if lane is None:
-            continue
-        if already_counted or totals[lane] < view["lane_limits"][lane]:
-            _system_move(candidate, old_state, run_hook_fn)
-            return candidate
-    return None
-
-
-def _pull_waiting_tickets_backwards(
-    filled_state: str, view: dict[str, Any], run_hook_fn: RunHook
-) -> None:
-    # The loop cannot run away: a predecessor is always
-    # earlier in the states list, because describe only
-    # allows a transition to a later state, so the walk
-    # never revisits a state and ends at the first state.
-    # Each step also moves one waiting ticket out of wait,
-    # so the waiting tickets bound the steps too.
-    state = filled_state
-    while True:
-        pulled_ticket = _pull_one_waiting_ticket_into_opened_slot(
-            state, view, run_hook_fn
-        )
-        if pulled_ticket is None:
-            return
-        predecessor = _predecessor_state(state, view)
-        if predecessor is None:
-            return
-        state = predecessor
+    return done["tickets"]
 
 
 def _predecessor_state(state: str, view: dict[str, Any]) -> str | None:
-    # First predecessor in states order: two states can
-    # transition to the same target, and the choice is
-    # documented in design 016, not hidden in the code.
+    # The predecessor is the state whose transition target
+    # is this state. The linear invariant makes it unique;
+    # the first state has none. Behavior on a branching
+    # graph is undefined, so no choice is documented here.
     for source in view["states"]:
         if view["transitions"].get(source) == state:
             return source
     return None
 
 
-def transition(ticket: str, to_state: str, token: str, run_hook_fn: RunHook) -> None:
-    """Move a ticket to a wait state."""
-    check = _check_transition(ticket, to_state, run_hook_fn)
-    if not check.allowed:
-        click.echo(check.refusal, err=True)
-        raise click.exceptions.Exit(2)
-    hook = os.environ.get("TRANSITION_HOOK")
-    if not hook:
-        click.echo("TRANSITION_HOOK is not set", err=True)
-        raise click.exceptions.Exit(2)
-    result = run_hook_fn(
-        hook,
-        {
-            "WORKPULL_TICKET": ticket,
-            "WORKPULL_TO_STATE": to_state,
-            "WORKPULL_TOKEN": token,
-        },
-    )
-    if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
-    ticket_id = result.stdout.strip()
-    if not ticket_id:
-        click.echo("transition hook returned no ticket id", err=True)
-        raise click.exceptions.Exit(2)
-    limit = check.view["wip_limits"][to_state]
-    if check.count < limit and check.lane_room:
-        _system_move(ticket_id, to_state, run_hook_fn)
-    _pull_waiting_tickets_backwards(check.current_state, check.view, run_hook_fn)
-    click.echo(ticket_id)
+class PullMove(NamedTuple):
+    ticket: str
+    predecessor: str
+
+
+def _pull_one_done_ticket_into(
+    state: str, view: dict[str, Any], run_hook_fn: RunHook
+) -> PullMove | None:
+    # No list hook means no pull is attempted, so a finish
+    # without the cascade configured keeps its immediate
+    # pull only, and the sweep moves nothing.
+    if not os.environ.get("LIST_DONE_HOOK"):
+        return None
+    predecessor = _predecessor_state(state, view)
+    if predecessor is None:
+        return None
+    counts = _fetch_counts(state, view, run_hook_fn)
+    if not counts.count < view["wip_limits"][state]:
+        return None
+    done = _fetch_done_tickets(predecessor, run_hook_fn)
+    if not done:
+        return None
+    working_states = _working_states(view)
+    if "swimlanes" not in view or state not in working_states:
+        _system_move(done[0], state, run_hook_fn)
+        return PullMove(ticket=done[0], predecessor=predecessor)
+    predecessor_is_working = predecessor in working_states
+    totals: dict[str, int] | None = None
+    for candidate in done:
+        lane = _fetch_lane(candidate, view, run_hook_fn)
+        if lane is None:
+            continue
+        if predecessor == view["states"][0] and lane == view.get("default_lane"):
+            continue
+        if not predecessor_is_working:
+            if totals is None:
+                totals = _lane_totals(view, {state: counts}, run_hook_fn)
+            if not totals[lane] < view["lane_limits"][lane]:
+                continue
+        _system_move(candidate, state, run_hook_fn)
+        return PullMove(ticket=candidate, predecessor=predecessor)
+    return None
+
+
+def _pull_done_tickets_backwards(
+    opened_state: str, view: dict[str, Any], run_hook_fn: RunHook
+) -> None:
+    # The loop cannot run away: a predecessor is always
+    # earlier in the states list, because describe only
+    # allows a transition to a later state, so the walk
+    # never revisits a state and ends at the first state.
+    # Each step also moves one done ticket out of done,
+    # so the done tickets bound the steps too.
+    state = opened_state
+    move = _pull_one_done_ticket_into(state, view, run_hook_fn)
+    while move is not None:
+        state = move.predecessor
+        move = _pull_one_done_ticket_into(state, view, run_hook_fn)
+
+
+def _pull_finished_ticket(
+    ticket: str,
+    from_state: str,
+    to_state: str,
+    view: dict[str, Any],
+    run_hook_fn: RunHook,
+) -> bool:
+    # The immediate pull on finish: the ticket is known,
+    # so no list hook is needed. Capacity is a fresh
+    # count below the limit, and lane room when lanes
+    # gate the move: a pull into a terminal state
+    # fetches no lane, a pull within the working states
+    # needs no room, and a pull out of the first state
+    # needs room and never pulls a default-lane ticket.
+    counts = _fetch_counts(to_state, view, run_hook_fn)
+    if not counts.count < view["wip_limits"][to_state]:
+        return False
+    working_states = _working_states(view)
+    if "swimlanes" in view and to_state in working_states:
+        lane = _fetch_lane(ticket, view, run_hook_fn)
+        if lane is None:
+            return False
+        if from_state == view["states"][0] and lane == view.get("default_lane"):
+            return False
+        if from_state not in working_states:
+            totals = _lane_totals(view, {to_state: counts}, run_hook_fn)
+            if not totals[lane] < view["lane_limits"][lane]:
+                return False
+    _system_move(ticket, to_state, run_hook_fn)
+    return True
 
 
 def pull(run_hook_fn: RunHook) -> None:
-    """Pull waiting tickets into open slots."""
+    """Pull done tickets into open slots."""
     view = _fetch_describe_view(run_hook_fn)
     # Reverse describe order: a state is visited before
     # every state that can feed it, so a slot a pull
     # opens in an earlier state is filled when the
     # sweep reaches that state, in the same run. Each
     # state loops until its fresh count reaches its
-    # limit or its wait empties; the per-move
-    # step is the cascade's, unchanged.
+    # limit or its predecessor's done list empties;
+    # the per-move step is the cascade's, unchanged.
     for state in reversed(view["states"]):
         while True:
-            ticket = _pull_one_waiting_ticket_into_opened_slot(state, view, run_hook_fn)
-            if ticket is None:
+            move = _pull_one_done_ticket_into(state, view, run_hook_fn)
+            if move is None:
                 break
-            click.echo(ticket)
+            click.echo(move.ticket)
 
 
 @cli.command(name="pull")
 @click.pass_context
 def pull_command(ctx: click.Context) -> None:
-    """Pull waiting tickets into open slots."""
+    """Pull done tickets into open slots."""
     pull(ctx.obj["run_hook"])
 
 
@@ -927,15 +817,6 @@ def prioritize_command(ctx: click.Context, ticket: str, after: str) -> None:
     prioritize(ticket, after, ctx.obj["run_hook"])
 
 
-@cli.command(name="release")
-@click.argument("ticket")
-@click.argument("token")
-@click.pass_context
-def release_command(ctx: click.Context, ticket: str, token: str) -> None:
-    """Release a ticket's claim."""
-    release(ticket, token, ctx.obj["run_hook"])
-
-
 @cli.command(name="discard")
 @click.argument("ticket")
 @click.argument("token")
@@ -959,27 +840,6 @@ def count_command(ctx: click.Context, state: str) -> None:
 def get_state_command(ctx: click.Context, ticket: str) -> None:
     """Get a ticket's current state."""
     get_state(ticket, ctx.obj["run_hook"])
-
-
-@cli.command(name="can-transition")
-@click.argument("ticket")
-@click.argument("to_state")
-@click.pass_context
-def can_transition_command(ctx: click.Context, ticket: str, to_state: str) -> None:
-    """Check whether a ticket can move to a state."""
-    can_transition(ticket, to_state, ctx.obj["run_hook"])
-
-
-@cli.command(name="transition")
-@click.argument("ticket")
-@click.argument("to_state")
-@click.argument("token")
-@click.pass_context
-def transition_command(
-    ctx: click.Context, ticket: str, to_state: str, token: str
-) -> None:
-    """Move a ticket to a wait state."""
-    transition(ticket, to_state, token, ctx.obj["run_hook"])
 
 
 def set_lane(ticket: str, lane: str, token: str, run_hook_fn: RunHook) -> None:
@@ -1044,7 +904,25 @@ def set_lane_command(ctx: click.Context, ticket: str, lane: str, token: str) -> 
 
 def finish(ticket: str, token: str, run_hook_fn: RunHook) -> None:
     """Finish work on a ticket."""
-    raise NotImplementedError
+    current_state = _fetch_current_state(ticket, run_hook_fn)
+    view = _fetch_describe_view(run_hook_fn)
+    hook = os.environ.get("FINISH_HOOK")
+    if not hook:
+        click.echo("FINISH_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TOKEN": token})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    ticket_id = result.stdout.strip()
+    if not ticket_id:
+        click.echo("finish hook returned no ticket id", err=True)
+        raise click.exceptions.Exit(2)
+    next_state = view["transitions"].get(current_state)
+    if next_state is not None and _pull_finished_ticket(
+        ticket_id, current_state, next_state, view, run_hook_fn
+    ):
+        _pull_done_tickets_backwards(current_state, view, run_hook_fn)
+    click.echo(ticket_id)
 
 
 @cli.command(name="finish")
@@ -1058,7 +936,18 @@ def finish_command(ctx: click.Context, ticket: str, token: str) -> None:
 
 def continue_ticket(ticket: str, token: str, run_hook_fn: RunHook) -> None:
     """Continue work on a ticket."""
-    raise NotImplementedError
+    hook = os.environ.get("CONTINUE_HOOK")
+    if not hook:
+        click.echo("CONTINUE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TOKEN": token})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    ticket_id = result.stdout.strip()
+    if not ticket_id:
+        click.echo("continue hook returned no ticket id", err=True)
+        raise click.exceptions.Exit(2)
+    click.echo(ticket_id)
 
 
 @cli.command(name="continue")
@@ -1072,7 +961,18 @@ def continue_command(ctx: click.Context, ticket: str, token: str) -> None:
 
 def stop(ticket: str, token: str, run_hook_fn: RunHook) -> None:
     """Stop work on a ticket."""
-    raise NotImplementedError
+    hook = os.environ.get("STOP_HOOK")
+    if not hook:
+        click.echo("STOP_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TOKEN": token})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    ticket_id = result.stdout.strip()
+    if not ticket_id:
+        click.echo("stop hook returned no ticket id", err=True)
+        raise click.exceptions.Exit(2)
+    click.echo(ticket_id)
 
 
 @cli.command(name="stop")

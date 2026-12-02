@@ -1,5 +1,9 @@
 # Design 012 — Count
 
+Superseded in part by `design/023-three-substate-model.md`:
+count returns one number per state, not wait and
+work.
+
 ## Command
 
 - `count <state>`

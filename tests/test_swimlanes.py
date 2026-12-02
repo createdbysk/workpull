@@ -1,4 +1,4 @@
-"""Tests for swimlanes (design 022), through Click's runner."""
+"""Tests for swimlanes (design 023), through Click's runner."""
 
 import os
 import tomllib
@@ -853,12 +853,12 @@ def test_count_describe_failure_has_no_decision(
     assert result.stdout.strip() == ""
 
 
-class LaneTransitionRun(NamedTuple):
+class LaneFinishRun(NamedTuple):
     result: Result
     called_hooks: tuple[str, ...]
 
 
-RunLaneTransition = Callable[
+RunLaneFinish = Callable[
     [
         str,
         str,
@@ -871,12 +871,7 @@ RunLaneTransition = Callable[
         HookResult,
         HookResult,
     ],
-    LaneTransitionRun,
-]
-
-RunLaneCanTransition = Callable[
-    [str, str, dict[str, str], HookResult, HookResult, HookResult, HookResult],
-    LaneTransitionRun,
+    LaneFinishRun,
 ]
 
 
@@ -884,32 +879,32 @@ def lane_count(count: int, bug: int, feature: int) -> str:
     return f"count = {count}\n" f'lanes = {{"Bug" = {bug}, "Feature" = {feature}}}\n'
 
 
-def lane_transition_env() -> dict[str, str]:
+def lane_finish_env() -> dict[str, str]:
     env = dict(os.environ)
     env["GET_STATE_HOOK"] = "fake-get-state"
     env["DESCRIBE_HOOK"] = "fake-describe"
     env["COUNT_HOOK"] = "fake-count"
     env["GET_LANE_HOOK"] = "fake-get-lane"
-    env["TRANSITION_HOOK"] = "fake-transition"
+    env["FINISH_HOOK"] = "fake-finish"
     env["SYSTEM_MOVE_HOOK"] = "fake-system-move"
-    env.pop("LIST_WAITING_HOOK", None)
+    env.pop("LIST_DONE_HOOK", None)
     return env
 
 
 @pytest.fixture
-def run_lane_transition(runner: CliRunner) -> RunLaneTransition:
+def run_lane_finish(runner: CliRunner) -> RunLaneFinish:
     def _run(
         ticket: str,
-        to_state: str,
+        next_state: str,
         token: str,
         env: dict[str, str],
         get_state_result: HookResult,
         describe_result: HookResult,
         count_result: HookResult,
         get_lane_result: HookResult,
-        transition_result: HookResult,
+        finish_result: HookResult,
         system_move_result: HookResult,
-    ) -> LaneTransitionRun:
+    ) -> LaneFinishRun:
         called_hooks: list[str] = []
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
@@ -923,25 +918,24 @@ def run_lane_transition(runner: CliRunner) -> RunLaneTransition:
                     return HookResult(1, "", "")
                 return describe_result
             if hook == env.get("COUNT_HOOK"):
-                if hook_env != {"WORKPULL_STATE": to_state}:
+                if hook_env != {"WORKPULL_STATE": next_state}:
                     return HookResult(1, "", "")
                 return count_result
             if hook == env.get("GET_LANE_HOOK"):
                 if hook_env != {"WORKPULL_TICKET": ticket}:
                     return HookResult(1, "", "")
                 return get_lane_result
-            if hook == env.get("TRANSITION_HOOK"):
+            if hook == env.get("FINISH_HOOK"):
                 if hook_env != {
                     "WORKPULL_TICKET": ticket,
-                    "WORKPULL_TO_STATE": to_state,
                     "WORKPULL_TOKEN": token,
                 }:
                     return HookResult(1, "", "")
-                return transition_result
+                return finish_result
             if hook == env.get("SYSTEM_MOVE_HOOK"):
                 if hook_env != {
-                    "WORKPULL_TICKET": transition_result.stdout.strip(),
-                    "WORKPULL_TO_STATE": to_state,
+                    "WORKPULL_TICKET": finish_result.stdout.strip(),
+                    "WORKPULL_TO_STATE": next_state,
                 }:
                     return HookResult(1, "", "")
                 return system_move_result
@@ -949,68 +943,24 @@ def run_lane_transition(runner: CliRunner) -> RunLaneTransition:
 
         result = runner.invoke(
             cli,
-            ["transition", ticket, to_state, token],
+            ["finish", ticket, token],
             env=env,
             obj={"run_hook": _fake_run_hook},
         )
-        return LaneTransitionRun(result=result, called_hooks=tuple(called_hooks))
+        return LaneFinishRun(result=result, called_hooks=tuple(called_hooks))
 
     return _run
 
 
-@pytest.fixture
-def run_lane_can_transition(runner: CliRunner) -> RunLaneCanTransition:
-    def _run(
-        ticket: str,
-        to_state: str,
-        env: dict[str, str],
-        get_state_result: HookResult,
-        describe_result: HookResult,
-        count_result: HookResult,
-        get_lane_result: HookResult,
-    ) -> LaneTransitionRun:
-        called_hooks: list[str] = []
-
-        def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
-            called_hooks.append(hook)
-            if hook == env.get("GET_STATE_HOOK"):
-                if hook_env != {"WORKPULL_TICKET": ticket}:
-                    return HookResult(1, "", "")
-                return get_state_result
-            if hook == env.get("DESCRIBE_HOOK"):
-                if hook_env != {}:
-                    return HookResult(1, "", "")
-                return describe_result
-            if hook == env.get("COUNT_HOOK"):
-                if hook_env != {"WORKPULL_STATE": to_state}:
-                    return HookResult(1, "", "")
-                return count_result
-            if hook == env.get("GET_LANE_HOOK"):
-                if hook_env != {"WORKPULL_TICKET": ticket}:
-                    return HookResult(1, "", "")
-                return get_lane_result
-            return HookResult(1, "", "")
-
-        result = runner.invoke(
-            cli,
-            ["can-transition", ticket, to_state],
-            env=env,
-            obj={"run_hook": _fake_run_hook},
-        )
-        return LaneTransitionRun(result=result, called_hooks=tuple(called_hooks))
-
-    return _run
-
-
-def test_transition_with_lane_room_moves_immediately(
-    run_lane_transition: RunLaneTransition,
+def test_finish_with_lane_room_pulls_immediately(
+    run_lane_finish: RunLaneFinish,
 ) -> None:
     # WHEN
-    run = run_lane_transition(
+    run = run_lane_finish(
         "ticket-1",
         "In Progress",
         "token-1",
-        lane_transition_env(),
+        lane_finish_env(),
         HookResult(0, "Backlog\n", ""),
         HookResult(0, LANE_VIEW, ""),
         HookResult(0, lane_count(1, 0, 0), ""),
@@ -1023,88 +973,67 @@ def test_transition_with_lane_room_moves_immediately(
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-1\n"
     assert run.called_hooks.count("fake-get-lane") == 1
-    assert run.called_hooks.count("fake-transition") == 1
+    assert run.called_hooks.count("fake-finish") == 1
     assert run.called_hooks.count("fake-system-move") == 1
 
 
-class LaneTransitionRefusalCase(NamedTuple):
+class LaneFinishBlockedCase(NamedTuple):
     case_name: str
-    to_state: str
-    count_stdout: str
     get_lane_result: HookResult
-    expected_output: str
-    expected_get_lane_calls: int
 
 
-def _lane_transition_refusal_case_id(case: LaneTransitionRefusalCase) -> str:
+def _lane_finish_blocked_case_id(case: LaneFinishBlockedCase) -> str:
     return case.case_name
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        LaneTransitionRefusalCase(
-            case_name="unreachable_stays_generic",
-            to_state="Done",
-            count_stdout=lane_count(0, 0, 0),
-            get_lane_result=HookResult(0, "Bug\n", ""),
-            expected_output="transition is not allowed\n",
-            expected_get_lane_calls=0,
-        ),
-        LaneTransitionRefusalCase(
+        LaneFinishBlockedCase(
             case_name="no_lane_reported",
-            to_state="In Progress",
-            count_stdout=lane_count(1, 0, 0),
             get_lane_result=HookResult(1, "", ""),
-            expected_output="transition is not allowed: ticket reports no lane\n",
-            expected_get_lane_calls=1,
         ),
-        LaneTransitionRefusalCase(
+        LaneFinishBlockedCase(
             case_name="default_lane_cannot_start",
-            to_state="In Progress",
-            count_stdout=lane_count(1, 0, 0),
             get_lane_result=HookResult(0, "Feature\n", ""),
-            expected_output=(
-                "transition is not allowed: ticket cannot start in "
-                "the default lane\n"
-            ),
-            expected_get_lane_calls=1,
         ),
     ],
-    ids=_lane_transition_refusal_case_id,
+    ids=_lane_finish_blocked_case_id,
 )
-def test_transition_lane_refusals_name_blocking_limit(
-    run_lane_transition: RunLaneTransition, case: LaneTransitionRefusalCase
+def test_finish_lane_blockers_leave_ticket_done_without_pull(
+    run_lane_finish: RunLaneFinish, case: LaneFinishBlockedCase
 ) -> None:
     # WHEN
-    run = run_lane_transition(
+    run = run_lane_finish(
         "ticket-1",
-        case.to_state,
+        "In Progress",
         "token-1",
-        lane_transition_env(),
+        lane_finish_env(),
         HookResult(0, "Backlog\n", ""),
         HookResult(0, LANE_VIEW, ""),
-        HookResult(0, case.count_stdout, ""),
+        HookResult(0, lane_count(1, 0, 0), ""),
         case.get_lane_result,
         HookResult(0, "ticket-1\n", ""),
         HookResult(0, "ticket-1\n", ""),
     )
     # THEN
-    assert run.result.exit_code == 2
-    assert run.result.output == case.expected_output
-    assert "fake-transition" not in run.called_hooks
-    assert run.called_hooks.count("fake-get-lane") == case.expected_get_lane_calls
+    assert run.result.exception is None
+    assert run.result.exit_code == 0
+    assert run.result.output == "ticket-1\n"
+    assert run.called_hooks.count("fake-finish") == 1
+    assert run.called_hooks.count("fake-get-lane") == 1
+    assert "fake-system-move" not in run.called_hooks
 
 
-def test_transition_lane_full_waits_without_system_move(
-    run_lane_transition: RunLaneTransition,
+def test_finish_lane_full_stays_done_without_pull(
+    run_lane_finish: RunLaneFinish,
 ) -> None:
     # WHEN
-    run = run_lane_transition(
+    run = run_lane_finish(
         "ticket-1",
         "In Progress",
         "token-1",
-        lane_transition_env(),
+        lane_finish_env(),
         HookResult(0, "Backlog\n", ""),
         HookResult(0, LANE_VIEW, ""),
         HookResult(0, lane_count(1, 1, 0), ""),
@@ -1116,7 +1045,7 @@ def test_transition_lane_full_waits_without_system_move(
     assert run.result.exception is None
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-1\n"
-    assert run.called_hooks.count("fake-transition") == 1
+    assert run.called_hooks.count("fake-finish") == 1
     assert "fake-system-move" not in run.called_hooks
 
 
@@ -1157,15 +1086,15 @@ def _get_lane_failure_case_id(case: GetLaneFailureCase) -> str:
     ],
     ids=_get_lane_failure_case_id,
 )
-def test_transition_get_lane_contract_breaks(
-    run_lane_transition: RunLaneTransition, case: GetLaneFailureCase
+def test_finish_get_lane_contract_breaks(
+    run_lane_finish: RunLaneFinish, case: GetLaneFailureCase
 ) -> None:
     # GIVEN
-    env = lane_transition_env()
+    env = lane_finish_env()
     if not case.get_lane_hook_set:
         env.pop("GET_LANE_HOOK", None)
     # WHEN
-    run = run_lane_transition(
+    run = run_lane_finish(
         "ticket-1",
         "In Progress",
         "token-1",
@@ -1180,18 +1109,19 @@ def test_transition_get_lane_contract_breaks(
     # THEN
     assert run.result.exit_code == 2
     assert run.result.output == case.expected_output
-    assert "fake-transition" not in run.called_hooks
+    assert "fake-finish" in run.called_hooks
+    assert "fake-system-move" not in run.called_hooks
 
 
-def test_transition_missing_lane_breakdown_on_decision_path(
-    run_lane_transition: RunLaneTransition,
+def test_finish_missing_lane_breakdown_on_decision_path(
+    run_lane_finish: RunLaneFinish,
 ) -> None:
     # WHEN
-    run = run_lane_transition(
+    run = run_lane_finish(
         "ticket-1",
         "In Progress",
         "token-1",
-        lane_transition_env(),
+        lane_finish_env(),
         HookResult(0, "Backlog\n", ""),
         HookResult(0, LANE_VIEW, ""),
         HookResult(0, "count = 1\n", ""),
@@ -1202,11 +1132,12 @@ def test_transition_missing_lane_breakdown_on_decision_path(
     # THEN
     assert run.result.exit_code == 2
     assert run.result.output == "invalid count output: invalid lanes breakdown\n"
-    assert "fake-transition" not in run.called_hooks
+    assert "fake-finish" in run.called_hooks
+    assert "fake-system-move" not in run.called_hooks
 
 
-def test_transition_lane_free_backend_never_calls_get_lane(
-    run_lane_transition: RunLaneTransition,
+def test_finish_lane_free_backend_never_calls_get_lane(
+    run_lane_finish: RunLaneFinish,
 ) -> None:
     # GIVEN
     lane_free_view = """states = ["Backlog", "In Progress", "Done"]
@@ -1221,11 +1152,11 @@ Backlog = inf
 Done = inf
 """
     # WHEN
-    run = run_lane_transition(
+    run = run_lane_finish(
         "ticket-1",
         "In Progress",
         "token-1",
-        lane_transition_env(),
+        lane_finish_env(),
         HookResult(0, "Backlog\n", ""),
         HookResult(0, lane_free_view, ""),
         HookResult(0, "count = 1\n", ""),
@@ -1241,19 +1172,19 @@ Done = inf
     assert run.called_hooks.count("fake-system-move") == 1
 
 
-def test_transition_default_lane_past_first_state_moves(
-    run_lane_transition: RunLaneTransition,
+def test_finish_default_lane_past_first_state_pulls(
+    run_lane_finish: RunLaneFinish,
 ) -> None:
     # A started ticket in the default lane is unreachable
     # through core moves; backend-reported state can still
     # present one. The blocker bars starting in the default
-    # lane, so a later transition still moves.
+    # lane, so a later finish still pulls.
     # WHEN
-    run = run_lane_transition(
+    run = run_lane_finish(
         "ticket-1",
         "Done",
         "token-1",
-        lane_transition_env(),
+        lane_finish_env(),
         HookResult(0, "In Progress\n", ""),
         HookResult(0, LANE_VIEW, ""),
         HookResult(0, lane_count(0, 0, 0), ""),
@@ -1265,20 +1196,20 @@ def test_transition_default_lane_past_first_state_moves(
     assert run.result.exception is None
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-1\n"
-    assert run.called_hooks.count("fake-transition") == 1
+    assert run.called_hooks.count("fake-finish") == 1
     assert run.called_hooks.count("fake-system-move") == 1
     assert "fake-get-lane" not in run.called_hooks
 
 
-def test_transition_without_default_lane_moves_from_first_state(
-    run_lane_transition: RunLaneTransition,
+def test_finish_without_default_lane_pulls_from_first_state(
+    run_lane_finish: RunLaneFinish,
 ) -> None:
     # WHEN
-    run = run_lane_transition(
+    run = run_lane_finish(
         "ticket-1",
         "In Progress",
         "token-1",
-        lane_transition_env(),
+        lane_finish_env(),
         HookResult(0, "Backlog\n", ""),
         HookResult(0, NO_DEFAULT_LANE_VIEW, ""),
         HookResult(0, lane_count(1, 0, 0), ""),
@@ -1290,17 +1221,18 @@ def test_transition_without_default_lane_moves_from_first_state(
     assert run.result.exception is None
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-1\n"
-    assert run.called_hooks.count("fake-transition") == 1
+    assert run.called_hooks.count("fake-finish") == 1
     assert run.called_hooks.count("fake-system-move") == 1
 
 
-def test_claim_in_default_lane_then_set_lane_then_transition(
+def test_claim_in_default_lane_then_finish_then_set_lane_then_continue_then_finish(
     runner: CliRunner,
 ) -> None:
     # GIVEN
-    env = lane_transition_env()
+    env = lane_finish_env()
     env["CLAIM_TICKET_HOOK"] = "fake-claim-ticket"
     env["SET_LANE_HOOK"] = "fake-set-lane"
+    env["CONTINUE_HOOK"] = "fake-continue"
     ticket_lane = {"lane": "Feature"}
     called_hooks: list[str] = []
 
@@ -1335,10 +1267,16 @@ def test_claim_in_default_lane_then_set_lane_then_transition(
                 return HookResult(1, "", "")
             ticket_lane["lane"] = "Bug"
             return HookResult(0, "ticket-1\n", "")
-        if hook == "fake-transition":
+        if hook == "fake-finish":
             if hook_env != {
                 "WORKPULL_TICKET": "ticket-1",
-                "WORKPULL_TO_STATE": "In Progress",
+                "WORKPULL_TOKEN": "token-1",
+            }:
+                return HookResult(1, "", "")
+            return HookResult(0, "ticket-1\n", "")
+        if hook == "fake-continue":
+            if hook_env != {
+                "WORKPULL_TICKET": "ticket-1",
                 "WORKPULL_TOKEN": "token-1",
             }:
                 return HookResult(1, "", "")
@@ -1356,11 +1294,14 @@ def test_claim_in_default_lane_then_set_lane_then_transition(
     claim = runner.invoke(
         cli, ["claim-ticket", "Backlog"], env=env, obj={"run_hook": _fake_run_hook}
     )
-    blocked = runner.invoke(
+    finished = runner.invoke(
         cli,
-        ["transition", "ticket-1", "In Progress", "token-1"],
+        ["finish", "ticket-1", "token-1"],
         env=env,
         obj={"run_hook": _fake_run_hook},
+    )
+    reclaim = runner.invoke(
+        cli, ["claim-ticket", "Backlog"], env=env, obj={"run_hook": _fake_run_hook}
     )
     set_lane = runner.invoke(
         cli,
@@ -1368,9 +1309,15 @@ def test_claim_in_default_lane_then_set_lane_then_transition(
         env=env,
         obj={"run_hook": _fake_run_hook},
     )
-    moved = runner.invoke(
+    continued = runner.invoke(
         cli,
-        ["transition", "ticket-1", "In Progress", "token-1"],
+        ["continue", "ticket-1", "token-1"],
+        env=env,
+        obj={"run_hook": _fake_run_hook},
+    )
+    pulled = runner.invoke(
+        cli,
+        ["finish", "ticket-1", "token-1"],
         env=env,
         obj={"run_hook": _fake_run_hook},
     )
@@ -1378,95 +1325,26 @@ def test_claim_in_default_lane_then_set_lane_then_transition(
     assert claim.exception is None
     assert claim.exit_code == 0
     assert claim.output == 'ticket = "ticket-1"\ntoken = "token-1"\n'
-    assert blocked.exit_code == 2
-    assert blocked.output == (
-        "transition is not allowed: ticket cannot start in the default lane\n"
-    )
+    assert finished.exception is None
+    assert finished.exit_code == 0
+    assert finished.output == "ticket-1\n"
+    assert reclaim.exception is None
+    assert reclaim.exit_code == 0
+    assert reclaim.output == 'ticket = "ticket-1"\ntoken = "token-1"\n'
     assert set_lane.exception is None
     assert set_lane.exit_code == 0
     assert set_lane.output == "ticket-1\n"
-    assert moved.exception is None
-    assert moved.exit_code == 0
-    assert moved.output == "ticket-1\n"
-    assert called_hooks.count("fake-claim-ticket") == 1
+    assert continued.exception is None
+    assert continued.exit_code == 0
+    assert continued.output == "ticket-1\n"
+    assert pulled.exception is None
+    assert pulled.exit_code == 0
+    assert pulled.output == "ticket-1\n"
+    assert called_hooks.count("fake-claim-ticket") == 2
     assert called_hooks.count("fake-set-lane") == 1
-    assert called_hooks.count("fake-transition") == 1
+    assert called_hooks.count("fake-finish") == 2
+    assert called_hooks.count("fake-continue") == 1
     assert called_hooks.count("fake-system-move") == 1
-
-
-class LaneCanTransitionCase(NamedTuple):
-    case_name: str
-    count_stdout: str
-    get_lane_result: HookResult
-    expected_exit_code: int
-    expected_output: str
-
-
-def _lane_can_transition_case_id(case: LaneCanTransitionCase) -> str:
-    return case.case_name
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        LaneCanTransitionCase(
-            case_name="true_with_lane_room",
-            count_stdout=lane_count(1, 0, 0),
-            get_lane_result=HookResult(0, "Bug\n", ""),
-            expected_exit_code=0,
-            expected_output="true\n",
-        ),
-        LaneCanTransitionCase(
-            case_name="true_when_lane_full",
-            count_stdout=lane_count(1, 1, 0),
-            get_lane_result=HookResult(0, "Bug\n", ""),
-            expected_exit_code=0,
-            expected_output="true\n",
-        ),
-        LaneCanTransitionCase(
-            case_name="false_no_lane_reported",
-            count_stdout=lane_count(1, 0, 0),
-            get_lane_result=HookResult(1, "", ""),
-            expected_exit_code=0,
-            expected_output="false\n",
-        ),
-        LaneCanTransitionCase(
-            case_name="false_default_lane_cannot_start",
-            count_stdout=lane_count(1, 0, 0),
-            get_lane_result=HookResult(0, "Feature\n", ""),
-            expected_exit_code=0,
-            expected_output="false\n",
-        ),
-        LaneCanTransitionCase(
-            case_name="undeclared_lane_has_no_decision",
-            count_stdout=lane_count(1, 0, 0),
-            get_lane_result=HookResult(0, "Other\n", ""),
-            expected_exit_code=2,
-            expected_output=(
-                "get-lane hook returned a lane not in describe: 'Other'\n"
-            ),
-        ),
-    ],
-    ids=_lane_can_transition_case_id,
-)
-def test_can_transition_with_lanes(
-    run_lane_can_transition: RunLaneCanTransition, case: LaneCanTransitionCase
-) -> None:
-    # WHEN
-    run = run_lane_can_transition(
-        "ticket-1",
-        "In Progress",
-        lane_transition_env(),
-        HookResult(0, "Backlog\n", ""),
-        HookResult(0, LANE_VIEW, ""),
-        HookResult(0, case.count_stdout, ""),
-        case.get_lane_result,
-    )
-    # THEN
-    if case.expected_exit_code == 0:
-        assert run.result.exception is None
-    assert run.result.exit_code == case.expected_exit_code
-    assert run.result.output == case.expected_output
 
 
 class LanePullRun(NamedTuple):
@@ -1491,7 +1369,7 @@ def lane_pull_env() -> dict[str, str]:
     env = dict(os.environ)
     env["DESCRIBE_HOOK"] = "fake-describe"
     env["COUNT_HOOK"] = "fake-count"
-    env["LIST_WAITING_HOOK"] = "fake-list-waiting"
+    env["LIST_DONE_HOOK"] = "fake-list-done"
     env["SYSTEM_MOVE_HOOK"] = "fake-system-move"
     env["GET_LANE_HOOK"] = "fake-get-lane"
     return env
@@ -1503,14 +1381,14 @@ def run_lane_pull(runner: CliRunner) -> RunLanePull:
         env: dict[str, str],
         describe_result: HookResult,
         count_by_state: dict[str, HookResult],
-        waiting_by_state: dict[str, HookResult],
+        done_by_state: dict[str, HookResult],
         lane_by_ticket: dict[str, HookResult],
     ) -> LanePullRun:
         moved: list[str] = []
         called_hooks: list[str] = []
-        waiting_lists: dict[str, list[str]] = {
+        done_lists: dict[str, list[str]] = {
             state: list(tomllib.loads(result.stdout)["tickets"])
-            for state, result in waiting_by_state.items()
+            for state, result in done_by_state.items()
         }
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
@@ -1525,10 +1403,10 @@ def run_lane_pull(runner: CliRunner) -> RunLanePull:
                 return count_by_state.get(
                     hook_env["WORKPULL_STATE"], HookResult(1, "", "")
                 )
-            if hook == env.get("LIST_WAITING_HOOK"):
+            if hook == env.get("LIST_DONE_HOOK"):
                 if set(hook_env) != {"WORKPULL_STATE"}:
                     return HookResult(1, "", "")
-                tickets = waiting_lists.get(hook_env["WORKPULL_STATE"])
+                tickets = done_lists.get(hook_env["WORKPULL_STATE"])
                 if tickets is None:
                     return HookResult(1, "", "")
                 names = ", ".join(f'"{ticket}"' for ticket in tickets)
@@ -1543,7 +1421,9 @@ def run_lane_pull(runner: CliRunner) -> RunLanePull:
                 if set(hook_env) != {"WORKPULL_TICKET", "WORKPULL_TO_STATE"}:
                     return HookResult(1, "", "")
                 ticket = hook_env["WORKPULL_TICKET"]
-                waiting_lists[hook_env["WORKPULL_TO_STATE"]].remove(ticket)
+                for done_list in done_lists.values():
+                    if ticket in done_list:
+                        done_list.remove(ticket)
                 moved.append(ticket)
                 return HookResult(0, ticket + "\n", "")
             return HookResult(1, "", "")
@@ -1564,13 +1444,11 @@ def _pull_counts() -> dict[str, HookResult]:
     }
 
 
-def _pull_waiting() -> dict[str, HookResult]:
+def _pull_done() -> dict[str, HookResult]:
     return {
         "Done": HookResult(0, "tickets = []\n", ""),
-        "In Progress": HookResult(
-            0, 'tickets = ["ticket-bug", "ticket-feature"]\n', ""
-        ),
-        "Backlog": HookResult(0, "tickets = []\n", ""),
+        "In Progress": HookResult(0, "tickets = []\n", ""),
+        "Backlog": HookResult(0, 'tickets = ["ticket-bug", "ticket-feature"]\n', ""),
     }
 
 
@@ -1631,9 +1509,9 @@ def test_pull_lane_room_in_priority_order(
     # WHEN
     run = run_lane_pull(
         lane_pull_env(),
-        HookResult(0, LANE_VIEW, ""),
+        HookResult(0, NO_DEFAULT_LANE_VIEW, ""),
         counts,
-        _pull_waiting(),
+        _pull_done(),
         case.lane_by_ticket,
     )
     # THEN
@@ -1656,9 +1534,9 @@ def test_pull_moves_nothing_when_every_lane_is_full(
     # WHEN
     run = run_lane_pull(
         lane_pull_env(),
-        HookResult(0, LANE_VIEW, ""),
+        HookResult(0, NO_DEFAULT_LANE_VIEW, ""),
         counts,
-        _pull_waiting(),
+        _pull_done(),
         {
             "ticket-bug": HookResult(0, "Bug\n", ""),
             "ticket-feature": HookResult(0, "Feature\n", ""),
@@ -1671,6 +1549,30 @@ def test_pull_moves_nothing_when_every_lane_is_full(
     assert run.moved == ()
 
 
+def test_pull_skips_default_lane_ticket_out_of_first_state(
+    run_lane_pull: RunLanePull,
+) -> None:
+    # GIVEN
+    counts = _pull_counts()
+    counts["In Progress"] = HookResult(0, lane_count(1, 0, 0), "")
+    # WHEN
+    run = run_lane_pull(
+        lane_pull_env(),
+        HookResult(0, LANE_VIEW, ""),
+        counts,
+        _pull_done(),
+        {
+            "ticket-bug": HookResult(0, "Bug\n", ""),
+            "ticket-feature": HookResult(0, "Feature\n", ""),
+        },
+    )
+    # THEN
+    assert run.result.exception is None
+    assert run.result.exit_code == 0
+    assert run.result.output == "ticket-bug\n"
+    assert run.moved == ("ticket-bug",)
+
+
 def test_pull_undeclared_lane_stops_sweep_with_earlier_moves_standing(
     run_lane_pull: RunLanePull,
 ) -> None:
@@ -1680,17 +1582,17 @@ def test_pull_undeclared_lane_stops_sweep_with_earlier_moves_standing(
         "In Progress": HookResult(0, lane_count(1, 0, 0), ""),
         "Backlog": HookResult(0, lane_count(0, 0, 0), ""),
     }
-    waiting = {
-        "Done": HookResult(0, 'tickets = ["ticket-done"]\n', ""),
-        "In Progress": HookResult(0, 'tickets = ["ticket-bad"]\n', ""),
-        "Backlog": HookResult(0, "tickets = []\n", ""),
+    done = {
+        "Done": HookResult(0, "tickets = []\n", ""),
+        "In Progress": HookResult(0, 'tickets = ["ticket-done"]\n', ""),
+        "Backlog": HookResult(0, 'tickets = ["ticket-bad"]\n', ""),
     }
     # WHEN
     run = run_lane_pull(
         lane_pull_env(),
         HookResult(0, LANE_VIEW, ""),
         counts,
-        waiting,
+        done,
         {
             "ticket-done": HookResult(0, "Bug\n", ""),
             "ticket-bad": HookResult(0, "Other\n", ""),
@@ -1727,17 +1629,17 @@ Done = inf
         "In Progress": HookResult(0, "count = 1\n", ""),
         "Backlog": HookResult(0, "count = 1\n", ""),
     }
-    waiting = {
+    done = {
         "Done": HookResult(0, "tickets = []\n", ""),
-        "In Progress": HookResult(0, 'tickets = ["ticket-1"]\n', ""),
-        "Backlog": HookResult(0, "tickets = []\n", ""),
+        "In Progress": HookResult(0, "tickets = []\n", ""),
+        "Backlog": HookResult(0, 'tickets = ["ticket-1"]\n', ""),
     }
     # WHEN
     run = run_lane_pull(
         lane_pull_env(),
         HookResult(0, lane_free_view, ""),
         counts,
-        waiting,
+        done,
         {"ticket-1": HookResult(0, "Bug\n", "")},
     )
     # THEN
@@ -1773,22 +1675,20 @@ def _cascade_lane_case_id(case: CascadeLaneCase) -> str:
     ],
     ids=_cascade_lane_case_id,
 )
-def test_transition_cascade_lane_room_in_priority_order(
+def test_finish_cascade_lane_room_in_priority_order(
     runner: CliRunner, case: CascadeLaneCase
 ) -> None:
     # GIVEN
-    env = lane_transition_env()
-    env["LIST_WAITING_HOOK"] = "fake-list-waiting"
+    env = lane_finish_env()
+    env["LIST_DONE_HOOK"] = "fake-list-done"
     count_by_state = {
         "Done": HookResult(0, lane_count(0, 0, 0), ""),
         "In Progress": HookResult(0, case.in_progress_count_stdout, ""),
         "Backlog": HookResult(0, lane_count(0, 0, 0), ""),
     }
-    waiting_by_state = {
-        "In Progress": HookResult(
-            0, 'tickets = ["ticket-bug", "ticket-feature"]\n', ""
-        ),
-        "Backlog": HookResult(0, "tickets = []\n", ""),
+    done_by_state = {
+        "In Progress": HookResult(0, "tickets = []\n", ""),
+        "Backlog": HookResult(0, 'tickets = ["ticket-bug", "ticket-feature"]\n', ""),
     }
     lane_by_ticket = {
         "ticket-1": HookResult(0, "Bug\n", ""),
@@ -1805,7 +1705,7 @@ def test_transition_cascade_lane_room_in_priority_order(
         if hook == "fake-describe":
             if hook_env != {}:
                 return HookResult(1, "", "")
-            return HookResult(0, LANE_VIEW, "")
+            return HookResult(0, NO_DEFAULT_LANE_VIEW, "")
         if hook == "fake-count":
             if set(hook_env) != {"WORKPULL_STATE"}:
                 return HookResult(1, "", "")
@@ -1814,18 +1714,17 @@ def test_transition_cascade_lane_room_in_priority_order(
             if set(hook_env) != {"WORKPULL_TICKET"}:
                 return HookResult(1, "", "")
             return lane_by_ticket[hook_env["WORKPULL_TICKET"]]
-        if hook == "fake-transition":
+        if hook == "fake-finish":
             if hook_env != {
                 "WORKPULL_TICKET": "ticket-1",
-                "WORKPULL_TO_STATE": "Done",
                 "WORKPULL_TOKEN": "token-1",
             }:
                 return HookResult(1, "", "")
             return HookResult(0, "ticket-1\n", "")
-        if hook == "fake-list-waiting":
+        if hook == "fake-list-done":
             if set(hook_env) != {"WORKPULL_STATE"}:
                 return HookResult(1, "", "")
-            return waiting_by_state[hook_env["WORKPULL_STATE"]]
+            return done_by_state[hook_env["WORKPULL_STATE"]]
         if hook == "fake-system-move":
             if set(hook_env) != {"WORKPULL_TICKET", "WORKPULL_TO_STATE"}:
                 return HookResult(1, "", "")
@@ -1836,7 +1735,7 @@ def test_transition_cascade_lane_room_in_priority_order(
     # WHEN
     result = runner.invoke(
         cli,
-        ["transition", "ticket-1", "Done", "token-1"],
+        ["finish", "ticket-1", "token-1"],
         env=env,
         obj={"run_hook": _fake_run_hook},
     )
@@ -2215,14 +2114,14 @@ def _multi_count_by_state(in_progress: str, review: str) -> dict[str, HookResult
     }
 
 
-def _run_multi_transition(
+def _run_multi_finish(
     runner: CliRunner,
     current_state: str,
-    to_state: str,
+    next_state: str,
     count_by_state: dict[str, HookResult],
     lane: str,
-) -> LaneTransitionRun:
-    env = lane_transition_env()
+) -> LaneFinishRun:
+    env = lane_finish_env()
     called_hooks: list[str] = []
 
     def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
@@ -2243,10 +2142,9 @@ def _run_multi_transition(
             if hook_env != {"WORKPULL_TICKET": "ticket-1"}:
                 return HookResult(1, "", "")
             return HookResult(0, lane + "\n", "")
-        if hook == "fake-transition":
+        if hook == "fake-finish":
             if hook_env != {
                 "WORKPULL_TICKET": "ticket-1",
-                "WORKPULL_TO_STATE": to_state,
                 "WORKPULL_TOKEN": "token-1",
             }:
                 return HookResult(1, "", "")
@@ -2254,7 +2152,7 @@ def _run_multi_transition(
         if hook == "fake-system-move":
             if hook_env != {
                 "WORKPULL_TICKET": "ticket-1",
-                "WORKPULL_TO_STATE": to_state,
+                "WORKPULL_TO_STATE": next_state,
             }:
                 return HookResult(1, "", "")
             return HookResult(0, "ticket-1\n", "")
@@ -2262,18 +2160,18 @@ def _run_multi_transition(
 
     result = runner.invoke(
         cli,
-        ["transition", "ticket-1", to_state, "token-1"],
+        ["finish", "ticket-1", "token-1"],
         env=env,
         obj={"run_hook": _fake_run_hook},
     )
-    return LaneTransitionRun(result=result, called_hooks=tuple(called_hooks))
+    return LaneFinishRun(result=result, called_hooks=tuple(called_hooks))
 
 
-def test_transition_waits_when_lane_total_full_in_other_state(
+def test_finish_stays_done_when_lane_total_full_in_other_state(
     runner: CliRunner,
 ) -> None:
     # WHEN
-    run = _run_multi_transition(
+    run = _run_multi_finish(
         runner,
         "Backlog",
         "In Progress",
@@ -2287,15 +2185,15 @@ def test_transition_waits_when_lane_total_full_in_other_state(
     assert run.result.exception is None
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-1\n"
-    assert run.called_hooks.count("fake-transition") == 1
+    assert run.called_hooks.count("fake-finish") == 1
     assert "fake-system-move" not in run.called_hooks
 
 
-def test_transition_working_to_working_moves_immediately_at_lane_limit(
+def test_finish_working_to_working_pulls_immediately_at_lane_limit(
     runner: CliRunner,
 ) -> None:
     # WHEN
-    run = _run_multi_transition(
+    run = _run_multi_finish(
         runner,
         "In Progress",
         "Review",
@@ -2309,19 +2207,19 @@ def test_transition_working_to_working_moves_immediately_at_lane_limit(
     assert run.result.exception is None
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-1\n"
-    assert run.called_hooks.count("fake-transition") == 1
+    assert run.called_hooks.count("fake-finish") == 1
     assert run.called_hooks.count("fake-system-move") == 1
 
 
-def test_transition_into_terminal_state_needs_no_lane(
-    run_lane_transition: RunLaneTransition,
+def test_finish_into_terminal_state_needs_no_lane(
+    run_lane_finish: RunLaneFinish,
 ) -> None:
     # WHEN
-    run = run_lane_transition(
+    run = run_lane_finish(
         "ticket-1",
         "Done",
         "token-1",
-        lane_transition_env(),
+        lane_finish_env(),
         HookResult(0, "In Progress\n", ""),
         HookResult(0, LANE_VIEW, ""),
         HookResult(0, lane_count(0, 0, 0), ""),
@@ -2337,15 +2235,19 @@ def test_transition_into_terminal_state_needs_no_lane(
     assert run.called_hooks.count("fake-system-move") == 1
 
 
-def test_transition_out_of_first_state_into_terminal_checks_default_lane(
-    run_lane_transition: RunLaneTransition,
+def test_finish_out_of_first_state_into_terminal_pulls_without_lane_check(
+    run_lane_finish: RunLaneFinish,
 ) -> None:
+    # A pull into a terminal state fetches no lane, so
+    # the default-lane blocker does not apply when the
+    # first state's successor is terminal: lanes gate
+    # working states only.
     # WHEN
-    run = run_lane_transition(
+    run = run_lane_finish(
         "ticket-1",
         "Done",
         "token-1",
-        lane_transition_env(),
+        lane_finish_env(),
         HookResult(0, "Backlog\n", ""),
         HookResult(0, NO_WORKING_LANE_VIEW, ""),
         HookResult(0, lane_count(0, 0, 0), ""),
@@ -2354,12 +2256,11 @@ def test_transition_out_of_first_state_into_terminal_checks_default_lane(
         HookResult(0, "ticket-1\n", ""),
     )
     # THEN
-    assert run.result.exit_code == 2
-    assert run.result.output == (
-        "transition is not allowed: ticket cannot start in the default lane\n"
-    )
-    assert run.called_hooks.count("fake-get-lane") == 1
-    assert "fake-transition" not in run.called_hooks
+    assert run.result.exception is None
+    assert run.result.exit_code == 0
+    assert run.result.output == "ticket-1\n"
+    assert "fake-get-lane" not in run.called_hooks
+    assert run.called_hooks.count("fake-system-move") == 1
 
 
 def test_pull_already_counted_candidate_moves_at_lane_limit(
@@ -2370,10 +2271,10 @@ def test_pull_already_counted_candidate_moves_at_lane_limit(
         lane_count(1, 1, 0),
         lane_count(0, 0, 0),
     )
-    waiting = {
+    done = {
         "Backlog": HookResult(0, "tickets = []\n", ""),
-        "In Progress": HookResult(0, "tickets = []\n", ""),
-        "Review": HookResult(0, 'tickets = ["ticket-bug"]\n', ""),
+        "In Progress": HookResult(0, 'tickets = ["ticket-bug"]\n', ""),
+        "Review": HookResult(0, "tickets = []\n", ""),
         "Done": HookResult(0, "tickets = []\n", ""),
     }
     # WHEN
@@ -2381,7 +2282,7 @@ def test_pull_already_counted_candidate_moves_at_lane_limit(
         lane_pull_env(),
         HookResult(0, MULTI_LANE_VIEW, ""),
         counts,
-        waiting,
+        done,
         {"ticket-bug": HookResult(0, "Bug\n", "")},
     )
     # THEN
@@ -2391,19 +2292,19 @@ def test_pull_already_counted_candidate_moves_at_lane_limit(
     assert run.moved == ("ticket-bug",)
 
 
-def test_pull_skips_lane_whose_total_is_full_in_other_state(
+def test_pull_working_to_working_moves_despite_unrelated_count_failure(
     run_lane_pull: RunLanePull,
 ) -> None:
     # GIVEN
-    counts = _multi_count_by_state(
-        lane_count(0, 0, 0),
-        lane_count(1, 1, 0),
-    )
-    waiting = {
+    counts = {
+        "Backlog": HookResult(0, lane_count(0, 0, 0), ""),
+        "In Progress": HookResult(3, "", ""),
+        "Review": HookResult(0, lane_count(0, 0, 0), ""),
+        "Done": HookResult(0, lane_count(0, 0, 0), ""),
+    }
+    done = {
         "Backlog": HookResult(0, "tickets = []\n", ""),
-        "In Progress": HookResult(
-            0, 'tickets = ["ticket-bug", "ticket-feature"]\n', ""
-        ),
+        "In Progress": HookResult(0, 'tickets = ["ticket-bug"]\n', ""),
         "Review": HookResult(0, "tickets = []\n", ""),
         "Done": HookResult(0, "tickets = []\n", ""),
     }
@@ -2412,7 +2313,53 @@ def test_pull_skips_lane_whose_total_is_full_in_other_state(
         lane_pull_env(),
         HookResult(0, MULTI_LANE_VIEW, ""),
         counts,
-        waiting,
+        done,
+        {"ticket-bug": HookResult(0, "Bug\n", "")},
+    )
+    # THEN
+    assert run.result.exit_code == 3
+    assert run.result.output == "ticket-bug\n"
+    assert run.moved == ("ticket-bug",)
+
+
+def test_pull_skips_lane_whose_total_is_full_in_other_state(
+    run_lane_pull: RunLanePull,
+) -> None:
+    # GIVEN
+    view = """states = ["Backlog", "In Progress", "Review", "Done"]
+swimlanes = ["Bug", "Feature"]
+
+[transitions]
+Backlog = "In Progress"
+"In Progress" = "Review"
+Review = "Done"
+
+[wip_limits]
+Backlog = inf
+"In Progress" = 2
+Review = 2
+Done = inf
+
+[lane_limits]
+Bug = 1
+Feature = 3
+"""
+    counts = _multi_count_by_state(
+        lane_count(0, 0, 0),
+        lane_count(1, 1, 0),
+    )
+    done = {
+        "Backlog": HookResult(0, 'tickets = ["ticket-bug", "ticket-feature"]\n', ""),
+        "In Progress": HookResult(0, "tickets = []\n", ""),
+        "Review": HookResult(0, "tickets = []\n", ""),
+        "Done": HookResult(0, "tickets = []\n", ""),
+    }
+    # WHEN
+    run = run_lane_pull(
+        lane_pull_env(),
+        HookResult(0, view, ""),
+        counts,
+        done,
         {
             "ticket-bug": HookResult(0, "Bug\n", ""),
             "ticket-feature": HookResult(0, "Feature\n", ""),
@@ -2423,49 +2370,6 @@ def test_pull_skips_lane_whose_total_is_full_in_other_state(
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-feature\n"
     assert run.moved == ("ticket-feature",)
-
-
-def test_pull_into_working_state_without_predecessors_checks_lane_total(
-    run_lane_pull: RunLanePull,
-) -> None:
-    # GIVEN
-    view = """states = ["Backlog", "In Progress", "Done"]
-swimlanes = ["Bug"]
-
-[transitions]
-"In Progress" = "Done"
-
-[wip_limits]
-Backlog = inf
-"In Progress" = 2
-Done = inf
-
-[lane_limits]
-Bug = 2
-"""
-    counts = {
-        "Backlog": HookResult(0, 'count = 0\nlanes = {"Bug" = 0}\n', ""),
-        "In Progress": HookResult(0, 'count = 1\nlanes = {"Bug" = 2}\n', ""),
-        "Done": HookResult(0, 'count = 0\nlanes = {"Bug" = 0}\n', ""),
-    }
-    waiting = {
-        "Backlog": HookResult(0, "tickets = []\n", ""),
-        "In Progress": HookResult(0, 'tickets = ["ticket-1"]\n', ""),
-        "Done": HookResult(0, "tickets = []\n", ""),
-    }
-    # WHEN
-    run = run_lane_pull(
-        lane_pull_env(),
-        HookResult(0, view, ""),
-        counts,
-        waiting,
-        {"ticket-1": HookResult(0, "Bug\n", "")},
-    )
-    # THEN
-    assert run.result.exception is None
-    assert run.result.exit_code == 0
-    assert run.result.output == ""
-    assert run.moved == ()
 
 
 def _run_multi_adopt(

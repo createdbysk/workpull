@@ -40,17 +40,17 @@ def test_top_level_help_lists_commands(
 
             Commands:
               adopt         Adopt a ticket.
-              can-transition  Check whether a ticket can move to a state.
               claim-ticket  Claim a single ticket in a state.
+              continue      Continue work on a ticket.
               count         Count tickets in a state.
               describe      Describe a backend's states and transitions.
               discard       Discard a ticket.
+              finish        Finish work on a ticket.
               get-state     Get a ticket's current state.
               prioritize    Move a ticket to a new priority.
-              pull          Pull waiting tickets into open slots.
-              release       Release a ticket's claim.
+              pull          Pull done tickets into open slots.
               set-lane      Set a ticket's lane.
-              transition    Move a ticket to a wait state.
+              stop          Stop work on a ticket.
             """),
     }
     # WHEN

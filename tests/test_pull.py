@@ -32,7 +32,7 @@ class FakeTicket(NamedTuple):
     ticket_id: str
     state: str
     priority: str
-    waiting_for: str | None
+    finished: bool
 
 
 class PullRun(NamedTuple):
@@ -61,6 +61,12 @@ Backlog = inf
 Done = inf
 """
 
+TRANSITIONS = {
+    "Backlog": "In Progress",
+    "In Progress": "In Work",
+    "In Work": "Done",
+}
+
 # A hook call the test never expects: exit 1, no output.
 # Any fake branch that returns this is a guard, not a stub.
 UNEXPECTED_HOOK_CALL = HookResult(1, "", "")
@@ -74,7 +80,7 @@ def pull_env() -> dict[str, str]:
     env = dict(os.environ)
     env["DESCRIBE_HOOK"] = "fake-describe"
     env["COUNT_HOOK"] = "fake-count"
-    env["LIST_WAITING_HOOK"] = "fake-list-waiting"
+    env["LIST_DONE_HOOK"] = "fake-list-done"
     env["SYSTEM_MOVE_HOOK"] = "fake-system-move"
     return env
 
@@ -103,17 +109,21 @@ def run_pull(runner: CliRunner) -> RunPull:
                     return overrides[f"count:{state}"]
                 count = sum(1 for ticket in board if ticket.state == state)
                 return HookResult(0, f"count = {count}\n", "")
-            if hook == env.get("LIST_WAITING_HOOK"):
+            if hook == env.get("LIST_DONE_HOOK"):
                 if set(hook_env) != {"WORKPULL_STATE"}:
                     return UNEXPECTED_HOOK_CALL
                 state = hook_env["WORKPULL_STATE"]
-                if f"list-waiting:{state}" in overrides:
-                    return overrides[f"list-waiting:{state}"]
-                waiting = sorted(
-                    (ticket for ticket in board if ticket.waiting_for == state),
+                if f"list-done:{state}" in overrides:
+                    return overrides[f"list-done:{state}"]
+                done = sorted(
+                    (
+                        ticket
+                        for ticket in board
+                        if ticket.state == state and ticket.finished
+                    ),
                     key=lambda ticket: ticket.priority,
                 )
-                names = ", ".join(f'"{ticket.ticket_id}"' for ticket in waiting)
+                names = ", ".join(f'"{ticket.ticket_id}"' for ticket in done)
                 return HookResult(0, f"tickets = [{names}]\n", "")
             if hook == env.get("SYSTEM_MOVE_HOOK"):
                 if set(hook_env) != {"WORKPULL_TICKET", "WORKPULL_TO_STATE"}:
@@ -124,9 +134,11 @@ def run_pull(runner: CliRunner) -> RunPull:
                     return overrides[f"system-move:{ticket_id}"]
                 for index, ticket in enumerate(board):
                     if ticket.ticket_id == ticket_id:
-                        if ticket.waiting_for != to_state:
+                        if not ticket.finished:
                             return UNEXPECTED_HOOK_CALL
-                        board[index] = ticket._replace(state=to_state, waiting_for=None)
+                        if TRANSITIONS.get(ticket.state) != to_state:
+                            return UNEXPECTED_HOOK_CALL
+                        board[index] = ticket._replace(state=to_state, finished=False)
                         return HookResult(0, f"{ticket_id}\n", "")
                 return UNEXPECTED_HOOK_CALL
             return UNEXPECTED_HOOK_CALL
@@ -162,79 +174,79 @@ def _pull_sweep_case_id(case: PullSweepCase) -> str:
     "case",
     [
         PullSweepCase(
-            case_name="nothing_waiting",
+            case_name="nothing_done",
             tickets=(
-                FakeTicket("ticket-1", "Backlog", "a0", None),
-                FakeTicket("ticket-2", "In Progress", "a0", None),
+                FakeTicket("ticket-1", "Backlog", "a0", False),
+                FakeTicket("ticket-2", "In Progress", "a0", False),
             ),
             expected_output="",
             expected_tickets=(
-                FakeTicket("ticket-1", "Backlog", "a0", None),
-                FakeTicket("ticket-2", "In Progress", "a0", None),
+                FakeTicket("ticket-1", "Backlog", "a0", False),
+                FakeTicket("ticket-2", "In Progress", "a0", False),
             ),
             expected_system_move_calls=0,
         ),
         PullSweepCase(
-            case_name="one_waiting_ticket",
+            case_name="one_done_ticket",
             tickets=(
-                FakeTicket("ticket-1", "Backlog", "a0", "In Progress"),
-                FakeTicket("ticket-2", "In Progress", "a0", None),
+                FakeTicket("ticket-1", "Backlog", "a0", True),
+                FakeTicket("ticket-2", "In Progress", "a0", False),
             ),
             expected_output="ticket-1\n",
             expected_tickets=(
-                FakeTicket("ticket-1", "In Progress", "a0", None),
-                FakeTicket("ticket-2", "In Progress", "a0", None),
+                FakeTicket("ticket-1", "In Progress", "a0", False),
+                FakeTicket("ticket-2", "In Progress", "a0", False),
             ),
             expected_system_move_calls=1,
         ),
         PullSweepCase(
             case_name="fills_open_slots_until_limit",
             tickets=(
-                FakeTicket("ticket-1", "Backlog", "a0", "In Progress"),
-                FakeTicket("ticket-2", "Backlog", "a1", "In Progress"),
-                FakeTicket("ticket-3", "Backlog", "a2", "In Progress"),
-                FakeTicket("ticket-4", "Backlog", "a3", "In Progress"),
+                FakeTicket("ticket-1", "Backlog", "a0", True),
+                FakeTicket("ticket-2", "Backlog", "a1", True),
+                FakeTicket("ticket-3", "Backlog", "a2", True),
+                FakeTicket("ticket-4", "Backlog", "a3", True),
             ),
             expected_output="ticket-1\nticket-2\nticket-3\n",
             expected_tickets=(
-                FakeTicket("ticket-1", "In Progress", "a0", None),
-                FakeTicket("ticket-2", "In Progress", "a1", None),
-                FakeTicket("ticket-3", "In Progress", "a2", None),
-                FakeTicket("ticket-4", "Backlog", "a3", "In Progress"),
+                FakeTicket("ticket-1", "In Progress", "a0", False),
+                FakeTicket("ticket-2", "In Progress", "a1", False),
+                FakeTicket("ticket-3", "In Progress", "a2", False),
+                FakeTicket("ticket-4", "Backlog", "a3", True),
             ),
             expected_system_move_calls=3,
         ),
         PullSweepCase(
-            case_name="priority_order_from_list_waiting",
+            case_name="priority_order_from_list_done",
             tickets=(
-                FakeTicket("ticket-1", "In Work", "a0", None),
-                FakeTicket("ticket-9", "Backlog", "a0", "In Work"),
-                FakeTicket("ticket-3", "Backlog", "a1", "In Work"),
-                FakeTicket("ticket-5", "Backlog", "a2", "In Work"),
+                FakeTicket("ticket-1", "In Work", "a0", False),
+                FakeTicket("ticket-9", "In Progress", "a0", True),
+                FakeTicket("ticket-3", "In Progress", "a1", True),
+                FakeTicket("ticket-5", "In Progress", "a2", True),
             ),
             expected_output="ticket-9\nticket-3\n",
             expected_tickets=(
-                FakeTicket("ticket-1", "In Work", "a0", None),
-                FakeTicket("ticket-9", "In Work", "a0", None),
-                FakeTicket("ticket-3", "In Work", "a1", None),
-                FakeTicket("ticket-5", "Backlog", "a2", "In Work"),
+                FakeTicket("ticket-1", "In Work", "a0", False),
+                FakeTicket("ticket-9", "In Work", "a0", False),
+                FakeTicket("ticket-3", "In Work", "a1", False),
+                FakeTicket("ticket-5", "In Progress", "a2", True),
             ),
             expected_system_move_calls=2,
         ),
         PullSweepCase(
             case_name="chain_opens_upstream_slot",
             tickets=(
-                FakeTicket("ticket-1", "Backlog", "a0", "In Progress"),
-                FakeTicket("ticket-2", "In Progress", "a0", "In Work"),
-                FakeTicket("ticket-3", "In Progress", "a1", None),
-                FakeTicket("ticket-4", "In Progress", "a2", None),
+                FakeTicket("ticket-1", "Backlog", "a0", True),
+                FakeTicket("ticket-2", "In Progress", "a0", True),
+                FakeTicket("ticket-3", "In Progress", "a1", False),
+                FakeTicket("ticket-4", "In Progress", "a2", False),
             ),
             expected_output="ticket-2\nticket-1\n",
             expected_tickets=(
-                FakeTicket("ticket-1", "In Progress", "a0", None),
-                FakeTicket("ticket-2", "In Work", "a0", None),
-                FakeTicket("ticket-3", "In Progress", "a1", None),
-                FakeTicket("ticket-4", "In Progress", "a2", None),
+                FakeTicket("ticket-1", "In Progress", "a0", False),
+                FakeTicket("ticket-2", "In Work", "a0", False),
+                FakeTicket("ticket-3", "In Progress", "a1", False),
+                FakeTicket("ticket-4", "In Progress", "a2", False),
             ),
             expected_system_move_calls=2,
         ),
@@ -263,15 +275,15 @@ def test_pull_failure_mid_sweep_leaves_earlier_moves_standing(
 ) -> None:
     # GIVEN
     tickets = (
-        FakeTicket("ticket-1", "In Work", "a0", "Done"),
-        FakeTicket("ticket-2", "In Progress", "a0", "In Work"),
-        FakeTicket("ticket-3", "Backlog", "a0", "In Progress"),
+        FakeTicket("ticket-1", "In Work", "a0", True),
+        FakeTicket("ticket-2", "In Progress", "a0", True),
+        FakeTicket("ticket-3", "Backlog", "a0", True),
     )
     expected: PullOutcome = {"exit_code": 3, "output": "ticket-1\n"}
     expected_tickets = (
-        FakeTicket("ticket-1", "Done", "a0", None),
-        FakeTicket("ticket-2", "In Progress", "a0", "In Work"),
-        FakeTicket("ticket-3", "Backlog", "a0", "In Progress"),
+        FakeTicket("ticket-1", "Done", "a0", False),
+        FakeTicket("ticket-2", "In Progress", "a0", True),
+        FakeTicket("ticket-3", "Backlog", "a0", True),
     )
     # WHEN
     run = run_pull(
@@ -310,8 +322,8 @@ def _pull_hook_failure_mid_sweep_case_id(
             expected_output="ticket-1\n",
         ),
         PullHookFailureMidSweepCase(
-            case_name="list_waiting_fails_mid_sweep",
-            overrides={"list-waiting:In Work": HookResult(3, "", "")},
+            case_name="list_done_fails_mid_sweep",
+            overrides={"list-done:In Progress": HookResult(3, "", "")},
             expected_exit_code=3,
             expected_output="ticket-1\n",
         ),
@@ -323,18 +335,18 @@ def test_pull_hook_failure_mid_sweep_leaves_earlier_moves_standing(
 ) -> None:
     # GIVEN
     tickets = (
-        FakeTicket("ticket-1", "In Work", "a0", "Done"),
-        FakeTicket("ticket-2", "In Progress", "a0", "In Work"),
-        FakeTicket("ticket-3", "Backlog", "a0", "In Progress"),
+        FakeTicket("ticket-1", "In Work", "a0", True),
+        FakeTicket("ticket-2", "In Progress", "a0", True),
+        FakeTicket("ticket-3", "Backlog", "a0", True),
     )
     expected: PullOutcome = {
         "exit_code": case.expected_exit_code,
         "output": case.expected_output,
     }
     expected_tickets = (
-        FakeTicket("ticket-1", "Done", "a0", None),
-        FakeTicket("ticket-2", "In Progress", "a0", "In Work"),
-        FakeTicket("ticket-3", "Backlog", "a0", "In Progress"),
+        FakeTicket("ticket-1", "Done", "a0", False),
+        FakeTicket("ticket-2", "In Progress", "a0", True),
+        FakeTicket("ticket-3", "Backlog", "a0", True),
     )
     # WHEN
     run = run_pull(pull_env(), tickets, case.overrides)
@@ -346,13 +358,13 @@ def test_pull_hook_failure_mid_sweep_leaves_earlier_moves_standing(
     assert run.called_hooks.count("fake-system-move") == 1
 
 
-def test_pull_without_list_waiting_hook_moves_nothing(run_pull: RunPull) -> None:
+def test_pull_without_list_done_hook_moves_nothing(run_pull: RunPull) -> None:
     # GIVEN
-    tickets = (FakeTicket("ticket-1", "Backlog", "a0", "In Progress"),)
+    tickets = (FakeTicket("ticket-1", "Backlog", "a0", True),)
     expected: PullOutcome = {"exit_code": 0, "output": ""}
     # WHEN
     env = pull_env()
-    env.pop("LIST_WAITING_HOOK", None)
+    env.pop("LIST_DONE_HOOK", None)
     run = run_pull(env, tickets, {})
     result = run.result
     # THEN
@@ -422,20 +434,20 @@ def _pull_failure_case_id(case: PullFailureCase) -> str:
             expected_output="system move hook returned no ticket id\n",
         ),
         PullFailureCase(
-            case_name="list_waiting_wrong_shape",
+            case_name="list_done_wrong_shape",
             unset_hooks=(),
             overrides={
-                "list-waiting:Done": HookResult(0, 'tickets = "ticket-1"\n', "")
+                "list-done:In Work": HookResult(0, 'tickets = "ticket-1"\n', "")
             },
             expected_exit_code=2,
-            expected_output="invalid list-waiting output: expected tickets\n",
+            expected_output="invalid list-done output: expected tickets\n",
         ),
     ],
     ids=_pull_failure_case_id,
 )
 def test_pull_hook_failure(run_pull: RunPull, case: PullFailureCase) -> None:
     # GIVEN
-    tickets = (FakeTicket("ticket-1", "Backlog", "a0", "In Progress"),)
+    tickets = (FakeTicket("ticket-1", "Backlog", "a0", True),)
     expected: PullOutcome = {
         "exit_code": case.expected_exit_code,
         "output": case.expected_output,
@@ -459,6 +471,11 @@ from pathlib import Path
 
 STATE_PATH = Path("pull_backend_state.json")
 DESCRIBE_VIEW = __DESCRIBE_VIEW__
+TRANSITIONS = {
+    "Backlog": "In Progress",
+    "In Progress": "In Work",
+    "In Work": "Done",
+}
 
 
 def load_state():
@@ -487,16 +504,16 @@ def main():
             1 for ticket in state["tickets"] if ticket["state"] == state_name
         )
         sys.stdout.write(f"count = {count}\n")
-    elif hook == "list-waiting":
+    elif hook == "list-done":
         check_env({"WORKPULL_STATE"})
         state_name = os.environ["WORKPULL_STATE"]
-        waiting = [
+        done = [
             ticket
             for ticket in state["tickets"]
-            if ticket["waiting_for"] == state_name
+            if ticket["state"] == state_name and ticket["finished"]
         ]
-        waiting.sort(key=lambda ticket: ticket["priority"])
-        names = ", ".join('"' + ticket["ticket"] + '"' for ticket in waiting)
+        done.sort(key=lambda ticket: ticket["priority"])
+        names = ", ".join('"' + ticket["ticket"] + '"' for ticket in done)
         sys.stdout.write("tickets = [" + names + "]\n")
     elif hook == "system-move":
         check_env({"WORKPULL_TICKET", "WORKPULL_TO_STATE"})
@@ -504,10 +521,12 @@ def main():
         to_state = os.environ["WORKPULL_TO_STATE"]
         for ticket in state["tickets"]:
             if ticket["ticket"] == ticket_id:
-                if ticket["waiting_for"] != to_state:
+                if not ticket["finished"]:
+                    sys.exit(1)
+                if TRANSITIONS.get(ticket["state"]) != to_state:
                     sys.exit(1)
                 ticket["state"] = to_state
-                ticket["waiting_for"] = None
+                ticket["finished"] = False
                 save_state(state)
                 sys.stdout.write(ticket_id + "\n")
                 return
@@ -535,7 +554,7 @@ def write_pull_backend(
                         "ticket": ticket.ticket_id,
                         "state": ticket.state,
                         "priority": ticket.priority,
-                        "waiting_for": ticket.waiting_for,
+                        "finished": ticket.finished,
                     }
                     for ticket in tickets
                 ]
@@ -545,7 +564,7 @@ def write_pull_backend(
     return {
         "DESCRIBE_HOOK": hook_command("mock_pull_backend.py describe"),
         "COUNT_HOOK": hook_command("mock_pull_backend.py count"),
-        "LIST_WAITING_HOOK": hook_command("mock_pull_backend.py list-waiting"),
+        "LIST_DONE_HOOK": hook_command("mock_pull_backend.py list-done"),
         "SYSTEM_MOVE_HOOK": hook_command("mock_pull_backend.py system-move"),
     }
 
@@ -557,7 +576,7 @@ def read_pull_backend_state() -> tuple[FakeTicket, ...]:
             ticket_id=ticket["ticket"],
             state=ticket["state"],
             priority=ticket["priority"],
-            waiting_for=ticket["waiting_for"],
+            finished=ticket["finished"],
         )
         for ticket in state["tickets"]
     )
@@ -570,13 +589,13 @@ def test_pull_real_hook(
 ) -> None:
     # GIVEN
     tickets = (
-        FakeTicket("ticket-1", "Backlog", "a0", "In Progress"),
-        FakeTicket("ticket-2", "In Progress", "a0", None),
+        FakeTicket("ticket-1", "Backlog", "a0", True),
+        FakeTicket("ticket-2", "In Progress", "a0", False),
     )
     expected: PullOutcome = {"exit_code": 0, "output": "ticket-1\n"}
     expected_tickets = (
-        FakeTicket("ticket-1", "In Progress", "a0", None),
-        FakeTicket("ticket-2", "In Progress", "a0", None),
+        FakeTicket("ticket-1", "In Progress", "a0", False),
+        FakeTicket("ticket-2", "In Progress", "a0", False),
     )
     # WHEN
     with isolated_filesystem():
@@ -598,7 +617,7 @@ def test_pull_help(runner: CliRunner, normalize_help: NormalizeHelp) -> None:
         "exit_code": 0,
         "help_text": normalize_help("""Usage: cli pull [OPTIONS]
 
-            Pull waiting tickets into open slots.
+            Pull done tickets into open slots.
 
             Options:
               --help  Show this message and exit.
