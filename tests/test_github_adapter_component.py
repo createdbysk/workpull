@@ -293,8 +293,8 @@ def test_component_end_to_end_flow(
     assert discard.output.strip() == "2"
     assert empty_count.exception is None
     assert empty_count.output.strip() == "count = 0"
-    assert discarded_state.exit_code == 1
-    assert discarded_state.output.strip() == ""
+    assert discarded_state.exception is None
+    assert discarded_state.output.strip() == "Done"
 
 
 def test_component_prioritize_changes_claim_order(
@@ -737,3 +737,90 @@ def test_component_native_state_mapping(
     assert stored_by_number["2"]["state"] == "closed"
     assert stored_by_number["2"]["state_reason"] == "not_planned"
     assert stored_by_number["2"]["labels"] == []
+
+
+def test_component_adopt_closed_issue_enters_done(
+    runner: CliRunner,
+    isolated_filesystem: IsolatedFilesystem,
+    hook_command: HookCommand,
+) -> None:
+    # GIVEN
+    # WHEN
+    with isolated_filesystem():
+        Path("github_state.json").write_text(
+            json.dumps(
+                {
+                    "config": CONFIG,
+                    "issues": [
+                        {
+                            "number": "1",
+                            "body": "First issue",
+                            "labels": [],
+                            "state": "closed",
+                            "state_reason": "not_planned",
+                        }
+                    ],
+                }
+            )
+        )
+        env = adapter_env(adapter_hooks(hook_command))
+        adopt = runner.invoke(cli, ["adopt", "1"], env=env, obj={})
+        done_state = runner.invoke(cli, ["get-state", "1"], env=env, obj={})
+        count = runner.invoke(cli, ["count", "Done"], env=env, obj={})
+        stored = json.loads(Path("github_state.json").read_text())
+    # THEN
+    assert adopt.exception is None
+    assert adopt.output.strip() == "1"
+    assert done_state.exception is None
+    assert done_state.output.strip() == "Done"
+    assert count.exception is None
+    assert count.output.strip() == "count = 0"
+    stored_issue = stored["issues"][0]
+    assert stored_issue["labels"] == ["workpull:Done"]
+    assert stored_issue["state"] == "closed"
+    assert stored_issue["state_reason"] == "not_planned"
+    assert stored_issue["body"] == (
+        "First issue\n"
+        "\n"
+        "<!-- workpull:record:start -->\n"
+        "```toml\n"
+        'key = "5"\n'
+        "```\n"
+        "<!-- workpull:record:end -->\n"
+    )
+
+
+def test_component_adopt_closed_issue_refused_by_default_lane_gate(
+    runner: CliRunner,
+    isolated_filesystem: IsolatedFilesystem,
+    hook_command: HookCommand,
+) -> None:
+    # GIVEN
+    # WHEN
+    with isolated_filesystem():
+        Path("github_state.json").write_text(
+            json.dumps(
+                {
+                    "config": CONFIG_LANES,
+                    "issues": [
+                        {
+                            "number": "1",
+                            "body": "First issue",
+                            "labels": [],
+                            "state": "closed",
+                            "state_reason": "completed",
+                        }
+                    ],
+                }
+            )
+        )
+        env = adapter_env(adapter_hooks(hook_command))
+        adopt = runner.invoke(cli, ["adopt", "1"], env=env, obj={})
+        stored = json.loads(Path("github_state.json").read_text())
+    # THEN
+    assert adopt.exit_code == 2
+    assert adopt.output.strip() == (
+        "adopt refused: ticket cannot start in the default lane"
+    )
+    assert stored["issues"][0]["labels"] == []
+    assert stored["issues"][0]["body"] == "First issue"
