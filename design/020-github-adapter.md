@@ -48,10 +48,12 @@ against.
 - `DESCRIBE_HOOK` — no context. Prints the describe
   TOML: `states`, `[transitions]`, `[wip_limits]`
   with exactly `work` and `wait` per state.
-- `ADOPT_HOOK` — `WORKPULL_TICKET`, and on an
-  in-progress adoption `WORKPULL_TO_STATE` naming
-  the matching state (design 021). Prints the
-  ticket id.
+- `ADOPT_HOOK` — `WORKPULL_TICKET` and
+  `WORKPULL_LANE` (the lane the operator names,
+  or `WORKPULL_NO_LANE` on a board without
+  swimlanes), and on an in-progress adoption
+  `WORKPULL_TO_STATE` naming the matching state
+  (design 021). Prints the ticket id.
 - `PRIORITIZE_HOOK` — `WORKPULL_TICKET`,
   `WORKPULL_AFTER` (a ticket id, or the sentinel
   `WORKPULL_TOP`). Prints the ticket id.
@@ -244,11 +246,15 @@ implementation of the backend side.
   Workpull: it assigns the state Workpull names —
   the first state in the describe list, or the
   matching state for an issue already in progress
-  (design 021) — and an initial priority key after
-  the maximum key among the tickets currently
-  adopted, so adoption order among live tickets is
-  priority order until a prioritize move changes
-  it.
+  (design 021) — records the issue in the lane
+  Workpull names (`WORKPULL_LANE`, applied as the
+  lane label on a board that declares swimlanes;
+  an issue already carrying a different lane
+  label is refused), and assigns an initial
+  priority key after the maximum key among the
+  tickets currently adopted, so adoption order
+  among live tickets is priority order until a
+  prioritize move changes it.
 - Discard removes a ticket's record (see the
   per-ticket record section), so a discarded
   ticket's key value may later be assigned again

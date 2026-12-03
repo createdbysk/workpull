@@ -239,7 +239,7 @@ def main():
         save_state(state)
         sys.stdout.write(ticket["ticket"] + "\n")
     elif hook == "adopt":
-        check_env({"WORKPULL_TICKET"})
+        check_env({"WORKPULL_TICKET", "WORKPULL_LANE"})
         ticket_id = os.environ["WORKPULL_TICKET"]
         if ticket_id not in state["unadopted"]:
             sys.exit(1)
@@ -549,7 +549,7 @@ def _two_backlog_tickets_state() -> MockBackendState:
         MockBackendEnvCase(
             case_name="adopt",
             hook="adopt",
-            env={"WORKPULL_TICKET": "ticket-9"},
+            env={"WORKPULL_TICKET": "ticket-9", "WORKPULL_LANE": "WORKPULL_NO_LANE"},
             initial_state=_unadopted_ticket_9_state(),
         ),
         MockBackendEnvCase(
@@ -2683,10 +2683,11 @@ def test_component_adopt_assigns_first_state_and_lowest_priority(
         # WHEN the operator adopts ticket-3
         adopt_result = CliRunner().invoke(
             cli,
-            ["adopt", "ticket-3"],
+            ["adopt", "ticket-3", "WORKPULL_NO_LANE"],
             env={
                 **os.environ,
                 "ADOPT_HOOK": hooks.adopt,
+                "DESCRIBE_HOOK": hooks.describe,
             },
         )
 
@@ -2819,10 +2820,11 @@ def test_component_adopt_rejects_ticket_already_in_system(
         # WHEN the operator adopts ticket-1
         adopt_result = CliRunner().invoke(
             cli,
-            ["adopt", "ticket-1"],
+            ["adopt", "ticket-1", "WORKPULL_NO_LANE"],
             env={
                 **os.environ,
                 "ADOPT_HOOK": hooks.adopt,
+                "DESCRIBE_HOOK": hooks.describe,
             },
         )
 
@@ -3108,10 +3110,11 @@ def test_component_adopt_with_many_tickets_claims_adopted_ticket_last(
         # WHEN the operator adopts ticket-12
         adopt_result = CliRunner().invoke(
             cli,
-            ["adopt", "ticket-12"],
+            ["adopt", "ticket-12", "WORKPULL_NO_LANE"],
             env={
                 **os.environ,
                 "ADOPT_HOOK": hooks.adopt,
+                "DESCRIBE_HOOK": hooks.describe,
             },
         )
 
@@ -3176,18 +3179,20 @@ def test_component_adopt_two_tickets_keys_increase_in_adoption_order(
         # WHEN the operator adopts ticket-2 and ticket-3
         first_adopt_result = CliRunner().invoke(
             cli,
-            ["adopt", "ticket-2"],
+            ["adopt", "ticket-2", "WORKPULL_NO_LANE"],
             env={
                 **os.environ,
                 "ADOPT_HOOK": hooks.adopt,
+                "DESCRIBE_HOOK": hooks.describe,
             },
         )
         second_adopt_result = CliRunner().invoke(
             cli,
-            ["adopt", "ticket-3"],
+            ["adopt", "ticket-3", "WORKPULL_NO_LANE"],
             env={
                 **os.environ,
                 "ADOPT_HOOK": hooks.adopt,
+                "DESCRIBE_HOOK": hooks.describe,
             },
         )
 
@@ -3338,10 +3343,11 @@ def test_component_adopt_after_discard_of_highest_key_comes_after_every_issued_k
         )
         adopt_result = CliRunner().invoke(
             cli,
-            ["adopt", "ticket-3"],
+            ["adopt", "ticket-3", "WORKPULL_NO_LANE"],
             env={
                 **os.environ,
                 "ADOPT_HOOK": hooks.adopt,
+                "DESCRIBE_HOOK": hooks.describe,
             },
         )
 

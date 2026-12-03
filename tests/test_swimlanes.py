@@ -1753,7 +1753,7 @@ class LaneAdoptRun(NamedTuple):
 
 
 RunLaneAdopt = Callable[
-    [str, dict[str, str], HookResult, HookResult, HookResult, HookResult, HookResult],
+    [str, str, dict[str, str], HookResult, HookResult, HookResult, HookResult],
     LaneAdoptRun,
 ]
 
@@ -1772,11 +1772,11 @@ def lane_adopt_env() -> dict[str, str]:
 def run_lane_adopt(runner: CliRunner) -> RunLaneAdopt:
     def _run(
         ticket: str,
+        lane: str,
         env: dict[str, str],
         get_state_result: HookResult,
         describe_result: HookResult,
         count_result: HookResult,
-        get_lane_result: HookResult,
         adopt_result: HookResult,
     ) -> LaneAdoptRun:
         called_hooks: list[str] = []
@@ -1796,10 +1796,6 @@ def run_lane_adopt(runner: CliRunner) -> RunLaneAdopt:
                 if set(hook_env) != {"WORKPULL_STATE"}:
                     return HookResult(1, "", "")
                 return count_result
-            if hook == env.get("GET_LANE_HOOK"):
-                if hook_env != {"WORKPULL_TICKET": ticket}:
-                    return HookResult(1, "", "")
-                return get_lane_result
             if hook == env.get("ADOPT_HOOK"):
                 captured_env.update(hook_env)
                 if hook_env.get("WORKPULL_TICKET") != ticket:
@@ -1809,7 +1805,7 @@ def run_lane_adopt(runner: CliRunner) -> RunLaneAdopt:
 
         result = runner.invoke(
             cli,
-            ["adopt", ticket],
+            ["adopt", ticket, lane],
             env=env,
             obj={"run_hook": _fake_run_hook},
         )
@@ -1826,11 +1822,11 @@ def test_adopt_in_progress_with_lane_room(run_lane_adopt: RunLaneAdopt) -> None:
     # WHEN
     run = run_lane_adopt(
         "ticket-1",
+        "Bug",
         lane_adopt_env(),
         HookResult(0, "In Progress\n", ""),
         HookResult(0, LANE_VIEW, ""),
         HookResult(0, lane_count(1, 0, 0), ""),
-        HookResult(0, "Bug\n", ""),
         HookResult(0, "ticket-1\n", ""),
     )
     # THEN
@@ -1838,26 +1834,24 @@ def test_adopt_in_progress_with_lane_room(run_lane_adopt: RunLaneAdopt) -> None:
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-1\n"
     assert run.called_hooks == (
-        "fake-get-state",
         "fake-describe",
+        "fake-get-state",
         "fake-count",
-        "fake-get-lane",
         "fake-adopt",
     )
     assert run.adopt_env == {
         "WORKPULL_TICKET": "ticket-1",
+        "WORKPULL_LANE": "Bug",
         "WORKPULL_TO_STATE": "In Progress",
     }
 
 
 class LaneAdoptRefusalCase(NamedTuple):
     case_name: str
+    lane: str
     get_state_stdout: str
     count_stdout: str
-    get_lane_hook_set: bool
-    get_lane_result: HookResult
     expected_output: str
-    expected_get_lane_calls: int
     expected_count_calls: int
 
 
@@ -1870,94 +1864,34 @@ def _lane_adopt_refusal_case_id(case: LaneAdoptRefusalCase) -> str:
     [
         LaneAdoptRefusalCase(
             case_name="lane_full",
+            lane="Bug",
             get_state_stdout="In Progress\n",
             count_stdout=lane_count(1, 1, 0),
-            get_lane_hook_set=True,
-            get_lane_result=HookResult(0, "Bug\n", ""),
             expected_output="adopt refused: lane 'Bug' is at its limit\n",
-            expected_get_lane_calls=1,
             expected_count_calls=1,
         ),
         LaneAdoptRefusalCase(
-            case_name="state_full_skips_lane_fetch",
+            case_name="state_full_skips_lane_total_fetch",
+            lane="Bug",
             get_state_stdout="In Progress\n",
             count_stdout=lane_count(3, 0, 0),
-            get_lane_hook_set=True,
-            get_lane_result=HookResult(0, "Bug\n", ""),
             expected_output="adopt refused: 'In Progress' is at its limit\n",
-            expected_get_lane_calls=0,
-            expected_count_calls=1,
-        ),
-        LaneAdoptRefusalCase(
-            case_name="no_lane_reported",
-            get_state_stdout="In Progress\n",
-            count_stdout=lane_count(1, 0, 0),
-            get_lane_hook_set=True,
-            get_lane_result=HookResult(1, "", ""),
-            expected_output="adopt refused: ticket reports no lane\n",
-            expected_get_lane_calls=1,
-            expected_count_calls=1,
-        ),
-        LaneAdoptRefusalCase(
-            case_name="undeclared_lane",
-            get_state_stdout="In Progress\n",
-            count_stdout=lane_count(1, 0, 0),
-            get_lane_hook_set=True,
-            get_lane_result=HookResult(0, "Other\n", ""),
-            expected_output=(
-                "get-lane hook returned a lane not in describe: 'Other'\n"
-            ),
-            expected_get_lane_calls=1,
-            expected_count_calls=1,
-        ),
-        LaneAdoptRefusalCase(
-            case_name="missing_get_lane_hook",
-            get_state_stdout="In Progress\n",
-            count_stdout=lane_count(1, 0, 0),
-            get_lane_hook_set=False,
-            get_lane_result=HookResult(0, "Bug\n", ""),
-            expected_output="GET_LANE_HOOK is not set\n",
-            expected_get_lane_calls=0,
             expected_count_calls=1,
         ),
         LaneAdoptRefusalCase(
             case_name="default_lane_cannot_start",
+            lane="Feature",
             get_state_stdout="In Progress\n",
             count_stdout=lane_count(1, 0, 0),
-            get_lane_hook_set=True,
-            get_lane_result=HookResult(0, "Feature\n", ""),
             expected_output="adopt refused: ticket cannot start in the default lane\n",
-            expected_get_lane_calls=1,
             expected_count_calls=1,
         ),
         LaneAdoptRefusalCase(
             case_name="default_lane_refusal_precedes_lane_limit",
+            lane="Feature",
             get_state_stdout="In Progress\n",
             count_stdout=lane_count(2, 0, 2),
-            get_lane_hook_set=True,
-            get_lane_result=HookResult(0, "Feature\n", ""),
             expected_output="adopt refused: ticket cannot start in the default lane\n",
-            expected_get_lane_calls=1,
-            expected_count_calls=1,
-        ),
-        LaneAdoptRefusalCase(
-            case_name="terminal_default_lane_cannot_start",
-            get_state_stdout="Done\n",
-            count_stdout=lane_count(0, 0, 0),
-            get_lane_hook_set=True,
-            get_lane_result=HookResult(0, "Feature\n", ""),
-            expected_output="adopt refused: ticket cannot start in the default lane\n",
-            expected_get_lane_calls=1,
-            expected_count_calls=1,
-        ),
-        LaneAdoptRefusalCase(
-            case_name="terminal_no_lane_reported",
-            get_state_stdout="Done\n",
-            count_stdout=lane_count(0, 0, 0),
-            get_lane_hook_set=True,
-            get_lane_result=HookResult(1, "", ""),
-            expected_output="adopt refused: ticket reports no lane\n",
-            expected_get_lane_calls=1,
             expected_count_calls=1,
         ),
     ],
@@ -1966,27 +1900,53 @@ def _lane_adopt_refusal_case_id(case: LaneAdoptRefusalCase) -> str:
 def test_adopt_in_progress_lane_refusals(
     run_lane_adopt: RunLaneAdopt, case: LaneAdoptRefusalCase
 ) -> None:
-    # GIVEN
-    env = lane_adopt_env()
-    if not case.get_lane_hook_set:
-        env.pop("GET_LANE_HOOK", None)
     # WHEN
     run = run_lane_adopt(
         "ticket-1",
-        env,
+        case.lane,
+        lane_adopt_env(),
         HookResult(0, case.get_state_stdout, ""),
         HookResult(0, LANE_VIEW, ""),
         HookResult(0, case.count_stdout, ""),
-        case.get_lane_result,
         HookResult(0, "ticket-1\n", ""),
     )
     # THEN
     assert run.result.exit_code == 2
     assert run.result.output == case.expected_output
     assert "fake-adopt" not in run.called_hooks
+    assert "fake-get-lane" not in run.called_hooks
     assert run.adopt_env == {}
-    assert run.called_hooks.count("fake-get-lane") == case.expected_get_lane_calls
     assert run.called_hooks.count("fake-count") == case.expected_count_calls
+
+
+def test_adopt_into_terminal_state_with_default_lane(
+    run_lane_adopt: RunLaneAdopt,
+) -> None:
+    # WHEN
+    run = run_lane_adopt(
+        "ticket-1",
+        "Feature",
+        lane_adopt_env(),
+        HookResult(0, "Done\n", ""),
+        HookResult(0, LANE_VIEW, ""),
+        HookResult(0, lane_count(0, 0, 0), ""),
+        HookResult(0, "ticket-1\n", ""),
+    )
+    # THEN
+    assert run.result.exception is None
+    assert run.result.exit_code == 0
+    assert run.result.output == "ticket-1\n"
+    assert run.called_hooks == (
+        "fake-describe",
+        "fake-get-state",
+        "fake-count",
+        "fake-adopt",
+    )
+    assert run.adopt_env == {
+        "WORKPULL_TICKET": "ticket-1",
+        "WORKPULL_LANE": "Feature",
+        "WORKPULL_TO_STATE": "Done",
+    }
 
 
 def test_adopt_first_state_stays_ungated_with_lanes(
@@ -1995,38 +1955,40 @@ def test_adopt_first_state_stays_ungated_with_lanes(
     # WHEN
     run = run_lane_adopt(
         "ticket-1",
+        "Bug",
         lane_adopt_env(),
         HookResult(0, "Backlog\n", ""),
         HookResult(0, LANE_VIEW, ""),
         HookResult(0, lane_count(0, 0, 0), ""),
-        HookResult(0, "Bug\n", ""),
         HookResult(0, "ticket-1\n", ""),
     )
     # THEN
     assert run.result.exception is None
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-1\n"
-    assert run.called_hooks == ("fake-get-state", "fake-describe", "fake-adopt")
-    assert run.adopt_env == {"WORKPULL_TICKET": "ticket-1"}
+    assert run.called_hooks == ("fake-describe", "fake-get-state", "fake-adopt")
+    assert run.adopt_env == {"WORKPULL_TICKET": "ticket-1", "WORKPULL_LANE": "Bug"}
 
 
 def test_adopt_in_progress_without_default_lane(run_lane_adopt: RunLaneAdopt) -> None:
     # WHEN
     run = run_lane_adopt(
         "ticket-1",
+        "Feature",
         lane_adopt_env(),
         HookResult(0, "In Progress\n", ""),
         HookResult(0, NO_DEFAULT_LANE_VIEW, ""),
         HookResult(0, lane_count(1, 0, 0), ""),
-        HookResult(0, "Feature\n", ""),
         HookResult(0, "ticket-1\n", ""),
     )
     # THEN
     assert run.result.exception is None
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-1\n"
+    assert "fake-get-lane" not in run.called_hooks
     assert run.adopt_env == {
         "WORKPULL_TICKET": "ticket-1",
+        "WORKPULL_LANE": "Feature",
         "WORKPULL_TO_STATE": "In Progress",
     }
 
@@ -2037,19 +1999,22 @@ def test_adopt_first_state_in_default_lane_stays_ungated(
     # WHEN
     run = run_lane_adopt(
         "ticket-1",
+        "Feature",
         lane_adopt_env(),
         HookResult(0, "Backlog\n", ""),
         HookResult(0, LANE_VIEW, ""),
         HookResult(0, lane_count(0, 0, 0), ""),
-        HookResult(0, "Feature\n", ""),
         HookResult(0, "ticket-1\n", ""),
     )
     # THEN
     assert run.result.exception is None
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-1\n"
-    assert run.called_hooks == ("fake-get-state", "fake-describe", "fake-adopt")
-    assert run.adopt_env == {"WORKPULL_TICKET": "ticket-1"}
+    assert run.called_hooks == ("fake-describe", "fake-get-state", "fake-adopt")
+    assert run.adopt_env == {
+        "WORKPULL_TICKET": "ticket-1",
+        "WORKPULL_LANE": "Feature",
+    }
 
 
 def test_adopt_lane_free_backend_never_calls_get_lane(
@@ -2070,11 +2035,11 @@ Done = inf
     # WHEN
     run = run_lane_adopt(
         "ticket-1",
+        "WORKPULL_NO_LANE",
         lane_adopt_env(),
         HookResult(0, "In Progress\n", ""),
         HookResult(0, lane_free_view, ""),
         HookResult(0, "count = 1\n", ""),
-        HookResult(0, "Bug\n", ""),
         HookResult(0, "ticket-1\n", ""),
     )
     # THEN
@@ -2084,6 +2049,7 @@ Done = inf
     assert "fake-get-lane" not in run.called_hooks
     assert run.adopt_env == {
         "WORKPULL_TICKET": "ticket-1",
+        "WORKPULL_LANE": "WORKPULL_NO_LANE",
         "WORKPULL_TO_STATE": "In Progress",
     }
 
@@ -2396,10 +2362,6 @@ def _run_multi_adopt(
             if set(hook_env) != {"WORKPULL_STATE"}:
                 return HookResult(1, "", "")
             return count_by_state[hook_env["WORKPULL_STATE"]]
-        if hook == "fake-get-lane":
-            if hook_env != {"WORKPULL_TICKET": "ticket-1"}:
-                return HookResult(1, "", "")
-            return HookResult(0, lane + "\n", "")
         if hook == "fake-adopt":
             captured_env.update(hook_env)
             if hook_env.get("WORKPULL_TICKET") != "ticket-1":
@@ -2408,7 +2370,7 @@ def _run_multi_adopt(
         return HookResult(1, "", "")
 
     result = runner.invoke(
-        cli, ["adopt", "ticket-1"], env=env, obj={"run_hook": _fake_run_hook}
+        cli, ["adopt", "ticket-1", lane], env=env, obj={"run_hook": _fake_run_hook}
     )
     return LaneAdoptRun(
         result=result,
@@ -2456,5 +2418,6 @@ def test_adopt_into_terminal_state_skips_lane_total_check(
     assert run.result.output == "ticket-1\n"
     assert run.adopt_env == {
         "WORKPULL_TICKET": "ticket-1",
+        "WORKPULL_LANE": "Bug",
         "WORKPULL_TO_STATE": "Done",
     }

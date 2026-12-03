@@ -253,9 +253,19 @@
   refused, exit 2, adopt hook not called, no
   priority assigned, when either is at its
   limit. The pre-check shape, hook context
-  (`WORKPULL_TICKET`, plus `WORKPULL_TO_STATE`
-  only on the in-progress path), and refusal
-  reporting are as in design 021.
+  (`WORKPULL_TICKET` and `WORKPULL_LANE`, plus
+  `WORKPULL_TO_STATE` only on the in-progress
+  path), and refusal reporting are as in design
+  021.
+- Adopt takes a required lane argument (issue
+  #36): `adopt <ticket> <lane>`, the sentinel
+  `WORKPULL_NO_LANE` on a board without
+  swimlanes, validated symmetrically against
+  describe on every adopt. The ticket arrives in
+  the named lane in whichever state it enters,
+  first state included. The lane gates at adopt
+  compare the named lane; the get-lane hook is
+  not consulted during adopt.
 - "Adopt never puts a ticket into a wait" is
   reversed in wording only: wait is now a
   sub-state of the state the ticket enters, not
@@ -300,11 +310,14 @@
   stay allowed: set-lane needs the claim token,
   so the claim is the only way the ticket gets
   laned. Adopt-in-progress into the default
-  lane is refused, and set-lane into the
-  default lane for a started ticket is refused,
-  as in design 022. Started still means past
-  the first state, what core can see from
-  get-state.
+  lane is refused when the target is a working
+  state, and set-lane into the default lane for
+  a started ticket is refused, as in design
+  022. A terminal target is exempt from the
+  adopt refusal: lane totals count working
+  states only, and a terminal ticket is not in
+  work. Started still means past the first
+  state, what core can see from get-state.
 - Set-lane is unchanged in shape: claim holder
   only, target lane declared, started tickets
   cannot move into the default lane, and when
@@ -314,8 +327,9 @@
 - A ticket that reports no lane when a lane
   decision is needed does not move into or
   within the working states: a pull skips it,
-  and an in-progress adoption of it is refused,
-  as in design 022.
+  as in design 022. Adopt needs no reported
+  lane: the operator names the lane at adopt,
+  and the lane gates compare the named lane.
 
 ## What this supersedes
 
@@ -419,6 +433,32 @@
   at or before its source, and behavior beyond
   the invariant is undefined rather than
   policed.
+- The lane at adopt is named by the operator
+  (issue #36), not reported by the backend:
+  adopt predates lanes, and the backend-reported
+  lane left no path for a ticket outside the
+  system to acquire one. The argument is
+  required, the sentinel `WORKPULL_NO_LANE`
+  stands for no lane on an unlaned board, and
+  describe is fetched on every adopt to validate
+  the two symmetrically. The named lane reaches
+  the hook as `WORKPULL_LANE`, always present,
+  as set-lane's lane does.
+- A terminal target is exempt from the
+  default-lane refusal at adopt: lane totals
+  count working states only, so the refusal's
+  purpose — keeping untriaged tickets out of
+  work — does not reach a terminal ticket. This
+  is what lets a closed ticket adopt into the
+  terminal state on a swimlane board (design
+  024).
+- The get-lane hook is not consulted during
+  adopt: the named lane is the lane, and asking
+  the backend too would leave two answers with
+  no rule for which wins. A backend that finds
+  the ticket already recorded in a different
+  lane refuses, as it does for a disagreeing
+  state label.
 
 ## Rough edges
 
