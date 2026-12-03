@@ -448,7 +448,7 @@ def test_adopt_failures_change_nothing(case: AdoptFailureCase) -> None:
 
 class AdoptClosedCase(NamedTuple):
     case_name: str
-    labels: tuple[str, ...]
+    state_reason: str
     to_state: str | None
 
 
@@ -460,19 +460,104 @@ def _adopt_closed_case_id(case: AdoptClosedCase) -> str:
     "case",
     [
         AdoptClosedCase(
-            case_name="closed_unlabeled",
-            labels=(),
+            case_name="closed_completed_first_state_call",
+            state_reason="completed",
             to_state=None,
         ),
         AdoptClosedCase(
-            case_name="closed_in_progress",
-            labels=("workpull:In Progress",),
-            to_state="In Progress",
+            case_name="closed_not_planned_terminal_call",
+            state_reason="not_planned",
+            to_state="Done",
         ),
     ],
     ids=_adopt_closed_case_id,
 )
-def test_adopt_closed_issue_fails_and_writes_nothing(case: AdoptClosedCase) -> None:
+def test_adopt_closed_issue_enters_terminal_state(case: AdoptClosedCase) -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=(),
+                state="closed",
+                state_reason=case.state_reason,
+            )
+        ],
+    )
+    # WHEN
+    adopted = backend.adopt_ticket(store, "1", case.to_state)
+    issue = store.get_issue("1")
+    # THEN
+    assert adopted == "1"
+    assert issue is not None
+    assert issue.labels == ("workpull:Done",)
+    assert issue.state == "closed"
+    assert issue.state_reason == case.state_reason
+    assert record_of(store, "1") == backend.Record(
+        key="5", finished=False, token_hash=None
+    )
+    assert backend.get_state(store, "1") == "Done"
+
+
+def test_adopt_closed_issue_with_terminal_label_enters_terminal_state() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull:Done",),
+                state="closed",
+                state_reason="completed",
+            )
+        ],
+    )
+    # WHEN
+    adopted = backend.adopt_ticket(store, "1", "Done")
+    issue = store.get_issue("1")
+    # THEN
+    assert adopted == "1"
+    assert issue is not None
+    assert issue.labels == ("workpull:Done",)
+    assert issue.state == "closed"
+    assert issue.state_reason == "completed"
+    assert record_of(store, "1") == backend.Record(
+        key="5", finished=False, token_hash=None
+    )
+
+
+class AdoptClosedRefusalCase(NamedTuple):
+    case_name: str
+    labels: tuple[str, ...]
+    to_state: str | None
+
+
+def _adopt_closed_refusal_case_id(case: AdoptClosedRefusalCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        AdoptClosedRefusalCase(
+            case_name="closed_nonterminal_label",
+            labels=("workpull:In Progress",),
+            to_state="In Progress",
+        ),
+        AdoptClosedRefusalCase(
+            case_name="closed_wrong_to_state",
+            labels=(),
+            to_state="Backlog",
+        ),
+    ],
+    ids=_adopt_closed_refusal_case_id,
+)
+def test_adopt_closed_issue_refusals_write_nothing(
+    case: AdoptClosedRefusalCase,
+) -> None:
     # GIVEN
     store = FakeGithubStore(
         CONFIG,
@@ -494,6 +579,27 @@ def test_adopt_closed_issue_fails_and_writes_nothing(case: AdoptClosedCase) -> N
     assert issue.labels == case.labels
     assert issue.body == "Body of 1"
     assert backend.parse_record(issue.body) is None
+
+
+def test_adopt_closed_already_adopted_issue_fails() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None)
+    adopted = store.get_issue("1")
+    assert adopted is not None
+    store.update_issue(
+        backend.Issue(
+            number=adopted.number,
+            body=adopted.body,
+            labels=adopted.labels,
+            state="closed",
+            state_reason="completed",
+        )
+    )
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.adopt_ticket(store, "1", "Done")
+    assert record_of(store, "1").key == "5"
 
 
 def test_adopt_in_progress_into_terminal_state_closes_issue_as_completed() -> None:
@@ -1236,8 +1342,7 @@ def test_discard_removes_record_and_label_together() -> None:
     assert backend.count_state(store, "Backlog") == backend.StateCount(
         count=0, lanes=()
     )
-    with pytest.raises(backend.AdapterFailure):
-        backend.get_state(store, "1")
+    assert backend.get_state(store, "1") == "Done"
     with pytest.raises(backend.AdapterFailure):
         backend.stop_ticket(store, "1", claim.token)
 
@@ -1265,6 +1370,43 @@ def test_get_state_of_unadopted_ticket_fails() -> None:
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
         backend.get_state(store, "1")
+
+
+class GetStateClosedCase(NamedTuple):
+    case_name: str
+    state_reason: str
+
+
+def _get_state_closed_case_id(case: GetStateClosedCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        GetStateClosedCase(case_name="closed_completed", state_reason="completed"),
+        GetStateClosedCase(case_name="closed_not_planned", state_reason="not_planned"),
+    ],
+    ids=_get_state_closed_case_id,
+)
+def test_get_state_of_closed_unadopted_issue_reports_terminal(
+    case: GetStateClosedCase,
+) -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=(),
+                state="closed",
+                state_reason=case.state_reason,
+            )
+        ],
+    )
+    # WHEN / THEN
+    assert backend.get_state(store, "1") == "Done"
 
 
 def test_list_done_returns_priority_order() -> None:

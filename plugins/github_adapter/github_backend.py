@@ -27,10 +27,11 @@ and is never stored.
 The adapter also maps Workpull states onto GitHub's
 native states (design 024): a ticket reaching a
 terminal state is closed as completed, discard
-closes as not planned, adopting a closed issue is
-refused, and entering the state named In Progress
-sets the configured project's Status field to
-In Progress. Workpull core knows none of this.
+closes as not planned, adopting a closed issue
+places it in the terminal state, and entering the
+state named In Progress sets the configured
+project's Status field to In Progress. Workpull
+core knows none of this.
 """
 
 import base64
@@ -618,6 +619,20 @@ def _first_state(store: GithubStore) -> str:
     return first
 
 
+def _terminal_state(store: GithubStore) -> str:
+    try:
+        view = tomllib.loads(store.read_config())
+    except tomllib.TOMLDecodeError as exc:
+        raise AdapterFailure("malformed workpull.toml") from exc
+    states = view.get("states")
+    if not isinstance(states, list) or not states:
+        raise AdapterFailure("malformed workpull.toml")
+    last = states[-1]
+    if not isinstance(last, str):
+        raise AdapterFailure("malformed workpull.toml")
+    return last
+
+
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -728,12 +743,16 @@ def describe_output(store: GithubStore) -> str:
 
 def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
     issue = _require_issue(store, ticket)
-    if issue.state == "closed":
-        raise AdapterFailure(f"ticket is closed: {ticket}")
     if parse_record(issue.body) is not None:
         raise AdapterFailure(f"ticket is already adopted: {ticket}")
     label_state = state_of(issue)
-    if to_state is None:
+    if issue.state == "closed":
+        target_state = _terminal_state(store)
+        if to_state is not None and to_state != target_state:
+            raise AdapterFailure(f"ticket is closed: {ticket}")
+        if label_state is not None and label_state != target_state:
+            raise AdapterFailure(f"ticket is already in progress: {ticket}")
+    elif to_state is None:
         target_state = _first_state(store)
         if label_state is not None and label_state != target_state:
             raise AdapterFailure(f"ticket is already in progress: {ticket}")
@@ -754,6 +773,9 @@ def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
         if default_lane is not None:
             labels = labels + (LANE_LABEL_PREFIX + default_lane,)
     terminal = _is_terminal(store, target_state)
+    closing = terminal and issue.state != "closed"
+    native_state = "closed" if closing else issue.state
+    native_reason = "completed" if closing else issue.state_reason
     _apply_project_status(store, ticket, target_state)
     if len(key) > MAX_KEY_LENGTH:
         ordered = sorted(adopted, key=lambda pair: pair[1].key) + [(issue, record)]
@@ -771,8 +793,8 @@ def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
                         number=target.number,
                         body=render_body(target.body, spread_record),
                         labels=labels,
-                        state="closed" if terminal else target.state,
-                        state_reason="completed" if terminal else target.state_reason,
+                        state=native_state,
+                        state_reason=native_reason,
                     )
                 )
             else:
@@ -783,8 +805,8 @@ def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
             number=issue.number,
             body=render_body(issue.body, record),
             labels=labels,
-            state="closed" if terminal else issue.state,
-            state_reason="completed" if terminal else issue.state_reason,
+            state=native_state,
+            state_reason=native_reason,
         )
     )
     return ticket
@@ -986,9 +1008,11 @@ def set_lane(store: GithubStore, ticket: str, lane: str, token: str) -> str:
 def get_state(store: GithubStore, ticket: str) -> str:
     issue = _require_issue(store, ticket)
     state = state_of(issue)
-    if state is None:
-        raise AdapterFailure(f"ticket is not adopted: {ticket}")
-    return state
+    if state is not None:
+        return state
+    if issue.state == "closed":
+        return _terminal_state(store)
+    raise AdapterFailure(f"ticket is not adopted: {ticket}")
 
 
 def list_done(store: GithubStore, state: str) -> tuple[str, ...]:
@@ -1011,6 +1035,7 @@ def system_move(store: GithubStore, ticket: str, to_state: str) -> str:
     if current_state is None or transitions.get(current_state) != to_state:
         raise AdapterFailure(f"ticket cannot move to: {to_state}")
     terminal = to_state not in transitions
+    closing = terminal and issue.state != "closed"
     _apply_project_status(store, ticket, to_state)
     labels = tuple(
         STATE_LABEL_PREFIX + to_state if label.startswith(STATE_LABEL_PREFIX) else label
@@ -1024,8 +1049,8 @@ def system_move(store: GithubStore, ticket: str, to_state: str) -> str:
                 Record(key=record.key, finished=False, token_hash=record.token_hash),
             ),
             labels=labels,
-            state="closed" if terminal else issue.state,
-            state_reason="completed" if terminal else issue.state_reason,
+            state="closed" if closing else issue.state,
+            state_reason="completed" if closing else issue.state_reason,
         )
     )
     return ticket

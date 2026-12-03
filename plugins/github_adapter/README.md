@@ -99,15 +99,17 @@ sees them.
   outgoing transition) is closed as completed, and
   discard closes the issue as not planned, in the
   same write as the label and record changes.
-  Adopting a closed issue is refused, and the
-  adapter never opens an issue. When
+  Adopting a closed issue places it in the
+  terminal state, and the adapter never opens an
+  issue. When
   `github_project` is configured, entering the
   state named In Progress sets the project's Status
   field to In Progress; no other state is mapped.
   Closed issues drop out of the list operations:
   count, list-done, and claim see only open issues,
   while get-state still reports a closed ticket's
-  label state.
+  label state, or the terminal state when it
+  carries no label.
 - Everything else lives in one marked block in the
   issue body, between `<!-- workpull:record:start -->`
   and `<!-- workpull:record:end -->`: the priority
