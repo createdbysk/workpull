@@ -39,6 +39,8 @@ RunHook = Callable[[str, dict[str, str]], HookResult]
 
 _STATE_NAME = re.compile(r"^[A-Za-z0-9 _-]+$")
 
+NO_LANE = "WORKPULL_NO_LANE"
+
 
 def run_hook(hook_command: str, env: dict[str, str]) -> HookResult:
     """Run a hook command, no shell. Returns a HookResult.
@@ -328,7 +330,23 @@ def cli(ctx: click.Context) -> None:
     ctx.obj.setdefault("run_hook", run_hook)
 
 
-def _adopt_target_state(ticket: str, run_hook_fn: RunHook) -> str | None:
+def _validate_adopt_lane(lane: str, view: dict[str, Any]) -> None:
+    if "swimlanes" in view:
+        if lane not in view["swimlanes"]:
+            click.echo(f"adopt refused: {lane!r} is not a declared swimlane", err=True)
+            raise click.exceptions.Exit(2)
+    elif lane != NO_LANE:
+        click.echo(
+            "adopt refused: lane must be WORKPULL_NO_LANE when "
+            "describe declares no swimlanes",
+            err=True,
+        )
+        raise click.exceptions.Exit(2)
+
+
+def _adopt_target_state(
+    ticket: str, lane: str, view: dict[str, Any], run_hook_fn: RunHook
+) -> str | None:
     """The state an in-progress ticket enters, or None for first-state adopt."""
     get_state_hook = os.environ.get("GET_STATE_HOOK")
     if not get_state_hook:
@@ -340,7 +358,6 @@ def _adopt_target_state(ticket: str, run_hook_fn: RunHook) -> str | None:
     if not state:
         click.echo("get-state hook returned no state", err=True)
         raise click.exceptions.Exit(2)
-    view = _fetch_describe_view(run_hook_fn)
     if state not in view["wip_limits"]:
         click.echo(f"adopt refused: {state!r} is not in describe", err=True)
         raise click.exceptions.Exit(2)
@@ -350,35 +367,32 @@ def _adopt_target_state(ticket: str, run_hook_fn: RunHook) -> str | None:
     if not counts.count < view["wip_limits"][state]:
         click.echo(f"adopt refused: {state!r} is at its limit", err=True)
         raise click.exceptions.Exit(2)
-    if "swimlanes" in view:
-        lane = _fetch_lane(ticket, view, run_hook_fn)
-        if lane is None:
-            click.echo("adopt refused: ticket reports no lane", err=True)
-            raise click.exceptions.Exit(2)
+    if "swimlanes" in view and state in _working_states(view):
         if lane == view.get("default_lane"):
             click.echo(
                 "adopt refused: ticket cannot start in the default lane", err=True
             )
             raise click.exceptions.Exit(2)
-        if state in _working_states(view):
-            totals = _lane_totals(view, {state: counts}, run_hook_fn)
-            if not totals[lane] < view["lane_limits"][lane]:
-                click.echo(
-                    f"adopt refused: lane {lane!r} is at its limit",
-                    err=True,
-                )
-                raise click.exceptions.Exit(2)
+        totals = _lane_totals(view, {state: counts}, run_hook_fn)
+        if not totals[lane] < view["lane_limits"][lane]:
+            click.echo(
+                f"adopt refused: lane {lane!r} is at its limit",
+                err=True,
+            )
+            raise click.exceptions.Exit(2)
     return state
 
 
-def adopt(ticket: str, run_hook_fn: RunHook) -> None:
+def adopt(ticket: str, lane: str, run_hook_fn: RunHook) -> None:
     """Adopt a ticket."""
     hook = os.environ.get("ADOPT_HOOK")
     if not hook:
         click.echo("ADOPT_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
-    to_state = _adopt_target_state(ticket, run_hook_fn)
-    hook_env = {"WORKPULL_TICKET": ticket}
+    view = _fetch_describe_view(run_hook_fn)
+    _validate_adopt_lane(lane, view)
+    to_state = _adopt_target_state(ticket, lane, view, run_hook_fn)
+    hook_env = {"WORKPULL_TICKET": ticket, "WORKPULL_LANE": lane}
     if to_state is not None:
         hook_env["WORKPULL_TO_STATE"] = to_state
     result = run_hook_fn(hook, hook_env)
@@ -794,10 +808,11 @@ def pull_command(ctx: click.Context) -> None:
 
 @cli.command(name="adopt")
 @click.argument("ticket")
+@click.argument("lane")
 @click.pass_context
-def adopt_command(ctx: click.Context, ticket: str) -> None:
+def adopt_command(ctx: click.Context, ticket: str, lane: str) -> None:
     """Adopt a ticket."""
-    adopt(ticket, ctx.obj["run_hook"])
+    adopt(ticket, lane, ctx.obj["run_hook"])
 
 
 @cli.command(name="claim-ticket")
