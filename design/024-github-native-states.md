@@ -28,9 +28,12 @@ issue, and it now closes issues as below.
   adoption — sets the status. No other state is
   mapped, and leaving In Progress changes no
   status: the adapter chooses not to map the rest.
-- Adopting a closed issue is refused: the adopt
-  hook exits non-zero and writes nothing. A closed
-  issue is never reopened by the adapter.
+- Adopting a closed issue places it in the
+  terminal state. Get-state reports the terminal
+  state for a closed issue that carries no state
+  label, so core's adopt-in-progress lands it
+  there, capacity-checked like any in-progress
+  adoption. The adapter never reopens an issue.
 
 ## Configuration
 
@@ -74,9 +77,18 @@ issue, and it now closes issues as below.
   claim see only open issues. A ticket closed in
   a terminal state no longer counts against that
   state's limit, and get-state still reports its
-  label state. The per-ticket record is untouched
-  by closing, except on discard, which removes
-  it.
+  label state. A closed issue with no state label
+  reports the terminal state instead, which is
+  what adopt-in-progress reads. The per-ticket
+  record is untouched by closing, except on
+  discard, which removes it.
+- On a board with swimlanes, core's
+  adopt-in-progress lane gate still applies
+  before the adopt hook runs: a closed issue
+  with no lane label reports the default lane
+  and is refused there, before the hook. The
+  terminal placement is what the hook does when
+  core lets the adoption through.
 - The fake GitHub layer the tests use supports
   the same operations offline: the state file
   carries each issue's native state, its reason,
@@ -105,6 +117,20 @@ issue, and it now closes issues as below.
 - Adopting into a terminal state closes the issue
   too: reaching the state is reaching it, however
   the ticket got there.
+- A closed issue adopts into the terminal state
+  regardless of its close reason, completed or
+  not planned. Terminal entry closes only an
+  open issue: an already-closed issue keeps its
+  native state and reason untouched.
+- The terminal state a closed issue reports is
+  the last declared state, as the first state
+  is the first declared.
+- A closed issue is adopted only into the
+  terminal state: a non-terminal state label, or
+  a named target state other than the terminal,
+  is refused. The label and the native state
+  disagree, and the adapter does not guess which
+  is right.
 
 ## What this supersedes
 
