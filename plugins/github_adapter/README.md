@@ -16,7 +16,11 @@ swimlanes, add a global `swimlanes` list, an optional
 `default_lane` naming one declared lane, and a
 `[lane_limits]` table with one limit per lane. The
 describe hook reads that file through the GitHub API
-and prints it.
+and prints it. One adapter-only key is allowed: an
+optional `github_project` naming the number of a
+GitHub Project linked to the repository. The describe
+hook omits it from what it prints, because Workpull
+core knows nothing about GitHub Projects.
 
 Set the repository and credential in the environment
 the hooks inherit:
@@ -26,7 +30,9 @@ the hooks inherit:
 - `GITHUB_TOKEN`: a credential with write access to
   the repository's issues. Every operator's hooks must
   be able to edit issue bodies, because the per-ticket
-  record lives in the body.
+  record lives in the body. When `github_project` is
+  configured, the credential also needs Projects
+  write access, or moves into In Progress fail.
 - `GITHUB_API_URL`: optional, defaults to
   `https://api.github.com`.
 - `WORKPULL_GITHUB_CONFIG_BRANCH`: optional, the
@@ -87,9 +93,21 @@ sees them.
   in the default lane, until the ticket is set-lane'd
   into a named lane. Claim and finish in the default
   lane stay allowed.
-- The adapter neither opens nor closes issues. The
-  terminal workflow state is a `workpull:` label like
-  any other.
+- The adapter maps Workpull states onto GitHub's
+  native states; Workpull core knows nothing about
+  them. A ticket that reaches a terminal state (no
+  outgoing transition) is closed as completed, and
+  discard closes the issue as not planned, in the
+  same write as the label and record changes.
+  Adopting a closed issue is refused, and the
+  adapter never opens an issue. When
+  `github_project` is configured, entering the
+  state named In Progress sets the project's Status
+  field to In Progress; no other state is mapped.
+  Closed issues drop out of the list operations:
+  count, list-done, and claim see only open issues,
+  while get-state still reports a closed ticket's
+  label state.
 - Everything else lives in one marked block in the
   issue body, between `<!-- workpull:record:start -->`
   and `<!-- workpull:record:end -->`: the priority
@@ -133,4 +151,6 @@ never the live API. Setting `WORKPULL_GITHUB_STATE_FILE`
 to a JSON file selects the file-backed store the tests
 use: the file holds the repository config text under
 `config` and the issues under `issues`, each with a
-`number`, a `body`, and `labels`.
+`number`, a `body`, and `labels`, plus the native
+`state`, `state_reason`, and `project_status` once
+the adapter writes them.

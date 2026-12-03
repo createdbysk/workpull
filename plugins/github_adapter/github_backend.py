@@ -23,6 +23,14 @@ finished flag, and the claim token's SHA-256 hash
 live in the marked TOML block in the issue body. The
 plaintext token is returned once, by the claim hook,
 and is never stored.
+
+The adapter also maps Workpull states onto GitHub's
+native states (design 024): a ticket reaching a
+terminal state is closed as completed, discard
+closes as not planned, adopting a closed issue is
+refused, and entering the state named In Progress
+sets the configured project's Status field to
+In Progress. Workpull core knows none of this.
 """
 
 import base64
@@ -44,6 +52,34 @@ RECORD_START = "<!-- workpull:record:start -->"
 RECORD_END = "<!-- workpull:record:end -->"
 TOP_SENTINEL = "WORKPULL_TOP"
 MAX_KEY_LENGTH = 24
+IN_PROGRESS_STATE = "In Progress"
+IN_PROGRESS_STATUS = "In Progress"
+PROJECT_QUERY = (
+    "query($owner: String!, $name: String!, $issueNumber: Int!) {"
+    " repository(owner: $owner, name: $name) {"
+    " projectsV2(first: 100) { nodes { id number } }"
+    " issue(number: $issueNumber) { id }"
+    " } }"
+)
+STATUS_FIELD_QUERY = (
+    "query($projectId: ID!) {"
+    " node(id: $projectId) {"
+    " ... on ProjectV2 {"
+    ' field(name: "Status") {'
+    " ... on ProjectV2SingleSelectField { id options { id name } }"
+    " } } } }"
+)
+ADD_ITEM_MUTATION = (
+    "mutation($projectId: ID!, $contentId: ID!) {"
+    " addProjectV2ItemById(input: {projectId: $projectId, contentId: $contentId})"
+    " { item { id } } }"
+)
+SET_STATUS_MUTATION = (
+    "mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {"
+    " updateProjectV2ItemFieldValue(input: {projectId: $projectId, itemId: $itemId,"
+    " fieldId: $fieldId, value: {singleSelectOptionId: $optionId}})"
+    " { projectV2Item { id } } }"
+)
 
 
 class AdapterFailure(Exception):
@@ -58,6 +94,8 @@ class Issue(NamedTuple):
     number: str
     body: str
     labels: tuple[str, ...]
+    state: str
+    state_reason: str | None
 
 
 class Record(NamedTuple):
@@ -96,10 +134,25 @@ class GithubStore:
     def update_issue(self, issue: Issue) -> None:
         raise NotImplementedError
 
+    def set_project_status(self, number: str, project_number: int, status: str) -> None:
+        raise NotImplementedError
+
 
 def _json_str(value: Any) -> str:
     if not isinstance(value, str):
         raise AdapterFailure("unexpected GitHub value")
+    return value
+
+
+def _graphql_dict(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise AdapterFailure("unexpected GitHub response")
+    return value
+
+
+def _graphql_list(value: Any) -> list[Any]:
+    if not isinstance(value, list):
+        raise AdapterFailure("unexpected GitHub response")
     return value
 
 
@@ -122,7 +175,17 @@ def _issue_from_json(item: Any) -> Issue:
             labels.append(_json_str(label.get("name")))
         else:
             labels.append(_json_str(label))
-    return Issue(number=number_text, body=body, labels=tuple(labels))
+    state_value = item.get("state")
+    state = "open" if state_value is None else _json_str(state_value)
+    reason_value = item.get("state_reason")
+    state_reason = None if reason_value is None else _json_str(reason_value)
+    return Issue(
+        number=number_text,
+        body=body,
+        labels=tuple(labels),
+        state=state,
+        state_reason=state_reason,
+    )
 
 
 class FileGithubStore(GithubStore):
@@ -151,19 +214,22 @@ class FileGithubStore(GithubStore):
     def read_config(self) -> str:
         return _json_str(self._load().get("config"))
 
+    def _all_issues(self) -> list[Issue]:
+        raw = self._load().get("issues")
+        if not isinstance(raw, list):
+            raise AdapterFailure("unexpected GitHub state file")
+        return [_issue_from_json(item) for item in raw]
+
     @override
     def get_issue(self, number: str) -> Issue | None:
-        for issue in self.list_issues():
+        for issue in self._all_issues():
             if issue.number == number:
                 return issue
         return None
 
     @override
     def list_issues(self) -> list[Issue]:
-        raw = self._load().get("issues")
-        if not isinstance(raw, list):
-            raise AdapterFailure("unexpected GitHub state file")
-        return [_issue_from_json(item) for item in raw]
+        return [issue for issue in self._all_issues() if issue.state == "open"]
 
     @override
     def update_issue(self, issue: Issue) -> None:
@@ -175,7 +241,22 @@ class FileGithubStore(GithubStore):
             if isinstance(item, dict) and str(item.get("number")) == issue.number:
                 item["body"] = issue.body
                 item["labels"] = list(issue.labels)
+                item["state"] = issue.state
+                item["state_reason"] = issue.state_reason
         self._save(data)
+
+    @override
+    def set_project_status(self, number: str, project_number: int, status: str) -> None:
+        data = self._load()
+        raw = data.get("issues")
+        if not isinstance(raw, list):
+            raise AdapterFailure("unexpected GitHub state file")
+        for item in raw:
+            if isinstance(item, dict) and str(item.get("number")) == number:
+                item["project_status"] = status
+                self._save(data)
+                return
+        raise AdapterFailure(f"unknown issue: {number}")
 
 
 class HttpGithubStore(GithubStore):
@@ -256,7 +337,83 @@ class HttpGithubStore(GithubStore):
         self._request(
             "PATCH",
             f"/repos/{self._repo}/issues/{issue.number}",
-            {"body": issue.body, "labels": list(issue.labels)},
+            {
+                "body": issue.body,
+                "labels": list(issue.labels),
+                "state": issue.state,
+                "state_reason": issue.state_reason,
+            },
+        )
+
+    def _graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        data = json.dumps({"query": query, "variables": variables}).encode()
+        request = urllib.request.Request(
+            self._api_url.rstrip("/") + "/graphql", data=data, method="POST"
+        )
+        request.add_header("Accept", "application/vnd.github+json")
+        if self._token:
+            request.add_header("Authorization", f"Bearer {self._token}")
+        request.add_header("Content-Type", "application/json")
+        try:
+            with self._opener(request) as response:
+                result = json.loads(response.read().decode())
+        except urllib.error.HTTPError as exc:
+            raise AdapterFailure("GitHub request failed") from exc
+        except (urllib.error.URLError, ValueError) as exc:
+            raise AdapterFailure("GitHub request failed") from exc
+        if not isinstance(result, dict) or "errors" in result:
+            raise AdapterFailure("GitHub request failed")
+        return _graphql_dict(result.get("data"))
+
+    @override
+    def set_project_status(self, number: str, project_number: int, status: str) -> None:
+        owner, separator, repo = self._repo.partition("/")
+        if not separator or not owner or not repo:
+            raise AdapterFailure("unexpected GitHub repository")
+        try:
+            issue_number = int(number)
+        except ValueError as exc:
+            raise AdapterFailure("unexpected GitHub issue number") from exc
+        data = self._graphql(
+            PROJECT_QUERY,
+            {"owner": owner, "name": repo, "issueNumber": issue_number},
+        )
+        repository = _graphql_dict(data.get("repository"))
+        projects = _graphql_dict(repository.get("projectsV2"))
+        project_id: str | None = None
+        for node in _graphql_list(projects.get("nodes")):
+            node_dict = _graphql_dict(node)
+            if node_dict.get("number") == project_number:
+                project_id = _json_str(node_dict.get("id"))
+        if project_id is None:
+            raise AdapterFailure("GitHub project not found")
+        content_id = _json_str(_graphql_dict(repository.get("issue")).get("id"))
+        field_data = self._graphql(STATUS_FIELD_QUERY, {"projectId": project_id})
+        field = _graphql_dict(_graphql_dict(field_data.get("node")).get("field"))
+        field_id = _json_str(field.get("id"))
+        option_id: str | None = None
+        for option in _graphql_list(field.get("options")):
+            option_dict = _graphql_dict(option)
+            if option_dict.get("name") == status:
+                option_id = _json_str(option_dict.get("id"))
+        if option_id is None:
+            raise AdapterFailure("GitHub project status not found")
+        item_data = self._graphql(
+            ADD_ITEM_MUTATION,
+            {"projectId": project_id, "contentId": content_id},
+        )
+        item = _graphql_dict(
+            _graphql_dict(item_data.get("addProjectV2ItemById")).get("item")
+        )
+        item_id = _json_str(item.get("id"))
+        self._graphql(
+            SET_STATUS_MUTATION,
+            {
+                "projectId": project_id,
+                "itemId": item_id,
+                "fieldId": field_id,
+                "optionId": option_id,
+            },
         )
 
 
@@ -389,6 +546,19 @@ def _transitions(store: GithubStore) -> dict[str, str]:
     return transitions
 
 
+def _is_terminal(store: GithubStore, state: str) -> bool:
+    return state not in _transitions(store)
+
+
+def _apply_project_status(store: GithubStore, ticket: str, state: str) -> None:
+    if state != IN_PROGRESS_STATE:
+        return
+    project = _github_project(store)
+    if project is None:
+        return
+    store.set_project_status(ticket, project, IN_PROGRESS_STATUS)
+
+
 def _key_to_fraction(key: str) -> Fraction:
     return Fraction(int(key), 10 ** len(key))
 
@@ -467,16 +637,99 @@ def _save_record(store: GithubStore, issue: Issue, record: Record) -> None:
             number=issue.number,
             body=render_body(issue.body, record),
             labels=issue.labels,
+            state=issue.state,
+            state_reason=issue.state_reason,
         )
     )
 
 
+def _github_project(store: GithubStore) -> int | None:
+    project = _config_view(store).get("github_project")
+    if project is None:
+        return None
+    if isinstance(project, bool) or not isinstance(project, int):
+        raise AdapterFailure("malformed workpull.toml")
+    return project
+
+
+def _toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value != value:
+            return "nan"
+        if value in (float("inf"), float("-inf")):
+            return "inf" if value > 0 else "-inf"
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        entries = ", ".join(
+            f"{json.dumps(key)} = {_toml_value(item)}" for key, item in value.items()
+        )
+        return "{" + entries + "}"
+    raise AdapterFailure("malformed workpull.toml")
+
+
+def _render_describe(view: dict[str, Any]) -> str:
+    known = {
+        "states",
+        "transitions",
+        "wip_limits",
+        "swimlanes",
+        "default_lane",
+        "lane_limits",
+    }
+    if not set(view) <= known | {"github_project"}:
+        raise AdapterFailure("malformed workpull.toml")
+    states = view.get("states")
+    transitions = view.get("transitions")
+    wip_limits = view.get("wip_limits")
+    if (
+        not isinstance(states, list)
+        or not isinstance(transitions, dict)
+        or not isinstance(wip_limits, dict)
+    ):
+        raise AdapterFailure("malformed workpull.toml")
+    lines = [f"states = {_toml_value(states)}"]
+    if "swimlanes" in view:
+        lines.append(f"swimlanes = {_toml_value(view['swimlanes'])}")
+    if "default_lane" in view:
+        lines.append(f"default_lane = {_toml_value(view['default_lane'])}")
+    lines.append("")
+    lines.append("[transitions]")
+    for source, target in transitions.items():
+        lines.append(f"{json.dumps(source)} = {_toml_value(target)}")
+    lines.append("")
+    lines.append("[wip_limits]")
+    for state, limit in wip_limits.items():
+        lines.append(f"{json.dumps(state)} = {_toml_value(limit)}")
+    if "lane_limits" in view:
+        lane_limits = view["lane_limits"]
+        if not isinstance(lane_limits, dict):
+            raise AdapterFailure("malformed workpull.toml")
+        lines.append("")
+        lines.append("[lane_limits]")
+        for lane, limit in lane_limits.items():
+            lines.append(f"{json.dumps(lane)} = {_toml_value(limit)}")
+    return "\n".join(lines) + "\n"
+
+
 def describe_output(store: GithubStore) -> str:
-    return store.read_config()
+    view = _config_view(store)
+    if "github_project" not in view:
+        return store.read_config()
+    return _render_describe(view)
 
 
 def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
     issue = _require_issue(store, ticket)
+    if issue.state == "closed":
+        raise AdapterFailure(f"ticket is closed: {ticket}")
     if parse_record(issue.body) is not None:
         raise AdapterFailure(f"ticket is already adopted: {ticket}")
     label_state = state_of(issue)
@@ -500,6 +753,8 @@ def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
         default_lane = _default_lane(store)
         if default_lane is not None:
             labels = labels + (LANE_LABEL_PREFIX + default_lane,)
+    terminal = _is_terminal(store, target_state)
+    _apply_project_status(store, ticket, target_state)
     if len(key) > MAX_KEY_LENGTH:
         ordered = sorted(adopted, key=lambda pair: pair[1].key) + [(issue, record)]
         for (target, target_record), spread_key in zip(
@@ -516,6 +771,8 @@ def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
                         number=target.number,
                         body=render_body(target.body, spread_record),
                         labels=labels,
+                        state="closed" if terminal else target.state,
+                        state_reason="completed" if terminal else target.state_reason,
                     )
                 )
             else:
@@ -526,6 +783,8 @@ def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
             number=issue.number,
             body=render_body(issue.body, record),
             labels=labels,
+            state="closed" if terminal else issue.state,
+            state_reason="completed" if terminal else issue.state_reason,
         )
     )
     return ticket
@@ -668,6 +927,8 @@ def discard_ticket(store: GithubStore, ticket: str, token: str) -> str:
                 if not label.startswith(STATE_LABEL_PREFIX)
                 and not label.startswith(LANE_LABEL_PREFIX)
             ),
+            state="closed",
+            state_reason="not_planned",
         )
     )
     return ticket
@@ -710,7 +971,15 @@ def set_lane(store: GithubStore, ticket: str, lane: str, token: str) -> str:
     labels = tuple(
         label for label in issue.labels if not label.startswith(LANE_LABEL_PREFIX)
     ) + (LANE_LABEL_PREFIX + lane,)
-    store.update_issue(Issue(number=issue.number, body=issue.body, labels=labels))
+    store.update_issue(
+        Issue(
+            number=issue.number,
+            body=issue.body,
+            labels=labels,
+            state=issue.state,
+            state_reason=issue.state_reason,
+        )
+    )
     return ticket
 
 
@@ -738,8 +1007,11 @@ def system_move(store: GithubStore, ticket: str, to_state: str) -> str:
     if not record.finished or record.token_hash is not None:
         raise AdapterFailure(f"ticket is not done and unclaimed: {ticket}")
     current_state = state_of(issue)
-    if current_state is None or _transitions(store).get(current_state) != to_state:
+    transitions = _transitions(store)
+    if current_state is None or transitions.get(current_state) != to_state:
         raise AdapterFailure(f"ticket cannot move to: {to_state}")
+    terminal = to_state not in transitions
+    _apply_project_status(store, ticket, to_state)
     labels = tuple(
         STATE_LABEL_PREFIX + to_state if label.startswith(STATE_LABEL_PREFIX) else label
         for label in issue.labels
@@ -752,6 +1024,8 @@ def system_move(store: GithubStore, ticket: str, to_state: str) -> str:
                 Record(key=record.key, finished=False, token_hash=record.token_hash),
             ),
             labels=labels,
+            state="closed" if terminal else issue.state,
+            state_reason="completed" if terminal else issue.state_reason,
         )
     )
     return ticket

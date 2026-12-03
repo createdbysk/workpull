@@ -119,6 +119,27 @@ def write_lane_github_state(issues: list[FakeIssue]) -> None:
     )
 
 
+CONFIG_PROJECT = "github_project = 3\n" + CONFIG
+
+
+def write_project_github_state(issues: list[FakeIssue]) -> None:
+    Path("github_state.json").write_text(
+        json.dumps(
+            {
+                "config": CONFIG_PROJECT,
+                "issues": [
+                    {
+                        "number": issue.number,
+                        "body": issue.body,
+                        "labels": list(issue.labels),
+                    }
+                    for issue in issues
+                ],
+            }
+        )
+    )
+
+
 def adapter_hooks(hook_command: HookCommand) -> AdapterHooks:
     def hook(script: str) -> str:
         return hook_command((ADAPTER_DIR / script).as_posix())
@@ -647,3 +668,72 @@ def test_component_done_ticket_set_lane_not_checked_against_lane_total(
     assert set_lane.output.strip() == "3"
     labels_by_number = {issue["number"]: issue["labels"] for issue in stored["issues"]}
     assert labels_by_number["3"] == case.expected_done_labels
+
+
+def test_component_native_state_mapping(
+    runner: CliRunner,
+    isolated_filesystem: IsolatedFilesystem,
+    hook_command: HookCommand,
+) -> None:
+    # GIVEN
+    issues = [
+        FakeIssue(number="1", body="First issue", labels=()),
+        FakeIssue(number="2", body="Second issue", labels=()),
+    ]
+    # WHEN
+    with isolated_filesystem():
+        write_project_github_state(issues)
+        env = adapter_env(adapter_hooks(hook_command))
+        describe = runner.invoke(cli, ["describe"], env=env, obj={})
+        adopt_one = runner.invoke(cli, ["adopt", "1"], env=env, obj={})
+        adopt_two = runner.invoke(cli, ["adopt", "2"], env=env, obj={})
+        first_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
+        first_token = claim_token(first_claim.output)
+        first_move = runner.invoke(cli, ["finish", "1", first_token], env=env, obj={})
+        started = json.loads(Path("github_state.json").read_text())
+        second_claim = runner.invoke(
+            cli, ["claim-ticket", "In Progress"], env=env, obj={}
+        )
+        second_token = claim_token(second_claim.output)
+        second_move = runner.invoke(cli, ["finish", "1", second_token], env=env, obj={})
+        done_state = runner.invoke(cli, ["get-state", "1"], env=env, obj={})
+        discard_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
+        discard_token = claim_token(discard_claim.output)
+        discard = runner.invoke(cli, ["discard", "2", discard_token], env=env, obj={})
+        stored = json.loads(Path("github_state.json").read_text())
+    # THEN
+    assert describe.exception is None
+    assert describe.output.strip() == (
+        'states = ["Backlog", "In Progress", "Done"]\n'
+        "\n"
+        "[transitions]\n"
+        '"Backlog" = "In Progress"\n'
+        '"In Progress" = "Done"\n'
+        "\n"
+        "[wip_limits]\n"
+        '"Backlog" = inf\n'
+        '"In Progress" = 1\n'
+        '"Done" = inf'
+    )
+    assert adopt_one.exception is None
+    assert adopt_one.output.strip() == "1"
+    assert adopt_two.exception is None
+    assert adopt_two.output.strip() == "2"
+    assert first_move.exception is None
+    assert first_move.output.strip() == "1"
+    started_by_number = {issue["number"]: issue for issue in started["issues"]}
+    assert started_by_number["1"]["project_status"] == "In Progress"
+    assert started_by_number["1"]["state"] == "open"
+    assert second_move.exception is None
+    assert second_move.output.strip() == "1"
+    assert done_state.exception is None
+    assert done_state.output.strip() == "Done"
+    assert discard.exception is None
+    assert discard.output.strip() == "2"
+    stored_by_number = {issue["number"]: issue for issue in stored["issues"]}
+    assert stored_by_number["1"]["state"] == "closed"
+    assert stored_by_number["1"]["state_reason"] == "completed"
+    assert stored_by_number["1"]["labels"] == ["workpull:Done"]
+    assert stored_by_number["2"]["state"] == "closed"
+    assert stored_by_number["2"]["state_reason"] == "not_planned"
+    assert stored_by_number["2"]["labels"] == []
