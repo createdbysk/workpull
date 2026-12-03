@@ -82,13 +82,15 @@ issue, and it now closes issues as below.
   what adopt-in-progress reads. The per-ticket
   record is untouched by closing, except on
   discard, which removes it.
-- On a board with swimlanes, core's
-  adopt-in-progress lane gate still applies
-  before the adopt hook runs: a closed issue
-  with no lane label reports the default lane
-  and is refused there, before the hook. The
-  terminal placement is what the hook does when
-  core lets the adoption through.
+- On a board with swimlanes, adopt names the
+  lane (issue #36), and a terminal target is
+  exempt from core's default-lane gate, so a
+  closed issue adopts into the terminal state
+  on a swimlane board too, in the lane the
+  operator names. The adapter applies that
+  lane's label with the state label and the
+  record; an issue already carrying a different
+  lane label is refused, writes nothing.
 - The fake GitHub layer the tests use supports
   the same operations offline: the state file
   carries each issue's native state, its reason,
@@ -131,6 +133,14 @@ issue, and it now closes issues as below.
   is refused. The label and the native state
   disagree, and the adapter does not guess which
   is right.
+- The lane at adopt is the one Workpull names
+  (`WORKPULL_LANE`, issue #36), applied as the
+  lane label in the same write as the state
+  label and the record. An issue already
+  carrying a different lane label is refused:
+  the label and the named lane disagree, and
+  the adapter does not guess which is right.
+  Adopt no longer stamps the default lane.
 
 ## What this supersedes
 

@@ -52,6 +52,7 @@ LANE_LABEL_PREFIX = "workpull-lane:"
 RECORD_START = "<!-- workpull:record:start -->"
 RECORD_END = "<!-- workpull:record:end -->"
 TOP_SENTINEL = "WORKPULL_TOP"
+NO_LANE_SENTINEL = "WORKPULL_NO_LANE"
 MAX_KEY_LENGTH = 24
 IN_PROGRESS_STATE = "In Progress"
 IN_PROGRESS_STATUS = "In Progress"
@@ -741,7 +742,33 @@ def describe_output(store: GithubStore) -> str:
     return _render_describe(view)
 
 
-def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
+def _adopt_lane_label(store: GithubStore, issue: Issue, lane: str) -> str | None:
+    """The lane label adopt applies, or None when the board has no lanes.
+
+    The named lane and the issue's lane label must agree:
+    a disagreement is refused, never guessed at. Reading
+    the default lane validates the lane configuration's
+    shape, so malformed configuration fails here too.
+    """
+    swimlanes = _swimlanes(store)
+    _default_lane(store)
+    label_lane = lane_of(issue)
+    if not swimlanes:
+        if lane != NO_LANE_SENTINEL:
+            raise AdapterFailure(f"lane is not declared: {lane}")
+        if label_lane is not None:
+            raise AdapterFailure(f"ticket already carries a lane: {issue.number}")
+        return None
+    if lane not in swimlanes:
+        raise AdapterFailure(f"lane is not declared: {lane}")
+    if label_lane is not None and label_lane != lane:
+        raise AdapterFailure(f"ticket is in another lane: {issue.number}")
+    return LANE_LABEL_PREFIX + lane
+
+
+def adopt_ticket(
+    store: GithubStore, ticket: str, to_state: str | None, lane: str
+) -> str:
     issue = _require_issue(store, ticket)
     if parse_record(issue.body) is not None:
         raise AdapterFailure(f"ticket is already adopted: {ticket}")
@@ -760,6 +787,7 @@ def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
         target_state = to_state
         if label_state != target_state:
             raise AdapterFailure(f"ticket is not in progress in: {to_state}")
+    lane_label = _adopt_lane_label(store, issue, lane)
     adopted = _adopted(store)
     keys = [record.key for _, record in adopted]
     key = key_between(max(keys) if keys else None, None)
@@ -768,10 +796,8 @@ def adopt_ticket(store: GithubStore, ticket: str, to_state: str | None) -> str:
     labels = (
         issue.labels if target_label in issue.labels else issue.labels + (target_label,)
     )
-    if _swimlanes(store) and lane_of(issue) is None:
-        default_lane = _default_lane(store)
-        if default_lane is not None:
-            labels = labels + (LANE_LABEL_PREFIX + default_lane,)
+    if lane_label is not None and lane_label not in labels:
+        labels = labels + (lane_label,)
     terminal = _is_terminal(store, target_state)
     closing = terminal and issue.state != "closed"
     native_state = "closed" if closing else issue.state
@@ -1073,8 +1099,9 @@ def run_describe(env: Mapping[str, str]) -> tuple[int, str]:
 def run_adopt(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         ticket = _require_env(env, "WORKPULL_TICKET")
+        lane = _require_env(env, "WORKPULL_LANE")
         to_state = env.get("WORKPULL_TO_STATE")
-        return (0, adopt_ticket(store_from_env(env), ticket, to_state) + "\n")
+        return (0, adopt_ticket(store_from_env(env), ticket, to_state, lane) + "\n")
     except AdapterFailure:
         return (1, "")
 

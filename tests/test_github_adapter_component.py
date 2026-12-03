@@ -207,9 +207,15 @@ def test_component_end_to_end_flow(
         write_github_state(issues)
         env = adapter_env(adapter_hooks(hook_command))
         describe = runner.invoke(cli, ["describe"], env=env, obj={})
-        adopt_one = runner.invoke(cli, ["adopt", "1"], env=env, obj={})
-        adopt_two = runner.invoke(cli, ["adopt", "2"], env=env, obj={})
-        adopt_again = runner.invoke(cli, ["adopt", "1"], env=env, obj={})
+        adopt_one = runner.invoke(
+            cli, ["adopt", "1", "WORKPULL_NO_LANE"], env=env, obj={}
+        )
+        adopt_two = runner.invoke(
+            cli, ["adopt", "2", "WORKPULL_NO_LANE"], env=env, obj={}
+        )
+        adopt_again = runner.invoke(
+            cli, ["adopt", "1", "WORKPULL_NO_LANE"], env=env, obj={}
+        )
         first_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
         first_token = claim_token(first_claim.output)
         first_move = runner.invoke(
@@ -311,8 +317,8 @@ def test_component_prioritize_changes_claim_order(
     with isolated_filesystem():
         write_github_state(issues)
         env = adapter_env(adapter_hooks(hook_command))
-        runner.invoke(cli, ["adopt", "1"], env=env, obj={})
-        runner.invoke(cli, ["adopt", "2"], env=env, obj={})
+        runner.invoke(cli, ["adopt", "1", "WORKPULL_NO_LANE"], env=env, obj={})
+        runner.invoke(cli, ["adopt", "2", "WORKPULL_NO_LANE"], env=env, obj={})
         prioritize = runner.invoke(
             cli, ["prioritize", "2", "WORKPULL_TOP"], env=env, obj={}
         )
@@ -349,8 +355,12 @@ def test_component_adopt_in_progress_issue_enters_matching_state(
     with isolated_filesystem():
         write_github_state(issues)
         env = adapter_env(adapter_hooks(hook_command))
-        adopt_one = runner.invoke(cli, ["adopt", "1"], env=env, obj={})
-        adopt_two = runner.invoke(cli, ["adopt", "2"], env=env, obj={})
+        adopt_one = runner.invoke(
+            cli, ["adopt", "1", "WORKPULL_NO_LANE"], env=env, obj={}
+        )
+        adopt_two = runner.invoke(
+            cli, ["adopt", "2", "WORKPULL_NO_LANE"], env=env, obj={}
+        )
         state_two = runner.invoke(cli, ["get-state", "2"], env=env, obj={})
         count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
         claim = runner.invoke(cli, ["claim-ticket", "In Progress"], env=env, obj={})
@@ -401,7 +411,9 @@ def test_component_adopt_in_progress_refused_when_state_full(
     with isolated_filesystem():
         write_github_state(issues)
         env = adapter_env(adapter_hooks(hook_command))
-        adopt_two = runner.invoke(cli, ["adopt", "2"], env=env, obj={})
+        adopt_two = runner.invoke(
+            cli, ["adopt", "2", "WORKPULL_NO_LANE"], env=env, obj={}
+        )
         count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
         claim = runner.invoke(cli, ["claim-ticket", "In Progress"], env=env, obj={})
     # THEN
@@ -464,7 +476,7 @@ def test_component_swimlane_flow(
         env = adapter_env(adapter_hooks(hook_command))
         describe = runner.invoke(cli, ["describe"], env=env, obj={})
         for number in ("1", "2", "3", "4"):
-            runner.invoke(cli, ["adopt", number], env=env, obj={})
+            runner.invoke(cli, ["adopt", number, "Unsorted"], env=env, obj={})
         first_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
         first_token = claim_token(first_claim.output)
         first_blocked = runner.invoke(
@@ -685,8 +697,12 @@ def test_component_native_state_mapping(
         write_project_github_state(issues)
         env = adapter_env(adapter_hooks(hook_command))
         describe = runner.invoke(cli, ["describe"], env=env, obj={})
-        adopt_one = runner.invoke(cli, ["adopt", "1"], env=env, obj={})
-        adopt_two = runner.invoke(cli, ["adopt", "2"], env=env, obj={})
+        adopt_one = runner.invoke(
+            cli, ["adopt", "1", "WORKPULL_NO_LANE"], env=env, obj={}
+        )
+        adopt_two = runner.invoke(
+            cli, ["adopt", "2", "WORKPULL_NO_LANE"], env=env, obj={}
+        )
         first_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
         first_token = claim_token(first_claim.output)
         first_move = runner.invoke(cli, ["finish", "1", first_token], env=env, obj={})
@@ -764,7 +780,7 @@ def test_component_adopt_closed_issue_enters_done(
             )
         )
         env = adapter_env(adapter_hooks(hook_command))
-        adopt = runner.invoke(cli, ["adopt", "1"], env=env, obj={})
+        adopt = runner.invoke(cli, ["adopt", "1", "WORKPULL_NO_LANE"], env=env, obj={})
         done_state = runner.invoke(cli, ["get-state", "1"], env=env, obj={})
         count = runner.invoke(cli, ["count", "Done"], env=env, obj={})
         stored = json.loads(Path("github_state.json").read_text())
@@ -790,7 +806,7 @@ def test_component_adopt_closed_issue_enters_done(
     )
 
 
-def test_component_adopt_closed_issue_refused_by_default_lane_gate(
+def test_component_adopt_closed_issue_into_done_with_default_lane_named(
     runner: CliRunner,
     isolated_filesystem: IsolatedFilesystem,
     hook_command: HookCommand,
@@ -815,12 +831,23 @@ def test_component_adopt_closed_issue_refused_by_default_lane_gate(
             )
         )
         env = adapter_env(adapter_hooks(hook_command))
-        adopt = runner.invoke(cli, ["adopt", "1"], env=env, obj={})
+        adopt = runner.invoke(cli, ["adopt", "1", "Unsorted"], env=env, obj={})
+        done_state = runner.invoke(cli, ["get-state", "1"], env=env, obj={})
         stored = json.loads(Path("github_state.json").read_text())
     # THEN
-    assert adopt.exit_code == 2
-    assert adopt.output.strip() == (
-        "adopt refused: ticket cannot start in the default lane"
+    assert adopt.exception is None
+    assert adopt.output.strip() == "1"
+    assert done_state.exception is None
+    assert done_state.output.strip() == "Done"
+    assert stored["issues"][0]["labels"] == ["workpull:Done", "workpull-lane:Unsorted"]
+    assert stored["issues"][0]["state"] == "closed"
+    assert stored["issues"][0]["state_reason"] == "completed"
+    assert stored["issues"][0]["body"] == (
+        "First issue\n"
+        "\n"
+        "<!-- workpull:record:start -->\n"
+        "```toml\n"
+        'key = "5"\n'
+        "```\n"
+        "<!-- workpull:record:end -->\n"
     )
-    assert stored["issues"][0]["labels"] == []
-    assert stored["issues"][0]["body"] == "First issue"

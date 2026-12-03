@@ -77,22 +77,25 @@ sees them.
   so it cannot be read as a state label. The
   get-lane hook prints the lane on the label, or
   the configured `default_lane` when the issue
-  carries no lane label. Adopt applies the default
-  lane's label to an unlabeled issue when lanes are
-  declared; an issue that already carries a lane
-  label keeps it. `set-lane` swaps the lane label
-  when the presented token matches the claim, and
-  discard removes the lane label with the state
-  label. Count groups adopted issues by lane label
-  for the counted state's per-lane breakdown,
-  unlabeled issues under the default lane when one
-  is configured. A ticket
+  carries no lane label. Adopt applies the lane
+  Workpull names (`WORKPULL_LANE`, the required
+  lane argument) as the lane label when lanes are
+  declared; an issue already carrying that lane's
+  label keeps it, and an issue carrying a
+  different lane label is refused. `set-lane` swaps
+  the lane label when the presented token matches
+  the claim, and discard removes the lane label
+  with the state label. Count groups adopted
+  issues by lane label for the counted state's
+  per-lane breakdown, unlabeled issues under the
+  default lane when one is configured. A ticket
   cannot start in the default lane: Workpull never
-  pulls a default-lane ticket out of the first state,
-  and refuses an in-progress adoption that would land
-  in the default lane, until the ticket is set-lane'd
-  into a named lane. Claim and finish in the default
-  lane stay allowed.
+  pulls a default-lane ticket out of the first
+  state, and refuses an in-progress adoption
+  naming the default lane for a working state,
+  until the ticket is set-lane'd into a named lane.
+  Claim and finish in the default lane stay
+  allowed.
 - The adapter maps Workpull states onto GitHub's
   native states; Workpull core knows nothing about
   them. A ticket that reaches a terminal state (no
@@ -130,15 +133,18 @@ sees them.
   Workpull names: the first state's for a new issue,
   or the matching state's for an issue that already
   carries a `workpull:` label without a record —
-  work already in progress. An issue with both a
+  work already in progress — and in the lane the
+  operator names at adopt. An issue with both a
   label and a record is already adopted, and adopt
   fails for it. Workpull refuses an in-progress
   adoption when the matching state is at its limit,
-  when the issue's lane is at its limit for a working
-  state, or when the issue would land in the default
-  lane, before the hook runs, so a refused adoption
-  writes nothing. Label an in-progress issue with a
-  named lane before adopting it.
+  when the named lane is at its limit for a working
+  state, or when the named lane is the default lane
+  for a working state, before the hook runs, so a
+  refused adoption writes nothing. A terminal
+  target is exempt from the default-lane refusal,
+  so a closed issue adopts into the terminal state
+  in the named lane.
 - The claim token is generated at claim time and
   returned once, in the claim hook's output. Only its
   SHA-256 hash, in hex, is stored. A lost token cannot
