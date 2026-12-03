@@ -1,5 +1,9 @@
 # Design 020 — GitHub adapter (live)
 
+Superseded in part by `design/024-github-native-states.md`:
+the adapter now closes issues on terminal entry and on
+discard, and sets a Projects status on In Progress entry.
+
 Status: complete draft. The state model, the
 per-ticket storage, and the claim token's stored
 form are decided (Satish, 2026-11-15). Everything

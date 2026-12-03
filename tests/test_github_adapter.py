@@ -52,6 +52,7 @@ class FakeGithubStore(backend.GithubStore):
     def __init__(self, config: str, issues: list[backend.Issue]) -> None:
         self._config = config
         self._issues = {issue.number: issue for issue in issues}
+        self.project_statuses: dict[str, str] = {}
 
     @override
     def read_config(self) -> str:
@@ -63,18 +64,30 @@ class FakeGithubStore(backend.GithubStore):
 
     @override
     def list_issues(self) -> list[backend.Issue]:
-        return list(self._issues.values())
+        return [issue for issue in self._issues.values() if issue.state == "open"]
 
     @override
     def update_issue(self, issue: backend.Issue) -> None:
         self._issues[issue.number] = issue
+
+    @override
+    def set_project_status(self, number: str, project_number: int, status: str) -> None:
+        if number not in self._issues:
+            raise backend.AdapterFailure(f"unknown issue: {number}")
+        self.project_statuses[number] = status
 
 
 def make_store(numbers: list[str]) -> FakeGithubStore:
     return FakeGithubStore(
         CONFIG,
         [
-            backend.Issue(number=number, body=f"Body of {number}", labels=())
+            backend.Issue(
+                number=number,
+                body=f"Body of {number}",
+                labels=(),
+                state="open",
+                state_reason=None,
+            )
             for number in numbers
         ],
     )
@@ -151,6 +164,147 @@ def test_describe_prints_repository_config() -> None:
     actual = backend.describe_output(store)
     # THEN
     assert actual == CONFIG
+
+
+CONFIG_PROJECT = "github_project = 3\n" + CONFIG
+
+CONFIG_LANES_PROJECT = (
+    'states = ["Backlog", "In Progress", "Done"]\n'
+    'swimlanes = ["Bug", "Feature"]\n'
+    'default_lane = "Feature"\n'
+    "github_project = 3\n"
+    "\n"
+    "[transitions]\n"
+    'Backlog = "In Progress"\n'
+    '"In Progress" = "Done"\n'
+    "\n"
+    "[wip_limits]\n"
+    "Backlog = inf\n"
+    '"In Progress" = 3\n'
+    "Done = inf\n"
+    "\n"
+    "[lane_limits]\n"
+    "Bug = 1\n"
+    "Feature = 2\n"
+)
+
+
+def test_describe_omits_github_project_key() -> None:
+    # GIVEN
+    store = FakeGithubStore(CONFIG_PROJECT, [])
+    # WHEN
+    actual = backend.describe_output(store)
+    # THEN
+    assert actual == (
+        'states = ["Backlog", "In Progress", "Done"]\n'
+        "\n"
+        "[transitions]\n"
+        '"Backlog" = "In Progress"\n'
+        '"In Progress" = "Done"\n'
+        "\n"
+        "[wip_limits]\n"
+        '"Backlog" = inf\n'
+        '"In Progress" = 1\n'
+        '"Done" = inf\n'
+    )
+
+
+def test_describe_omits_github_project_key_with_lanes() -> None:
+    # GIVEN
+    store = FakeGithubStore(CONFIG_LANES_PROJECT, [])
+    # WHEN
+    actual = backend.describe_output(store)
+    # THEN
+    assert actual == (
+        'states = ["Backlog", "In Progress", "Done"]\n'
+        'swimlanes = ["Bug", "Feature"]\n'
+        'default_lane = "Feature"\n'
+        "\n"
+        "[transitions]\n"
+        '"Backlog" = "In Progress"\n'
+        '"In Progress" = "Done"\n'
+        "\n"
+        "[wip_limits]\n"
+        '"Backlog" = inf\n'
+        '"In Progress" = 3\n'
+        '"Done" = inf\n'
+        "\n"
+        "[lane_limits]\n"
+        '"Bug" = 1\n'
+        '"Feature" = 2\n'
+    )
+
+
+def test_describe_with_github_project_and_unknown_key_fails() -> None:
+    # GIVEN
+    store = FakeGithubStore("unknown_key = 1\n" + CONFIG_PROJECT, [])
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.describe_output(store)
+
+
+class DescribeMalformedCase(NamedTuple):
+    case_name: str
+    config: str
+
+
+def _describe_malformed_case_id(case: DescribeMalformedCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        DescribeMalformedCase(
+            case_name="missing_transitions",
+            config=(
+                "github_project = 3\n"
+                'states = ["Backlog", "Done"]\n'
+                "\n"
+                "[wip_limits]\n"
+                "Backlog = inf\n"
+                "Done = inf\n"
+            ),
+        ),
+        DescribeMalformedCase(
+            case_name="states_not_a_list",
+            config=(
+                "github_project = 3\n"
+                'states = "Backlog"\n'
+                "\n"
+                "[transitions]\n"
+                "\n"
+                "[wip_limits]\n"
+                "Backlog = inf\n"
+            ),
+        ),
+        DescribeMalformedCase(
+            case_name="lane_limits_not_a_table",
+            config=(
+                "github_project = 3\n"
+                'states = ["Backlog", "Done"]\n'
+                'swimlanes = ["Bug"]\n'
+                "lane_limits = 1\n"
+                "\n"
+                "[transitions]\n"
+                'Backlog = "Done"\n'
+                "\n"
+                "[wip_limits]\n"
+                "Backlog = inf\n"
+                "Done = inf\n"
+            ),
+        ),
+    ],
+    ids=_describe_malformed_case_id,
+)
+def test_describe_with_github_project_and_malformed_config_fails(
+    case: DescribeMalformedCase,
+) -> None:
+    # GIVEN
+    store = FakeGithubStore(case.config, [])
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.describe_output(store)
 
 
 def test_adopt_appends_record_and_first_state_label() -> None:
@@ -292,16 +446,98 @@ def test_adopt_failures_change_nothing(case: AdoptFailureCase) -> None:
     assert backend.parse_record(issue.body) == case.expected_record
 
 
+class AdoptClosedCase(NamedTuple):
+    case_name: str
+    labels: tuple[str, ...]
+    to_state: str | None
+
+
+def _adopt_closed_case_id(case: AdoptClosedCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        AdoptClosedCase(
+            case_name="closed_unlabeled",
+            labels=(),
+            to_state=None,
+        ),
+        AdoptClosedCase(
+            case_name="closed_in_progress",
+            labels=("workpull:In Progress",),
+            to_state="In Progress",
+        ),
+    ],
+    ids=_adopt_closed_case_id,
+)
+def test_adopt_closed_issue_fails_and_writes_nothing(case: AdoptClosedCase) -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=case.labels,
+                state="closed",
+                state_reason="completed",
+            )
+        ],
+    )
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.adopt_ticket(store, "1", case.to_state)
+    issue = store.get_issue("1")
+    assert issue is not None
+    assert issue.labels == case.labels
+    assert issue.body == "Body of 1"
+    assert backend.parse_record(issue.body) is None
+
+
+def test_adopt_in_progress_into_terminal_state_closes_issue_as_completed() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull:Done",),
+                state="open",
+                state_reason=None,
+            )
+        ],
+    )
+    # WHEN
+    adopted = backend.adopt_ticket(store, "1", "Done")
+    issue = store.get_issue("1")
+    # THEN
+    assert adopted == "1"
+    assert issue is not None
+    assert issue.state == "closed"
+    assert issue.state_reason == "completed"
+    assert backend.get_state(store, "1") == "Done"
+    assert record_of(store, "1") == backend.Record(
+        key="5", finished=False, token_hash=None
+    )
+
+
 def test_adopt_in_progress_issue_enters_label_state() -> None:
     # GIVEN
     store = FakeGithubStore(
         CONFIG,
         [
-            backend.Issue(number="1", body="Body of 1", labels=()),
+            backend.Issue(
+                number="1", body="Body of 1", labels=(), state="open", state_reason=None
+            ),
             backend.Issue(
                 number="2",
                 body="Body of 2",
                 labels=("workpull:In Progress",),
+                state="open",
+                state_reason=None,
             ),
         ],
     )
@@ -333,6 +569,8 @@ def test_adopt_first_state_label_only_issue_adds_record_only() -> None:
                 number="1",
                 body="Body of 1",
                 labels=("workpull:Backlog",),
+                state="open",
+                state_reason=None,
             )
         ],
     )
@@ -385,7 +623,15 @@ def test_adopt_in_progress_failures_change_nothing(
     # GIVEN
     store = FakeGithubStore(
         CONFIG,
-        [backend.Issue(number="1", body="Body of 1", labels=case.labels)],
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=case.labels,
+                state="open",
+                state_reason=None,
+            )
+        ],
     )
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
@@ -416,6 +662,8 @@ def test_count_and_get_state_of_label_only_issue() -> None:
                 number="1",
                 body="Body of 1",
                 labels=("workpull:In Progress",),
+                state="open",
+                state_reason=None,
             )
         ],
     )
@@ -431,11 +679,15 @@ def test_claim_and_list_done_skip_label_only_issue() -> None:
     store = FakeGithubStore(
         CONFIG,
         [
-            backend.Issue(number="1", body="Body of 1", labels=()),
+            backend.Issue(
+                number="1", body="Body of 1", labels=(), state="open", state_reason=None
+            ),
             backend.Issue(
                 number="2",
                 body="Body of 2",
                 labels=("workpull:In Progress",),
+                state="open",
+                state_reason=None,
             ),
         ],
     )
@@ -454,7 +706,13 @@ def test_adopt_in_progress_rebalances_keys_that_grow_too_long() -> None:
     store = FakeGithubStore(
         CONFIG,
         [
-            backend.Issue(number=number, body=f"Body of {number}", labels=())
+            backend.Issue(
+                number=number,
+                body=f"Body of {number}",
+                labels=(),
+                state="open",
+                state_reason=None,
+            )
             for number in numbers
         ]
         + [
@@ -462,6 +720,8 @@ def test_adopt_in_progress_rebalances_keys_that_grow_too_long() -> None:
                 number="25",
                 body="Body of 25",
                 labels=("workpull:In Progress",),
+                state="open",
+                state_reason=None,
             )
         ],
     )
@@ -749,6 +1009,162 @@ def test_system_move_swaps_label_and_clears_finished() -> None:
     )
 
 
+def test_system_move_into_terminal_state_closes_issue_as_completed() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None)
+    first_claim = backend.claim_ticket(store, "Backlog")
+    backend.finish_ticket(store, "1", first_claim.token)
+    backend.system_move(store, "1", "In Progress")
+    second_claim = backend.claim_ticket(store, "In Progress")
+    backend.finish_ticket(store, "1", second_claim.token)
+    # WHEN
+    moved = backend.system_move(store, "1", "Done")
+    issue = store.get_issue("1")
+    # THEN
+    assert moved == "1"
+    assert issue is not None
+    assert issue.labels == ("workpull:Done",)
+    assert issue.state == "closed"
+    assert issue.state_reason == "completed"
+    assert record_of(store, "1") == backend.Record(
+        key="5", finished=False, token_hash=None
+    )
+    assert backend.get_state(store, "1") == "Done"
+    assert backend.count_state(store, "Done") == backend.StateCount(count=0, lanes=())
+    assert backend.count_state(store, "In Progress") == backend.StateCount(
+        count=0, lanes=()
+    )
+
+
+def test_system_move_into_non_terminal_state_keeps_issue_open() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None)
+    claim = backend.claim_ticket(store, "Backlog")
+    backend.finish_ticket(store, "1", claim.token)
+    # WHEN
+    moved = backend.system_move(store, "1", "In Progress")
+    issue = store.get_issue("1")
+    # THEN
+    assert moved == "1"
+    assert issue is not None
+    assert issue.state == "open"
+    assert issue.state_reason is None
+
+
+def make_project_store(numbers: list[str]) -> FakeGithubStore:
+    return FakeGithubStore(
+        CONFIG_PROJECT,
+        [
+            backend.Issue(
+                number=number,
+                body=f"Body of {number}",
+                labels=(),
+                state="open",
+                state_reason=None,
+            )
+            for number in numbers
+        ],
+    )
+
+
+def test_system_move_into_in_progress_sets_project_status() -> None:
+    # GIVEN
+    store = make_project_store(["1"])
+    backend.adopt_ticket(store, "1", None)
+    claim = backend.claim_ticket(store, "Backlog")
+    backend.finish_ticket(store, "1", claim.token)
+    # WHEN
+    moved = backend.system_move(store, "1", "In Progress")
+    # THEN
+    assert moved == "1"
+    assert store.project_statuses == {"1": "In Progress"}
+    assert backend.get_state(store, "1") == "In Progress"
+
+
+def test_system_move_into_in_progress_without_project_config_sets_no_status() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None)
+    claim = backend.claim_ticket(store, "Backlog")
+    backend.finish_ticket(store, "1", claim.token)
+    # WHEN
+    moved = backend.system_move(store, "1", "In Progress")
+    # THEN
+    assert moved == "1"
+    assert store.project_statuses == {}
+
+
+def test_system_move_into_terminal_state_sets_no_project_status() -> None:
+    # GIVEN
+    store = make_project_store(["1"])
+    backend.adopt_ticket(store, "1", None)
+    first_claim = backend.claim_ticket(store, "Backlog")
+    backend.finish_ticket(store, "1", first_claim.token)
+    backend.system_move(store, "1", "In Progress")
+    second_claim = backend.claim_ticket(store, "In Progress")
+    backend.finish_ticket(store, "1", second_claim.token)
+    # WHEN
+    moved = backend.system_move(store, "1", "Done")
+    issue = store.get_issue("1")
+    # THEN
+    assert moved == "1"
+    assert store.project_statuses == {"1": "In Progress"}
+    assert issue is not None
+    assert issue.state == "closed"
+
+
+def test_adopt_in_progress_into_in_progress_sets_project_status() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_PROJECT,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull:In Progress",),
+                state="open",
+                state_reason=None,
+            )
+        ],
+    )
+    # WHEN
+    adopted = backend.adopt_ticket(store, "1", "In Progress")
+    # THEN
+    assert adopted == "1"
+    assert store.project_statuses == {"1": "In Progress"}
+
+
+def test_system_move_into_in_progress_with_malformed_project_config_fails() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        'github_project = "three"\n' + CONFIG,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=(),
+                state="open",
+                state_reason=None,
+            )
+        ],
+    )
+    backend.adopt_ticket(store, "1", None)
+    claim = backend.claim_ticket(store, "Backlog")
+    backend.finish_ticket(store, "1", claim.token)
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.system_move(store, "1", "In Progress")
+    issue = store.get_issue("1")
+    assert issue is not None
+    assert issue.labels == ("workpull:Backlog",)
+    assert record_of(store, "1") == backend.Record(
+        key="5", finished=True, token_hash=None
+    )
+    assert store.project_statuses == {}
+
+
 def test_system_move_for_unfinished_ticket_fails() -> None:
     # GIVEN
     store = make_store(["1"])
@@ -824,6 +1240,23 @@ def test_discard_removes_record_and_label_together() -> None:
         backend.get_state(store, "1")
     with pytest.raises(backend.AdapterFailure):
         backend.stop_ticket(store, "1", claim.token)
+
+
+def test_discard_closes_issue_as_not_planned() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None)
+    claim = backend.claim_ticket(store, "Backlog")
+    # WHEN
+    discarded = backend.discard_ticket(store, "1", claim.token)
+    issue = store.get_issue("1")
+    # THEN
+    assert discarded == "1"
+    assert issue is not None
+    assert issue.state == "closed"
+    assert issue.state_reason == "not_planned"
+    assert issue.labels == ()
+    assert backend.parse_record(issue.body) is None
 
 
 def test_get_state_of_unadopted_ticket_fails() -> None:
@@ -1019,6 +1452,8 @@ def test_adopt_preserves_the_rest_of_the_body() -> None:
                 number="1",
                 body="First line\nSecond line\n",
                 labels=("unrelated",),
+                state="open",
+                state_reason=None,
             )
         ],
     )
@@ -1172,7 +1607,11 @@ def test_http_get_issue_parses_issue_labels_and_body() -> None:
     actual = store.get_issue("7")
     # THEN
     assert actual == backend.Issue(
-        number="7", body="Seventh body", labels=("workpull:Backlog", "other")
+        number="7",
+        body="Seventh body",
+        labels=("workpull:Backlog", "other"),
+        state="open",
+        state_reason=None,
     )
     assert transport.requests[0].full_url == (
         "https://api.example.test/repos/owner/repo/issues/7"
@@ -1230,7 +1669,7 @@ def test_http_list_issues_paginates_with_open_state_filter() -> None:
     assert pages == [["1"], ["2"]]
 
 
-def test_http_update_issue_sends_patch_with_body_and_labels() -> None:
+def test_http_update_issue_sends_patch_with_body_labels_and_state() -> None:
     # GIVEN
     def handler(request: urllib.request.Request) -> bytes:
         return b"{}"
@@ -1238,7 +1677,13 @@ def test_http_update_issue_sends_patch_with_body_and_labels() -> None:
     store, transport = make_http_store(handler)
     # WHEN
     store.update_issue(
-        backend.Issue(number="7", body="New body", labels=("workpull:Backlog",))
+        backend.Issue(
+            number="7",
+            body="New body",
+            labels=("workpull:Backlog",),
+            state="open",
+            state_reason=None,
+        )
     )
     # THEN
     assert len(transport.requests) == 1
@@ -1250,7 +1695,64 @@ def test_http_update_issue_sends_patch_with_body_and_labels() -> None:
     assert json.loads(request.data) == {
         "body": "New body",
         "labels": ["workpull:Backlog"],
+        "state": "open",
+        "state_reason": None,
     }
+
+
+def test_http_update_issue_closed_sends_completed_reason() -> None:
+    # GIVEN
+    def handler(request: urllib.request.Request) -> bytes:
+        return b"{}"
+
+    store, transport = make_http_store(handler)
+    # WHEN
+    store.update_issue(
+        backend.Issue(
+            number="7",
+            body="New body",
+            labels=("workpull:Done",),
+            state="closed",
+            state_reason="completed",
+        )
+    )
+    # THEN
+    assert len(transport.requests) == 1
+    request = transport.requests[0]
+    assert request.get_method() == "PATCH"
+    assert isinstance(request.data, bytes)
+    assert json.loads(request.data) == {
+        "body": "New body",
+        "labels": ["workpull:Done"],
+        "state": "closed",
+        "state_reason": "completed",
+    }
+
+
+def test_http_get_issue_parses_native_state() -> None:
+    # GIVEN
+    def handler(request: urllib.request.Request) -> bytes:
+        return json.dumps(
+            {
+                "number": 7,
+                "body": "Seventh body",
+                "labels": [{"name": "workpull:Done"}],
+                "state": "closed",
+                "state_reason": "completed",
+            }
+        ).encode()
+
+    store, _transport = make_http_store(handler)
+    # WHEN
+    actual = store.get_issue("7")
+    # THEN
+    assert actual == backend.Issue(
+        number="7",
+        body="Seventh body",
+        labels=("workpull:Done",),
+        state="closed",
+        state_reason="completed",
+    )
 
 
 def test_http_closed_adopted_issue_drops_out_of_list_operations() -> None:
@@ -1299,6 +1801,210 @@ def test_http_closed_adopted_issue_drops_out_of_list_operations() -> None:
     assert backend.list_done(store, "Backlog") == ()
     with pytest.raises(backend.AdapterFailure):
         backend.claim_ticket(store, "Backlog")
+
+
+def make_project_handler(
+    project_nodes: list[dict[str, object]],
+    status_options: list[dict[str, object]],
+) -> HttpHandler:
+    def handler(request: urllib.request.Request) -> bytes:
+        assert request.get_method() == "POST"
+        assert request.full_url == "https://api.example.test/graphql"
+        assert isinstance(request.data, bytes)
+        payload = json.loads(request.data)
+        query = payload["query"]
+        if "addProjectV2ItemById" in query:
+            return json.dumps(
+                {"data": {"addProjectV2ItemById": {"item": {"id": "ITEM_1"}}}}
+            ).encode()
+        if "updateProjectV2ItemFieldValue" in query:
+            return json.dumps(
+                {
+                    "data": {
+                        "updateProjectV2ItemFieldValue": {
+                            "projectV2Item": {"id": "ITEM_1"}
+                        }
+                    }
+                }
+            ).encode()
+        if "ProjectV2SingleSelectField" in query:
+            return json.dumps(
+                {"data": {"node": {"field": {"id": "F_1", "options": status_options}}}}
+            ).encode()
+        return json.dumps(
+            {
+                "data": {
+                    "repository": {
+                        "projectsV2": {"nodes": project_nodes},
+                        "issue": {"id": "I_1"},
+                    }
+                }
+            }
+        ).encode()
+
+    return handler
+
+
+def test_http_set_project_status_runs_graphql_flow() -> None:
+    # GIVEN
+    handler = make_project_handler(
+        [{"id": "PVT_1", "number": 3}],
+        [
+            {"id": "O_1", "name": "Todo"},
+            {"id": "O_2", "name": "In Progress"},
+        ],
+    )
+    store, transport = make_http_store(handler)
+    # WHEN
+    store.set_project_status("7", 3, "In Progress")
+    # THEN
+    assert len(transport.requests) == 4
+    last = transport.requests[-1]
+    assert isinstance(last.data, bytes)
+    assert json.loads(last.data)["variables"] == {
+        "projectId": "PVT_1",
+        "itemId": "ITEM_1",
+        "fieldId": "F_1",
+        "optionId": "O_2",
+    }
+
+
+def test_http_set_project_status_missing_project_fails() -> None:
+    # GIVEN
+    handler = make_project_handler(
+        [{"id": "PVT_9", "number": 9}],
+        [{"id": "O_2", "name": "In Progress"}],
+    )
+    store, _transport = make_http_store(handler)
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        store.set_project_status("7", 3, "In Progress")
+
+
+def test_http_set_project_status_missing_status_option_fails() -> None:
+    # GIVEN
+    handler = make_project_handler(
+        [{"id": "PVT_1", "number": 3}],
+        [{"id": "O_1", "name": "Todo"}],
+    )
+    store, _transport = make_http_store(handler)
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        store.set_project_status("7", 3, "In Progress")
+
+
+def test_http_set_project_status_graphql_error_fails() -> None:
+    # GIVEN
+    def handler(request: urllib.request.Request) -> bytes:
+        return json.dumps({"errors": [{"message": "nope"}]}).encode()
+
+    store, _transport = make_http_store(handler)
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        store.set_project_status("7", 3, "In Progress")
+
+
+def test_file_store_update_issue_persists_native_state(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN
+    with isolated_filesystem():
+        write_file_store(["1"])
+        store = backend.FileGithubStore(Path("github_state.json"))
+        # WHEN
+        store.update_issue(
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull:Done",),
+                state="closed",
+                state_reason="completed",
+            )
+        )
+        stored = json.loads(Path("github_state.json").read_text())
+        reloaded = store.get_issue("1")
+    # THEN
+    assert stored["issues"] == [
+        {
+            "number": "1",
+            "body": "Body of 1",
+            "labels": ["workpull:Done"],
+            "state": "closed",
+            "state_reason": "completed",
+        }
+    ]
+    assert reloaded == backend.Issue(
+        number="1",
+        body="Body of 1",
+        labels=("workpull:Done",),
+        state="closed",
+        state_reason="completed",
+    )
+
+
+def test_file_store_list_issues_excludes_closed_issues(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN
+    with isolated_filesystem():
+        Path("github_state.json").write_text(
+            json.dumps(
+                {
+                    "config": CONFIG,
+                    "issues": [
+                        {"number": "1", "body": "Body of 1", "labels": []},
+                        {
+                            "number": "2",
+                            "body": "Body of 2",
+                            "labels": [],
+                            "state": "closed",
+                            "state_reason": "completed",
+                        },
+                    ],
+                }
+            )
+        )
+        store = backend.FileGithubStore(Path("github_state.json"))
+        # WHEN
+        listed = store.list_issues()
+        fetched = store.get_issue("2")
+    # THEN
+    assert [issue.number for issue in listed] == ["1"]
+    assert fetched is not None
+    assert fetched.state == "closed"
+
+
+def test_file_store_set_project_status_persists_status(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN
+    with isolated_filesystem():
+        write_file_store(["1"])
+        store = backend.FileGithubStore(Path("github_state.json"))
+        # WHEN
+        store.set_project_status("1", 3, "In Progress")
+        stored = json.loads(Path("github_state.json").read_text())
+    # THEN
+    assert stored["issues"] == [
+        {
+            "number": "1",
+            "body": "Body of 1",
+            "labels": [],
+            "project_status": "In Progress",
+        }
+    ]
+
+
+def test_file_store_set_project_status_unknown_issue_fails(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN
+    with isolated_filesystem():
+        write_file_store(["1"])
+        store = backend.FileGithubStore(Path("github_state.json"))
+        # WHEN / THEN
+        with pytest.raises(backend.AdapterFailure):
+            store.set_project_status("9", 3, "In Progress")
 
 
 def write_file_store(
@@ -1461,7 +2167,13 @@ def make_lane_store(numbers: list[str], config: str) -> FakeGithubStore:
     return FakeGithubStore(
         config,
         [
-            backend.Issue(number=number, body=f"Body of {number}", labels=())
+            backend.Issue(
+                number=number,
+                body=f"Body of {number}",
+                labels=(),
+                state="open",
+                state_reason=None,
+            )
             for number in numbers
         ],
     )
@@ -1480,6 +2192,8 @@ def adopted_issue(
             backend.Record(key=key, finished=finished, token_hash=None),
         ),
         labels=labels,
+        state="open",
+        state_reason=None,
     )
 
 
@@ -1533,6 +2247,8 @@ def test_get_lane_label_only_issue_before_adopt() -> None:
                 number="1",
                 body="Body of 1",
                 labels=("workpull:In Progress", "workpull-lane:Bug"),
+                state="open",
+                state_reason=None,
             )
         ],
     )
@@ -1558,6 +2274,8 @@ def test_lane_label_does_not_read_as_state_label() -> None:
                 number="1",
                 body="Body of 1",
                 labels=("workpull-lane:Bug", "workpull:Backlog"),
+                state="open",
+                state_reason=None,
             )
         ],
     )
@@ -1640,6 +2358,8 @@ def test_adopt_keeps_existing_lane_label() -> None:
                 number="1",
                 body="Body of 1",
                 labels=("workpull-lane:Bug",),
+                state="open",
+                state_reason=None,
             )
         ],
     )
@@ -1674,6 +2394,8 @@ def test_adopt_in_progress_applies_default_lane_label() -> None:
                 number="1",
                 body="Body of 1",
                 labels=("workpull:In Progress",),
+                state="open",
+                state_reason=None,
             )
         ],
     )
@@ -1788,7 +2510,9 @@ def test_malformed_lane_config_fails(case: MalformedLaneConfigCase) -> None:
         case.config,
         [
             adopted_issue("1", ("workpull:Backlog",), "5", False),
-            backend.Issue(number="2", body="Body of 2", labels=()),
+            backend.Issue(
+                number="2", body="Body of 2", labels=(), state="open", state_reason=None
+            ),
         ],
     )
     # WHEN / THEN
