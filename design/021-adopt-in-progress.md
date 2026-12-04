@@ -11,6 +11,11 @@ on every adopt to validate it; the get-lane hook is
 not consulted during adopt; and a terminal target
 is exempt from the default-lane gate.
 
+Superseded in part by `design/025-expedite.md`:
+an adoption naming the expedite lane is exempt
+from the matching state's limit; the lane-total
+gate still applies.
+
 ## Command
 
 - `adopt <ticket> <lane>`

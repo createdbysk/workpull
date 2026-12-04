@@ -99,6 +99,12 @@ def validate_describe(view: dict[str, Any]) -> str | None:
       no lanes.
     - default_lane (optional): one of the declared swimlanes.
       A ticket with no lane of its own is in the default lane.
+    - expedite_lane (optional): one of the declared swimlanes,
+      never the default lane. The expedite lane's limit is
+      exactly 1, and it stands outside the sum equality: the
+      other lanes' limits sum to the working states' limits.
+      An expedite ticket is exempt from state WIP limits and
+      does not count in a state's count (design 025).
     - transitions: table mapping a state to a later state in the states
       list, by list position. A self-loop, or a target at or
       before the source, is rejected. An empty transitions table is
@@ -114,7 +120,8 @@ def validate_describe(view: dict[str, Any]) -> str | None:
       neither the first state nor terminal (no outgoing
       transition). When swimlanes are declared, lane limits
       and working-state limits are finite, and the working
-      states' limits sum to the lanes' limits. First-state
+      states' limits sum to the lanes' limits, the expedite
+      lane excluded when one is declared. First-state
       and terminal limits may be inf and are excluded from
       the sum. With no working state the sum does not apply.
     """
@@ -124,12 +131,13 @@ def validate_describe(view: dict[str, Any]) -> str | None:
         "wip_limits",
         "swimlanes",
         "default_lane",
+        "expedite_lane",
         "lane_limits",
     }:
         return (
             "describe output must contain states, transitions, and "
             "wip_limits, and may contain swimlanes, default_lane, "
-            "and lane_limits"
+            "expedite_lane, and lane_limits"
         )
     states = view["states"]
     transitions = view["transitions"]
@@ -163,6 +171,16 @@ def validate_describe(view: dict[str, Any]) -> str | None:
             return f"invalid default_lane: {default_lane!r}"
         if default_lane not in swimlanes:
             return f"default_lane is not in swimlanes: {default_lane!r}"
+    if "expedite_lane" in view:
+        if "swimlanes" not in view:
+            return "expedite_lane requires swimlanes"
+        expedite_lane = view["expedite_lane"]
+        if not isinstance(expedite_lane, str):
+            return f"invalid expedite_lane: {expedite_lane!r}"
+        if expedite_lane not in swimlanes:
+            return f"expedite_lane is not in swimlanes: {expedite_lane!r}"
+        if expedite_lane == view.get("default_lane"):
+            return "expedite_lane must not be the default lane"
     if "lane_limits" in view and "swimlanes" not in view:
         return "lane_limits requires swimlanes"
     if "swimlanes" in view and "lane_limits" not in view:
@@ -205,6 +223,9 @@ def validate_describe(view: dict[str, Any]) -> str | None:
             error = _limit_error(lane, entry, 0, False)
             if error is not None:
                 return error
+        expedite_lane = view.get("expedite_lane")
+        if expedite_lane is not None and lane_limits[expedite_lane] != 1:
+            return f"expedite lane limit must be 1: {expedite_lane!r}"
         working_states = _working_states(view)
         for state in working_states:
             if wip_limits[state] == float("inf"):
@@ -213,9 +234,17 @@ def validate_describe(view: dict[str, Any]) -> str | None:
                     f"declared: {state!r}"
                 )
         if working_states:
-            lane_sum = sum(lane_limits[lane] for lane in swimlanes)
+            lane_sum = sum(
+                lane_limits[lane] for lane in swimlanes if lane != expedite_lane
+            )
             state_sum = sum(wip_limits[state] for state in working_states)
             if lane_sum != state_sum:
+                if expedite_lane is not None:
+                    return (
+                        "sum of lane limits excluding the expedite lane "
+                        f"({lane_sum}) must equal sum of working-state "
+                        f"limits ({state_sum})"
+                    )
                 return (
                     f"sum of lane limits ({lane_sum}) must equal "
                     f"sum of working-state limits ({state_sum})"
@@ -243,6 +272,8 @@ def format_describe(view: dict[str, Any]) -> str:
         lines.append(f"swimlanes = [{quoted_lanes}]")
     if "default_lane" in view:
         lines.append(f'default_lane = "{view["default_lane"]}"')
+    if "expedite_lane" in view:
+        lines.append(f'expedite_lane = "{view["expedite_lane"]}"')
     lines.append("")
     lines.append("[transitions]")
     for source in view["states"]:
@@ -364,7 +395,10 @@ def _adopt_target_state(
     if state == view["states"][0]:
         return None
     counts = _fetch_counts(state, view, run_hook_fn)
-    if not counts.count < view["wip_limits"][state]:
+    if (
+        lane != view.get("expedite_lane")
+        and not counts.count < view["wip_limits"][state]
+    ):
         click.echo(f"adopt refused: {state!r} is at its limit", err=True)
         raise click.exceptions.Exit(2)
     if "swimlanes" in view and state in _working_states(view):
@@ -445,9 +479,12 @@ def validate_count(counts: dict[str, Any], view: dict[str, Any]) -> str | None:
     """Validate a parsed count document. Returns an error string or None.
 
     Contract, for hook authors: count for one state, a
-    non-negative integer: the tickets in that state. Plus
+    non-negative integer: the tickets in that state,
+    expedite-lane tickets excluded when an expedite lane
+    is declared (design 025). Plus
     a lanes breakdown of per-lane counts within that state
-    when describe declares swimlanes. The breakdown names
+    when describe declares swimlanes, the expedite lane's
+    slice included. The breakdown names
     exactly the declared swimlanes and is that state's
     slice of each lane; the lane limit binds the sum of
     the slices over the working states, which core
@@ -706,20 +743,34 @@ def _pull_one_done_ticket_into(
     if predecessor is None:
         return None
     counts = _fetch_counts(state, view, run_hook_fn)
-    if not counts.count < view["wip_limits"][state]:
+    expedite_lane = view.get("expedite_lane")
+    if expedite_lane is None and not counts.count < view["wip_limits"][state]:
         return None
     done = _fetch_done_tickets(predecessor, run_hook_fn)
     if not done:
         return None
     working_states = _working_states(view)
     if "swimlanes" not in view or state not in working_states:
-        _system_move(done[0], state, run_hook_fn)
-        return PullMove(ticket=done[0], predecessor=predecessor)
+        if expedite_lane is None or counts.count < view["wip_limits"][state]:
+            _system_move(done[0], state, run_hook_fn)
+            return PullMove(ticket=done[0], predecessor=predecessor)
+        # The state is at its limit and an expedite lane
+        # is declared: only an expedite candidate may
+        # still move, so the lane is fetched to test
+        # membership. Without the limit in the way, the
+        # first candidate moves and no lane is fetched.
+        for candidate in done:
+            if _fetch_lane(candidate, view, run_hook_fn) == expedite_lane:
+                _system_move(candidate, state, run_hook_fn)
+                return PullMove(ticket=candidate, predecessor=predecessor)
+        return None
     predecessor_is_working = predecessor in working_states
     totals: dict[str, int] | None = None
     for candidate in done:
         lane = _fetch_lane(candidate, view, run_hook_fn)
         if lane is None:
+            continue
+        if lane != expedite_lane and not counts.count < view["wip_limits"][state]:
             continue
         if predecessor == view["states"][0] and lane == view.get("default_lane"):
             continue
@@ -764,12 +815,15 @@ def _pull_finished_ticket(
     # needs no room, and a pull out of the first state
     # needs room and never pulls a default-lane ticket.
     counts = _fetch_counts(to_state, view, run_hook_fn)
-    if not counts.count < view["wip_limits"][to_state]:
+    expedite_lane = view.get("expedite_lane")
+    if expedite_lane is None and not counts.count < view["wip_limits"][to_state]:
         return False
     working_states = _working_states(view)
     if "swimlanes" in view and to_state in working_states:
         lane = _fetch_lane(ticket, view, run_hook_fn)
         if lane is None:
+            return False
+        if lane != expedite_lane and not counts.count < view["wip_limits"][to_state]:
             return False
         if from_state == view["states"][0] and lane == view.get("default_lane"):
             return False
@@ -777,6 +831,12 @@ def _pull_finished_ticket(
             totals = _lane_totals(view, {to_state: counts}, run_hook_fn)
             if not totals[lane] < view["lane_limits"][lane]:
                 return False
+    elif not counts.count < view["wip_limits"][to_state]:
+        # A terminal target at its limit: only an
+        # expedite ticket may still move, so the lane
+        # is fetched to test membership.
+        if _fetch_lane(ticket, view, run_hook_fn) != expedite_lane:
+            return False
     _system_move(ticket, to_state, run_hook_fn)
     return True
 

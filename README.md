@@ -83,9 +83,11 @@ The hook's stdout must be TOML with
 table mapping each transition state to a later state in that list,
 and a `[wip_limits]` table with one entry per state:
 a positive integer for a finite limit, or `inf` for unlimited.
-It may also carry a `swimlanes` list, a `default_lane`, and
+It may also carry a `swimlanes` list, a `default_lane`,
+an `expedite_lane`, and
 a `[lane_limits]` table with one limit per lane;
-see `design/023-three-substate-model.md`.
+see `design/023-three-substate-model.md` and
+`design/025-expedite.md`.
 State names use letters, digits, space, hyphen, or underscore
 only. A state with no outgoing transition is terminal.
 An empty transitions table means every state is terminal.

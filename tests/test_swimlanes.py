@@ -264,7 +264,7 @@ def _describe_invalid_case_id(case: DescribeInvalidCase) -> str:
 _KEYS_MESSAGE = (
     "invalid describe output: describe output must contain states, "
     "transitions, and wip_limits, and may contain swimlanes, "
-    "default_lane, and lane_limits\n"
+    "default_lane, expedite_lane, and lane_limits\n"
 )
 
 

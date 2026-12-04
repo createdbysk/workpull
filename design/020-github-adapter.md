@@ -4,6 +4,11 @@ Superseded in part by `design/024-github-native-states.md`:
 the adapter now closes issues on terminal entry and on
 discard, and sets a Projects status on In Progress entry.
 
+Superseded in part by `design/025-expedite.md`:
+count excludes expedite-lane issues from the state
+total, and claim and list-done order expedite
+tickets first.
+
 Status: complete draft. The state model, the
 per-ticket storage, and the claim token's stored
 form are decided (Satish, 2026-11-15). Everything

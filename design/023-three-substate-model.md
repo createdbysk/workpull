@@ -1,5 +1,11 @@
 # Design 023 — Three sub-states under one limit per state
 
+Superseded in part by `design/025-expedite.md`:
+when an expedite lane is declared, count
+excludes expedite tickets, the expedite lane
+stands outside the sum equality, and claim and
+list-done take expedite tickets first.
+
 ## The model
 
 - Each state holds tickets in three sub-states:
@@ -226,7 +232,9 @@
   declared, and is rejected otherwise, as in
   design 022. Shape is validated; the numbers
   are the backend's, and no sum against the
-  total is checked.
+  total is checked. When an expedite lane is
+  declared, the count excludes its tickets and
+  the breakdown still shows them (design 025).
 - The `count` command fetches describe only
   when `DESCRIBE_HOOK` is set, as in design 022;
   wherever counts feed a capacity decision,
