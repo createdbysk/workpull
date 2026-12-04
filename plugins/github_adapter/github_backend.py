@@ -536,6 +536,30 @@ def _default_lane(store: GithubStore) -> str | None:
     return default_lane
 
 
+def _expedite_lane(store: GithubStore) -> str | None:
+    expedite_lane = _config_view(store).get("expedite_lane")
+    if expedite_lane is None:
+        return None
+    if not isinstance(expedite_lane, str):
+        raise AdapterFailure("malformed workpull.toml")
+    return expedite_lane
+
+
+def _expedite_rank(
+    expedite_lane: str | None, default_lane: str | None, issue: Issue
+) -> int:
+    # Expedite tickets sort ahead of ordinary ones;
+    # within each class, priority order decides. A
+    # ticket with no lane label reads as the default
+    # lane, which is never the expedite lane.
+    if expedite_lane is None:
+        return 1
+    lane = lane_of(issue)
+    if lane is None:
+        lane = default_lane
+    return 0 if lane == expedite_lane else 1
+
+
 def _transitions(store: GithubStore) -> dict[str, str]:
     raw = _config_view(store).get("transitions")
     if not isinstance(raw, dict):
@@ -698,6 +722,7 @@ def _render_describe(view: dict[str, Any]) -> str:
         "wip_limits",
         "swimlanes",
         "default_lane",
+        "expedite_lane",
         "lane_limits",
     }
     if not set(view) <= known | {"github_project"}:
@@ -716,6 +741,8 @@ def _render_describe(view: dict[str, Any]) -> str:
         lines.append(f"swimlanes = {_toml_value(view['swimlanes'])}")
     if "default_lane" in view:
         lines.append(f"default_lane = {_toml_value(view['default_lane'])}")
+    if "expedite_lane" in view:
+        lines.append(f"expedite_lane = {_toml_value(view['expedite_lane'])}")
     lines.append("")
     lines.append("[transitions]")
     for source, target in transitions.items():
@@ -908,7 +935,12 @@ def claim_ticket(store: GithubStore, state: str) -> Claim:
     ]
     if not candidates:
         raise AdapterFailure(f"no claimable ticket in state: {state}")
+    expedite_lane = _expedite_lane(store)
+    default_lane = _default_lane(store)
     candidates.sort(key=lambda pair: pair[1].key)
+    candidates.sort(
+        key=lambda pair: _expedite_rank(expedite_lane, default_lane, pair[0])
+    )
     issue, record = candidates[0]
     token = secrets.token_hex(16)
     _save_record(
@@ -985,6 +1017,7 @@ def discard_ticket(store: GithubStore, ticket: str, token: str) -> str:
 def count_state(store: GithubStore, state: str) -> StateCount:
     swimlanes = _swimlanes(store)
     default_lane = _default_lane(store)
+    expedite_lane = _expedite_lane(store)
     count = 0
     lane_counts = {lane: 0 for lane in swimlanes}
     for issue in store.list_issues():
@@ -995,7 +1028,10 @@ def count_state(store: GithubStore, state: str) -> StateCount:
         if lane is None:
             lane = default_lane
         if state_of(issue) == state:
-            count += 1
+            # Total WIP excludes expedite tickets; the
+            # lane breakdown still shows them.
+            if expedite_lane is None or lane != expedite_lane:
+                count += 1
             if lane is not None and lane in lane_counts:
                 lane_counts[lane] += 1
     lanes = tuple(LaneCount(lane=lane, count=lane_counts[lane]) for lane in swimlanes)
@@ -1047,7 +1083,10 @@ def list_done(store: GithubStore, state: str) -> tuple[str, ...]:
         for issue, record in _adopted(store)
         if state_of(issue) == state and record.finished and record.token_hash is None
     ]
+    expedite_lane = _expedite_lane(store)
+    default_lane = _default_lane(store)
     done.sort(key=lambda pair: pair[1].key)
+    done.sort(key=lambda pair: _expedite_rank(expedite_lane, default_lane, pair[0]))
     return tuple(issue.number for issue, _ in done)
 
 

@@ -2481,6 +2481,214 @@ def test_count_lane_free_config_has_no_breakdown() -> None:
     )
 
 
+CONFIG_EXPEDITE = (
+    'states = ["Backlog", "In Progress", "Done"]\n'
+    'swimlanes = ["Bug", "Feature", "Expedite"]\n'
+    'default_lane = "Feature"\n'
+    'expedite_lane = "Expedite"\n'
+    "\n"
+    "[transitions]\n"
+    'Backlog = "In Progress"\n'
+    '"In Progress" = "Done"\n'
+    "\n"
+    "[wip_limits]\n"
+    "Backlog = inf\n"
+    '"In Progress" = 3\n'
+    "Done = inf\n"
+    "\n"
+    "[lane_limits]\n"
+    "Bug = 1\n"
+    "Feature = 2\n"
+    "Expedite = 1\n"
+)
+
+CONFIG_EXPEDITE_PROJECT = CONFIG_EXPEDITE.replace(
+    'expedite_lane = "Expedite"\n',
+    'expedite_lane = "Expedite"\ngithub_project = 3\n',
+)
+
+
+def test_count_excludes_expedite_tickets_from_total() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_EXPEDITE,
+        [
+            adopted_issue(
+                "1", ("workpull:In Progress", "workpull-lane:Bug"), "5", False
+            ),
+            adopted_issue(
+                "2", ("workpull:In Progress", "workpull-lane:Feature"), "6", False
+            ),
+            adopted_issue(
+                "3", ("workpull:In Progress", "workpull-lane:Expedite"), "7", False
+            ),
+            adopted_issue("4", ("workpull:In Progress",), "8", False),
+            adopted_issue(
+                "5", ("workpull:Backlog", "workpull-lane:Expedite"), "9", True
+            ),
+        ],
+    )
+    # WHEN / THEN
+    assert backend.count_state(store, "In Progress") == backend.StateCount(
+        count=3,
+        lanes=(
+            backend.LaneCount(lane="Bug", count=1),
+            backend.LaneCount(lane="Feature", count=2),
+            backend.LaneCount(lane="Expedite", count=1),
+        ),
+    )
+    assert backend.count_state(store, "Backlog") == backend.StateCount(
+        count=0,
+        lanes=(
+            backend.LaneCount(lane="Bug", count=0),
+            backend.LaneCount(lane="Feature", count=0),
+            backend.LaneCount(lane="Expedite", count=1),
+        ),
+    )
+
+
+def test_claim_picks_expedite_ticket_before_higher_priority_ordinary() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_EXPEDITE,
+        [
+            adopted_issue("1", ("workpull:Backlog", "workpull-lane:Bug"), "5", False),
+            adopted_issue(
+                "2", ("workpull:Backlog", "workpull-lane:Expedite"), "9", False
+            ),
+        ],
+    )
+    # WHEN
+    claim = backend.claim_ticket(store, "Backlog")
+    # THEN
+    assert claim.ticket == "2"
+    assert record_of(store, "2").token_hash is not None
+    assert record_of(store, "1").token_hash is None
+
+
+def test_claim_orders_by_priority_within_expedite_then_ordinary() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_EXPEDITE,
+        [
+            adopted_issue("1", ("workpull:Backlog", "workpull-lane:Bug"), "5", False),
+            adopted_issue(
+                "2", ("workpull:Backlog", "workpull-lane:Expedite"), "9", False
+            ),
+            adopted_issue(
+                "3", ("workpull:Backlog", "workpull-lane:Expedite"), "7", False
+            ),
+        ],
+    )
+    # WHEN / THEN
+    assert backend.claim_ticket(store, "Backlog").ticket == "3"
+    assert backend.claim_ticket(store, "Backlog").ticket == "2"
+    assert backend.claim_ticket(store, "Backlog").ticket == "1"
+
+
+def test_list_done_orders_expedite_first() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_EXPEDITE,
+        [
+            adopted_issue("1", ("workpull:Backlog", "workpull-lane:Bug"), "5", True),
+            adopted_issue(
+                "2", ("workpull:Backlog", "workpull-lane:Expedite"), "9", True
+            ),
+            adopted_issue(
+                "3", ("workpull:Backlog", "workpull-lane:Feature"), "6", True
+            ),
+        ],
+    )
+    # WHEN / THEN
+    assert backend.list_done(store, "Backlog") == ("2", "1", "3")
+
+
+def test_list_done_skips_claimed_expedite_ticket() -> None:
+    # A claimed expedite ticket in done sub-state is
+    # locked: the claim is the lock, and the system
+    # does not move locked tickets.
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_EXPEDITE,
+        [
+            backend.Issue(
+                number="1",
+                body=backend.render_body(
+                    "Body of 1",
+                    backend.Record(key="5", finished=True, token_hash="abc"),
+                ),
+                labels=("workpull:Backlog", "workpull-lane:Expedite"),
+                state="open",
+                state_reason=None,
+            ),
+            adopted_issue("2", ("workpull:Backlog", "workpull-lane:Bug"), "6", True),
+        ],
+    )
+    # WHEN / THEN
+    assert backend.list_done(store, "Backlog") == ("2",)
+
+
+def test_describe_omits_github_project_key_with_expedite_lane() -> None:
+    # GIVEN
+    store = FakeGithubStore(CONFIG_EXPEDITE_PROJECT, [])
+    # WHEN
+    actual = backend.describe_output(store)
+    # THEN
+    assert actual == (
+        'states = ["Backlog", "In Progress", "Done"]\n'
+        'swimlanes = ["Bug", "Feature", "Expedite"]\n'
+        'default_lane = "Feature"\n'
+        'expedite_lane = "Expedite"\n'
+        "\n"
+        "[transitions]\n"
+        '"Backlog" = "In Progress"\n'
+        '"In Progress" = "Done"\n'
+        "\n"
+        "[wip_limits]\n"
+        '"Backlog" = inf\n'
+        '"In Progress" = 3\n'
+        '"Done" = inf\n'
+        "\n"
+        "[lane_limits]\n"
+        '"Bug" = 1\n'
+        '"Feature" = 2\n'
+        '"Expedite" = 1\n'
+    )
+
+
+def test_malformed_expedite_lane_config_fails() -> None:
+    # GIVEN
+    config = CONFIG_EXPEDITE.replace('expedite_lane = "Expedite"', "expedite_lane = 1")
+    store = FakeGithubStore(
+        config,
+        [
+            adopted_issue("1", ("workpull:Backlog",), "5", False),
+            backend.Issue(
+                number="2",
+                body="Body of 2",
+                labels=(),
+                state="open",
+                state_reason=None,
+            ),
+        ],
+    )
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.count_state(store, "Backlog")
+    with pytest.raises(backend.AdapterFailure):
+        backend.claim_ticket(store, "Backlog")
+    with pytest.raises(backend.AdapterFailure):
+        backend.list_done(store, "Backlog")
+    # Adopt does not read expedite_lane, so the same
+    # malformed config does not block it.
+    adopted = backend.adopt_ticket(store, "2", None, "Bug")
+    issue = store.get_issue("2")
+    assert adopted == "2"
+    assert issue is not None
+    assert issue.labels == ("workpull:Backlog", "workpull-lane:Bug")
+
+
 def test_adopt_applies_named_lane_label_when_unlabeled() -> None:
     # GIVEN
     store = make_lane_store(["1"], CONFIG_LANES)

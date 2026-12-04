@@ -14,7 +14,10 @@ the describe shape: `states` in workflow order,
 per state. To partition tickets into
 swimlanes, add a global `swimlanes` list, an optional
 `default_lane` naming one declared lane, and a
-`[lane_limits]` table with one limit per lane. The
+`[lane_limits]` table with one limit per lane. To
+declare an expedite class of service, add
+`expedite_lane` naming one declared lane, with limit
+1 in `[lane_limits]`; see `design/025-expedite.md`. The
 describe hook reads that file through the GitHub API
 and prints it. One adapter-only key is allowed: an
 optional `github_project` naming the number of a
@@ -96,6 +99,19 @@ sees them.
   until the ticket is set-lane'd into a named lane.
   Claim and finish in the default lane stay
   allowed.
+- The expedite lane is a swimlane like any other,
+  with limit 1, outside the lane-sum equality.
+  Count excludes expedite-lane issues from the
+  state total and shows them in the expedite
+  slice of the breakdown. Claim and list-done
+  order expedite tickets before ordinary ones,
+  priority order within each class, so an
+  expedite ticket is claimed and pulled ahead.
+  Workpull exempts an expedite ticket from state
+  WIP limits at pull and at in-progress adoption;
+  the expedite lane total still gates entry into
+  the working states, so at most one expedite
+  ticket is in work at a time.
 - The adapter maps Workpull states onto GitHub's
   native states; Workpull core knows nothing about
   them. A ticket that reaches a terminal state (no

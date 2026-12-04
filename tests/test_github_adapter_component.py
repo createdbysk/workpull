@@ -851,3 +851,196 @@ def test_component_adopt_closed_issue_into_done_with_default_lane_named(
         "```\n"
         "<!-- workpull:record:end -->\n"
     )
+
+
+CONFIG_EXPEDITE = (
+    'states = ["Backlog", "In Progress", "Done"]\n'
+    'swimlanes = ["Bug", "Feature", "Expedite", "Unsorted"]\n'
+    'default_lane = "Unsorted"\n'
+    'expedite_lane = "Expedite"\n'
+    "\n"
+    "[transitions]\n"
+    'Backlog = "In Progress"\n'
+    '"In Progress" = "Done"\n'
+    "\n"
+    "[wip_limits]\n"
+    "Backlog = inf\n"
+    '"In Progress" = 2\n'
+    "Done = inf\n"
+    "\n"
+    "[lane_limits]\n"
+    "Bug = 1\n"
+    "Feature = 1\n"
+    "Expedite = 1\n"
+    "Unsorted = 0\n"
+)
+
+
+def write_expedite_github_state(issues: list[FakeIssue]) -> None:
+    Path("github_state.json").write_text(
+        json.dumps(
+            {
+                "config": CONFIG_EXPEDITE,
+                "issues": [
+                    {
+                        "number": issue.number,
+                        "body": issue.body,
+                        "labels": list(issue.labels),
+                    }
+                    for issue in issues
+                ],
+            }
+        )
+    )
+
+
+def test_component_expedite_flow(
+    runner: CliRunner,
+    isolated_filesystem: IsolatedFilesystem,
+    hook_command: HookCommand,
+) -> None:
+    # GIVEN
+    issues = [
+        FakeIssue(number="1", body="First issue", labels=()),
+        FakeIssue(number="2", body="Second issue", labels=()),
+        FakeIssue(number="3", body="Third issue", labels=()),
+        FakeIssue(number="4", body="Fourth issue", labels=()),
+    ]
+    # WHEN
+    with isolated_filesystem():
+        write_expedite_github_state(issues)
+        env = adapter_env(adapter_hooks(hook_command))
+        describe = runner.invoke(cli, ["describe"], env=env, obj={})
+        runner.invoke(cli, ["adopt", "1", "Bug"], env=env, obj={})
+        runner.invoke(cli, ["adopt", "2", "Feature"], env=env, obj={})
+        runner.invoke(cli, ["adopt", "3", "Expedite"], env=env, obj={})
+        runner.invoke(cli, ["adopt", "4", "Expedite"], env=env, obj={})
+        first_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
+        first_token = claim_token(first_claim.output)
+        first_move = runner.invoke(cli, ["finish", "3", first_token], env=env, obj={})
+        second_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
+        second_token = claim_token(second_claim.output)
+        second_move = runner.invoke(cli, ["finish", "4", second_token], env=env, obj={})
+        second_state = runner.invoke(cli, ["get-state", "4"], env=env, obj={})
+        locked_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
+        locked_token = claim_token(locked_claim.output)
+        third_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
+        third_token = claim_token(third_claim.output)
+        third_move = runner.invoke(cli, ["finish", "1", third_token], env=env, obj={})
+        fourth_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
+        fourth_token = claim_token(fourth_claim.output)
+        fourth_move = runner.invoke(cli, ["finish", "2", fourth_token], env=env, obj={})
+        full_count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
+        backlog_count = runner.invoke(cli, ["count", "Backlog"], env=env, obj={})
+        locked_pull = runner.invoke(cli, ["pull"], env=env, obj={})
+        locked_continue = runner.invoke(
+            cli, ["continue", "4", locked_token], env=env, obj={}
+        )
+        locked_finish = runner.invoke(
+            cli, ["finish", "4", locked_token], env=env, obj={}
+        )
+        locked_state = runner.invoke(cli, ["get-state", "4"], env=env, obj={})
+        started_claim = runner.invoke(
+            cli, ["claim-ticket", "In Progress"], env=env, obj={}
+        )
+        started_token = claim_token(started_claim.output)
+        started_move = runner.invoke(
+            cli, ["finish", "3", started_token], env=env, obj={}
+        )
+        pulled_state = runner.invoke(cli, ["get-state", "4"], env=env, obj={})
+        pulled_count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
+        done_state = runner.invoke(cli, ["get-state", "3"], env=env, obj={})
+        stored = json.loads(Path("github_state.json").read_text())
+    # THEN
+    assert describe.exception is None
+    assert describe.output.strip() == (
+        'states = ["Backlog", "In Progress", "Done"]\n'
+        'swimlanes = ["Bug", "Feature", "Expedite", "Unsorted"]\n'
+        'default_lane = "Unsorted"\n'
+        'expedite_lane = "Expedite"\n'
+        "\n"
+        "[transitions]\n"
+        '"Backlog" = "In Progress"\n'
+        '"In Progress" = "Done"\n'
+        "\n"
+        "[wip_limits]\n"
+        '"Backlog" = inf\n'
+        '"In Progress" = 2\n'
+        '"Done" = inf\n'
+        "\n"
+        "[lane_limits]\n"
+        '"Bug" = 1\n'
+        '"Feature" = 1\n'
+        '"Expedite" = 1\n'
+        '"Unsorted" = 0'
+    )
+    # Claim takes the expedite tickets first, in
+    # priority order, ahead of the ordinary tickets
+    # adopted before them.
+    assert first_claim.exception is None
+    assert tomllib.loads(first_claim.output)["ticket"] == "3"
+    assert first_move.exception is None
+    assert first_move.output.strip() == "3"
+    assert second_claim.exception is None
+    assert tomllib.loads(second_claim.output)["ticket"] == "4"
+    assert second_move.exception is None
+    assert second_move.output.strip() == "4"
+    # Ticket 4 finished in Backlog while the expedite
+    # lane was full, so it stays done in Backlog.
+    assert second_state.exception is None
+    assert second_state.output.strip() == "Backlog"
+    assert third_claim.exception is None
+    assert tomllib.loads(third_claim.output)["ticket"] == "1"
+    assert third_move.exception is None
+    assert third_move.output.strip() == "1"
+    assert fourth_claim.exception is None
+    assert tomllib.loads(fourth_claim.output)["ticket"] == "2"
+    assert fourth_move.exception is None
+    assert fourth_move.output.strip() == "2"
+    # In Progress holds three tickets at a limit of 2:
+    # the expedite ticket does not count.
+    assert full_count.exception is None
+    assert full_count.output.strip() == (
+        "count = 2\n"
+        'lanes = {"Bug" = 1, "Feature" = 1, "Expedite" = 1, "Unsorted" = 0}'
+    )
+    assert backlog_count.exception is None
+    assert backlog_count.output.strip() == (
+        "count = 0\n"
+        'lanes = {"Bug" = 0, "Feature" = 0, "Expedite" = 1, "Unsorted" = 0}'
+    )
+    # The claim on the done expedite ticket locks it:
+    # the sweep moves nothing while it is claimed.
+    assert locked_claim.exception is None
+    assert tomllib.loads(locked_claim.output)["ticket"] == "4"
+    assert locked_pull.exception is None
+    assert locked_pull.output.strip() == ""
+    assert locked_continue.exception is None
+    assert locked_continue.output.strip() == "4"
+    assert locked_finish.exception is None
+    assert locked_finish.output.strip() == "4"
+    assert locked_state.exception is None
+    assert locked_state.output.strip() == "Backlog"
+    # Claim in In Progress takes the expedite ticket;
+    # finishing it pulls it into Done and the cascade
+    # pulls ticket 4 into the freed expedite slot.
+    assert started_claim.exception is None
+    assert tomllib.loads(started_claim.output)["ticket"] == "3"
+    assert started_move.exception is None
+    assert started_move.output.strip() == "3"
+    assert pulled_state.exception is None
+    assert pulled_state.output.strip() == "In Progress"
+    assert pulled_count.exception is None
+    assert pulled_count.output.strip() == (
+        "count = 2\n"
+        'lanes = {"Bug" = 1, "Feature" = 1, "Expedite" = 1, "Unsorted" = 0}'
+    )
+    assert done_state.exception is None
+    assert done_state.output.strip() == "Done"
+    stored_by_number = {issue["number"]: issue for issue in stored["issues"]}
+    assert stored_by_number["3"]["state"] == "closed"
+    assert stored_by_number["3"]["state_reason"] == "completed"
+    assert stored_by_number["4"]["labels"] == [
+        "workpull:In Progress",
+        "workpull-lane:Expedite",
+    ]
