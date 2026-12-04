@@ -1,0 +1,1066 @@
+"""workpull CLI.
+
+Run a hook command from the environment, validate its TOML
+output, print a normalized view. It knows no backend.
+
+What this code guarantees, and what it does not:
+- Hook commands are parsed with shlex.split and run with no shell.
+- Context is passed only through environment variables, never
+  interpolated into a command string.
+- Hook output is parsed as TOML and schema-validated, never
+  evaluated or executed.
+- Hook commands come only from operator-set environment, never
+  from backend output.
+- Hooks are operator-trusted code. They inherit the operator's
+  environment, and printed output must still be treated as
+  untrusted text by the consumer. This code does not make
+  backend text safe to follow as instructions.
+"""
+
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tomllib
+from typing import Any
+
+import click
+from typing import Callable, NamedTuple
+
+
+class HookResult(NamedTuple):
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+RunHook = Callable[[str, dict[str, str]], HookResult]
+
+_STATE_NAME = re.compile(r"^[A-Za-z0-9 _-]+$")
+
+NO_LANE = "WORKPULL_NO_LANE"
+
+
+def run_hook(hook_command: str, env: dict[str, str]) -> HookResult:
+    """Run a hook command, no shell. Returns a HookResult.
+
+    The hook command is in canonical POSIX form, on every
+    platform: POSIX quoting, forward slashes for paths. It is
+    parsed once with POSIX shlex, to a list, and that list is
+    passed to subprocess, which converts it to the platform
+    form. There is no platform branch here.
+    The hook is killed after 30 seconds, and that timeout is
+    reported only as a generic hook failure.
+    """
+    try:
+        args = shlex.split(hook_command, posix=True)
+    except ValueError as exc:
+        return HookResult(2, "", f"invalid hook command: {exc}\n")
+    if not args:
+        return HookResult(2, "", "empty hook command\n")
+    hook_env = dict(os.environ)
+    hook_env.update(env)
+    try:
+        result = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=hook_env,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return HookResult(2, "", f"hook failed to run: {exc}\n")
+    return HookResult(result.returncode, result.stdout, result.stderr)
+
+
+def _limit_error(name: str, limit: Any, minimum: int, allow_inf: bool) -> str | None:
+    if isinstance(limit, bool):
+        return f"invalid wip_limit: {name!r} -> {limit!r}"
+    if isinstance(limit, float):
+        if allow_inf and limit == float("inf"):
+            return None
+        return f"invalid wip_limit: {name!r} -> {limit!r}"
+    if not isinstance(limit, int) or limit < minimum:
+        return f"invalid wip_limit: {name!r} -> {limit!r}"
+    return None
+
+
+def validate_describe(view: dict[str, Any]) -> str | None:
+    """Validate a parsed describe document. Returns an error string or None.
+
+    Contract, for hook authors:
+    - states: non-empty list, unique, each name letters, digits,
+      space, hyphen, or underscore only, with no leading or
+      trailing whitespace, and not whitespace-only. Slash, colon,
+      dot, and other characters are not allowed.
+    - swimlanes (optional): non-empty list of unique lane names
+      under the same name rules as states. No swimlanes key means
+      no lanes.
+    - default_lane (optional): one of the declared swimlanes.
+      A ticket with no lane of its own is in the default lane.
+    - expedite_lane (optional): one of the declared swimlanes,
+      never the default lane. The expedite lane's limit is
+      exactly 1, and it stands outside the sum equality: the
+      other lanes' limits sum to the working states' limits.
+      An expedite ticket is exempt from state WIP limits and
+      does not count in a state's count (design 025).
+    - transitions: table mapping a state to a later state in the states
+      list, by list position. A self-loop, or a target at or
+      before the source, is rejected. An empty transitions table is
+      allowed, and means every state is terminal.
+    - wip_limits: table with exactly one entry per state.
+      Each entry is a single value: a positive integer, or
+      inf for unlimited. There is no other constraint on
+      the values: the backend decides them, for every state.
+    - lane_limits: present exactly when swimlanes is present.
+      A table with exactly one entry per declared lane, each
+      a single non-negative integer; zero is allowed, and
+      inf is rejected. A working state is a state that is
+      neither the first state nor terminal (no outgoing
+      transition). When swimlanes are declared, lane limits
+      and working-state limits are finite, and the working
+      states' limits sum to the lanes' limits, the expedite
+      lane excluded when one is declared. First-state
+      and terminal limits may be inf and are excluded from
+      the sum. With no working state the sum does not apply.
+    """
+    if not {"states", "transitions", "wip_limits"} <= set(view) or not set(view) <= {
+        "states",
+        "transitions",
+        "wip_limits",
+        "swimlanes",
+        "default_lane",
+        "expedite_lane",
+        "lane_limits",
+    }:
+        return (
+            "describe output must contain states, transitions, and "
+            "wip_limits, and may contain swimlanes, default_lane, "
+            "expedite_lane, and lane_limits"
+        )
+    states = view["states"]
+    transitions = view["transitions"]
+    if not isinstance(states, list) or not states:
+        return "states must be a non-empty list"
+    for state in states:
+        if not isinstance(state, str):
+            return f"invalid state name: {state!r}"
+    if len(states) != len(set(states)):
+        return "states must be unique"
+    for state in states:
+        if not _STATE_NAME.match(state) or state != state.strip() or not state.strip():
+            return f"invalid state name: {state!r}"
+    swimlanes = view.get("swimlanes", [])
+    if "swimlanes" in view:
+        if not isinstance(swimlanes, list) or not swimlanes:
+            return "swimlanes must be a non-empty list"
+        for lane in swimlanes:
+            if not isinstance(lane, str):
+                return f"invalid swimlane name: {lane!r}"
+        if len(swimlanes) != len(set(swimlanes)):
+            return "swimlanes must be unique"
+        for lane in swimlanes:
+            if not _STATE_NAME.match(lane) or lane != lane.strip() or not lane.strip():
+                return f"invalid swimlane name: {lane!r}"
+    if "default_lane" in view:
+        if "swimlanes" not in view:
+            return "default_lane requires swimlanes"
+        default_lane = view["default_lane"]
+        if not isinstance(default_lane, str):
+            return f"invalid default_lane: {default_lane!r}"
+        if default_lane not in swimlanes:
+            return f"default_lane is not in swimlanes: {default_lane!r}"
+    if "expedite_lane" in view:
+        if "swimlanes" not in view:
+            return "expedite_lane requires swimlanes"
+        expedite_lane = view["expedite_lane"]
+        if not isinstance(expedite_lane, str):
+            return f"invalid expedite_lane: {expedite_lane!r}"
+        if expedite_lane not in swimlanes:
+            return f"expedite_lane is not in swimlanes: {expedite_lane!r}"
+        if expedite_lane == view.get("default_lane"):
+            return "expedite_lane must not be the default lane"
+    if "lane_limits" in view and "swimlanes" not in view:
+        return "lane_limits requires swimlanes"
+    if "swimlanes" in view and "lane_limits" not in view:
+        return "lane_limits is required when swimlanes are declared"
+    if not isinstance(transitions, dict):
+        return "transitions must be a table"
+    order = {state: index for index, state in enumerate(states)}
+    for source, target in transitions.items():
+        if not isinstance(source, str) or not isinstance(target, str):
+            return f"invalid transition: {source!r} -> {target!r}"
+        if source not in order:
+            return f"transition source not in states: {source!r}"
+        if target not in order:
+            return f"transition target not in states: {target!r}"
+        if order[target] <= order[source]:
+            return (
+                f"transition target must be later than source: {source!r} -> {target!r}"
+            )
+    wip_limits = view["wip_limits"]
+    if not isinstance(wip_limits, dict):
+        return "wip_limits must be a table"
+    if set(wip_limits) != set(states):
+        return "wip_limits must contain exactly one entry per state"
+    for state, limit in wip_limits.items():
+        error = _limit_error(state, limit, 1, True)
+        if error is not None:
+            return error
+    if "swimlanes" in view:
+        lane_limits = view["lane_limits"]
+        if not isinstance(lane_limits, dict):
+            return "lane_limits must be a table"
+        if set(lane_limits) != set(swimlanes):
+            return "lane_limits must contain exactly one entry per swimlane"
+        for lane in swimlanes:
+            entry = lane_limits[lane]
+            if entry == float("inf"):
+                return (
+                    "wip_limit must be finite when swimlanes are " f"declared: {lane!r}"
+                )
+            error = _limit_error(lane, entry, 0, False)
+            if error is not None:
+                return error
+        expedite_lane = view.get("expedite_lane")
+        if expedite_lane is not None and lane_limits[expedite_lane] != 1:
+            return f"expedite lane limit must be 1: {expedite_lane!r}"
+        working_states = _working_states(view)
+        for state in working_states:
+            if wip_limits[state] == float("inf"):
+                return (
+                    "wip_limit must be finite when swimlanes are "
+                    f"declared: {state!r}"
+                )
+        if working_states:
+            lane_sum = sum(
+                lane_limits[lane] for lane in swimlanes if lane != expedite_lane
+            )
+            state_sum = sum(wip_limits[state] for state in working_states)
+            if lane_sum != state_sum:
+                if expedite_lane is not None:
+                    return (
+                        "sum of lane limits excluding the expedite lane "
+                        f"({lane_sum}) must equal sum of working-state "
+                        f"limits ({state_sum})"
+                    )
+                return (
+                    f"sum of lane limits ({lane_sum}) must equal "
+                    f"sum of working-state limits ({state_sum})"
+                )
+    return None
+
+
+def _working_states(view: dict[str, Any]) -> list[str]:
+    # A working state is neither the first state in describe
+    # order nor terminal. A terminal state has no outgoing
+    # transition, so it is absent from the transitions table.
+    return [state for state in view["states"][1:] if state in view["transitions"]]
+
+
+def format_describe(view: dict[str, Any]) -> str:
+    """Render a validated view in normalized TOML, no raw hook text.
+
+    State names are validated to letters, digits, space, hyphen,
+    and underscore only, so double-quoting them needs no escaping.
+    """
+    quoted = ", ".join(f'"{state}"' for state in view["states"])
+    lines = [f"states = [{quoted}]"]
+    if "swimlanes" in view:
+        quoted_lanes = ", ".join(f'"{lane}"' for lane in view["swimlanes"])
+        lines.append(f"swimlanes = [{quoted_lanes}]")
+    if "default_lane" in view:
+        lines.append(f'default_lane = "{view["default_lane"]}"')
+    if "expedite_lane" in view:
+        lines.append(f'expedite_lane = "{view["expedite_lane"]}"')
+    lines.append("")
+    lines.append("[transitions]")
+    for source in view["states"]:
+        if source in view["transitions"]:
+            lines.append(f'"{source}" = "{view["transitions"][source]}"')
+    lines.append("")
+    lines.append("[wip_limits]")
+    for state in view["states"]:
+        limit = view["wip_limits"][state]
+        rendered = "inf" if limit == float("inf") else str(limit)
+        lines.append(f'"{state}" = {rendered}')
+    if "swimlanes" in view:
+        lines.append("")
+        lines.append("[lane_limits]")
+        for lane in view["swimlanes"]:
+            lines.append(f'"{lane}" = {view["lane_limits"][lane]}')
+    return "\n".join(lines)
+
+
+def claim_ticket(state: str, run_hook_fn: RunHook) -> None:
+    """Claim a single ticket in a state."""
+    hook = os.environ.get("CLAIM_TICKET_HOOK")
+    if not hook:
+        click.echo("CLAIM_TICKET_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_STATE": state})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    try:
+        claim = tomllib.loads(result.stdout)
+    except tomllib.TOMLDecodeError as exc:
+        click.echo(f"claim-ticket hook output is not valid TOML: {exc}", err=True)
+        raise click.exceptions.Exit(2)
+    if (
+        not isinstance(claim, dict)
+        or set(claim) != {"ticket", "token"}
+        or not isinstance(claim["ticket"], str)
+        or not claim["ticket"]
+        or not isinstance(claim["token"], str)
+        or not claim["token"]
+    ):
+        click.echo("invalid claim-ticket output: expected ticket and token", err=True)
+        raise click.exceptions.Exit(2)
+    click.echo(result.stdout.strip())
+
+
+def describe(run_hook_fn: RunHook) -> None:
+    """Describe a backend's states and transitions."""
+    hook = os.environ.get("DESCRIBE_HOOK")
+    if not hook:
+        click.echo("DESCRIBE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {})
+    if result.returncode != 0:
+        if result.stderr:
+            click.echo(result.stderr, err=True, nl=False)
+        else:
+            click.echo("describe hook failed", err=True)
+        raise click.exceptions.Exit(result.returncode or 1)
+    try:
+        view = tomllib.loads(result.stdout)
+    except tomllib.TOMLDecodeError as exc:
+        click.echo(f"describe hook output is not valid TOML: {exc}", err=True)
+        raise click.exceptions.Exit(2)
+    error = validate_describe(view)
+    if error:
+        click.echo(f"invalid describe output: {error}", err=True)
+        raise click.exceptions.Exit(2)
+    click.echo(format_describe(view))
+
+
+@click.group()
+@click.version_option("0.1.0", prog_name="workpull")
+@click.pass_context
+def cli(ctx: click.Context) -> None:
+    """Workpull: describe a backend's states and transitions.
+
+    Composition root: this is where the real run_hook is
+    wired in. A caller that already supplied a run_hook,
+    in ctx.obj, keeps it, so tests can inject a fake.
+    """
+    if ctx.obj is None:
+        empty_obj: dict[str, RunHook] = {}
+        ctx.obj = empty_obj
+    ctx.obj.setdefault("run_hook", run_hook)
+
+
+def _validate_adopt_lane(lane: str, view: dict[str, Any]) -> None:
+    if "swimlanes" in view:
+        if lane not in view["swimlanes"]:
+            click.echo(f"adopt refused: {lane!r} is not a declared swimlane", err=True)
+            raise click.exceptions.Exit(2)
+    elif lane != NO_LANE:
+        click.echo(
+            "adopt refused: lane must be WORKPULL_NO_LANE when "
+            "describe declares no swimlanes",
+            err=True,
+        )
+        raise click.exceptions.Exit(2)
+
+
+def _adopt_target_state(
+    ticket: str, lane: str, view: dict[str, Any], run_hook_fn: RunHook
+) -> str | None:
+    """The state an in-progress ticket enters, or None for first-state adopt."""
+    get_state_hook = os.environ.get("GET_STATE_HOOK")
+    if not get_state_hook:
+        return None
+    result = run_hook_fn(get_state_hook, {"WORKPULL_TICKET": ticket})
+    if result.returncode != 0:
+        return None
+    state = result.stdout.strip()
+    if not state:
+        click.echo("get-state hook returned no state", err=True)
+        raise click.exceptions.Exit(2)
+    if state not in view["wip_limits"]:
+        click.echo(f"adopt refused: {state!r} is not in describe", err=True)
+        raise click.exceptions.Exit(2)
+    if state == view["states"][0]:
+        return None
+    counts = _fetch_counts(state, view, run_hook_fn)
+    if (
+        lane != view.get("expedite_lane")
+        and not counts.count < view["wip_limits"][state]
+    ):
+        click.echo(f"adopt refused: {state!r} is at its limit", err=True)
+        raise click.exceptions.Exit(2)
+    if "swimlanes" in view and state in _working_states(view):
+        if lane == view.get("default_lane"):
+            click.echo(
+                "adopt refused: ticket cannot start in the default lane", err=True
+            )
+            raise click.exceptions.Exit(2)
+        totals = _lane_totals(view, {state: counts}, run_hook_fn)
+        if not totals[lane] < view["lane_limits"][lane]:
+            click.echo(
+                f"adopt refused: lane {lane!r} is at its limit",
+                err=True,
+            )
+            raise click.exceptions.Exit(2)
+    return state
+
+
+def adopt(ticket: str, lane: str, run_hook_fn: RunHook) -> None:
+    """Adopt a ticket."""
+    hook = os.environ.get("ADOPT_HOOK")
+    if not hook:
+        click.echo("ADOPT_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    view = _fetch_describe_view(run_hook_fn)
+    _validate_adopt_lane(lane, view)
+    to_state = _adopt_target_state(ticket, lane, view, run_hook_fn)
+    hook_env = {"WORKPULL_TICKET": ticket, "WORKPULL_LANE": lane}
+    if to_state is not None:
+        hook_env["WORKPULL_TO_STATE"] = to_state
+    result = run_hook_fn(hook, hook_env)
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    ticket_id = result.stdout.strip()
+    if not ticket_id:
+        click.echo("adopt hook returned no ticket id", err=True)
+        raise click.exceptions.Exit(2)
+    click.echo(ticket_id)
+
+
+def prioritize(ticket: str, after: str, run_hook_fn: RunHook) -> None:
+    """Move a ticket to a new priority."""
+    hook = os.environ.get("PRIORITIZE_HOOK")
+    if not hook:
+        click.echo("PRIORITIZE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_AFTER": after})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    ticket_id = result.stdout.strip()
+    if not ticket_id:
+        click.echo("prioritize hook returned no ticket id", err=True)
+        raise click.exceptions.Exit(2)
+    click.echo(ticket_id)
+
+
+def discard(ticket: str, token: str, run_hook_fn: RunHook) -> None:
+    """Discard a ticket."""
+    hook = os.environ.get("DISCARD_HOOK")
+    if not hook:
+        click.echo("DISCARD_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TOKEN": token})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    ticket_id = result.stdout.strip()
+    if not ticket_id:
+        click.echo("discard hook returned no ticket id", err=True)
+        raise click.exceptions.Exit(2)
+    click.echo(ticket_id)
+
+
+def _is_count_value(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and value >= 0
+
+
+def validate_count(counts: dict[str, Any], view: dict[str, Any]) -> str | None:
+    """Validate a parsed count document. Returns an error string or None.
+
+    Contract, for hook authors: count for one state, a
+    non-negative integer: the tickets in that state,
+    expedite-lane tickets excluded when an expedite lane
+    is declared (design 025). Plus
+    a lanes breakdown of per-lane counts within that state
+    when describe declares swimlanes, the expedite lane's
+    slice included. The breakdown names
+    exactly the declared swimlanes and is that state's
+    slice of each lane; the lane limit binds the sum of
+    the slices over the working states, which core
+    computes. Shape is validated; the numbers are the
+    backend's, and no sum against the total is checked.
+    An empty view means no describe was fetched, and only
+    the shape is validated. The document is always a
+    dict: tomllib.loads returns a dict for every input,
+    so no non-dict check is needed.
+    """
+    if set(counts) not in ({"count"}, {"count", "lanes"}) or not _is_count_value(
+        counts["count"]
+    ):
+        return "invalid count output: expected count"
+    if "lanes" in counts:
+        lanes = counts["lanes"]
+        if not isinstance(lanes, dict) or any(
+            not _is_count_value(entry) for entry in lanes.values()
+        ):
+            return "invalid count output: invalid lanes breakdown"
+    if view:
+        if "swimlanes" in view:
+            if "lanes" not in counts or set(counts["lanes"]) != set(view["swimlanes"]):
+                return "invalid count output: invalid lanes breakdown"
+        elif "lanes" in counts:
+            return "invalid count output: invalid lanes breakdown"
+    return None
+
+
+def count(state: str, run_hook_fn: RunHook) -> None:
+    """Count tickets in a state."""
+    # Describe is fetched only when its hook is set, so a
+    # setup with no describe hook keeps counting exactly
+    # as before, shape only; the required-or-rejected
+    # lanes rule is enforced wherever counts feed a
+    # capacity decision, where describe is already fetched.
+    view = _fetch_describe_view(run_hook_fn) if os.environ.get("DESCRIBE_HOOK") else {}
+    hook = os.environ.get("COUNT_HOOK")
+    if not hook:
+        click.echo("COUNT_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_STATE": state})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    try:
+        counts = tomllib.loads(result.stdout)
+    except tomllib.TOMLDecodeError as exc:
+        click.echo(f"count hook output is not valid TOML: {exc}", err=True)
+        raise click.exceptions.Exit(2)
+    error = validate_count(counts, view)
+    if error:
+        click.echo(error, err=True)
+        raise click.exceptions.Exit(2)
+    click.echo(result.stdout.strip())
+
+
+def get_state(ticket: str, run_hook_fn: RunHook) -> None:
+    """Get a ticket's current state."""
+    hook = os.environ.get("GET_STATE_HOOK")
+    if not hook:
+        click.echo("GET_STATE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    state = result.stdout.strip()
+    if not state:
+        click.echo("get-state hook returned no state", err=True)
+        raise click.exceptions.Exit(2)
+    click.echo(state)
+
+
+def _fetch_current_state(ticket: str, run_hook_fn: RunHook) -> str:
+    hook = os.environ.get("GET_STATE_HOOK")
+    if not hook:
+        click.echo("GET_STATE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    state = result.stdout.strip()
+    if not state:
+        click.echo("get-state hook returned no state", err=True)
+        raise click.exceptions.Exit(2)
+    return state
+
+
+def _fetch_describe_view(run_hook_fn: RunHook) -> dict[str, Any]:
+    hook = os.environ.get("DESCRIBE_HOOK")
+    if not hook:
+        click.echo("DESCRIBE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    try:
+        view = tomllib.loads(result.stdout)
+    except tomllib.TOMLDecodeError as exc:
+        click.echo(f"describe hook output is not valid TOML: {exc}", err=True)
+        raise click.exceptions.Exit(2)
+    error = validate_describe(view)
+    if error:
+        click.echo(f"invalid describe output: {error}", err=True)
+        raise click.exceptions.Exit(2)
+    return view
+
+
+class StateCounts(NamedTuple):
+    count: int
+    lanes: dict[str, int]
+
+
+def _fetch_lane(ticket: str, view: dict[str, Any], run_hook_fn: RunHook) -> str | None:
+    # Caller guarantees describe declares swimlanes: the
+    # hook is called only then, so a lane-free backend
+    # never sees it. A non-zero exit means the ticket
+    # reports no lane; the caller decides what that means.
+    hook = os.environ.get("GET_LANE_HOOK")
+    if not hook:
+        click.echo("GET_LANE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket})
+    if result.returncode != 0:
+        return None
+    lane = result.stdout.strip()
+    if not lane:
+        click.echo("get-lane hook returned no lane", err=True)
+        raise click.exceptions.Exit(2)
+    if lane not in view["swimlanes"]:
+        click.echo(f"get-lane hook returned a lane not in describe: {lane!r}", err=True)
+        raise click.exceptions.Exit(2)
+    return lane
+
+
+def _lane_totals(
+    view: dict[str, Any],
+    known_counts: dict[str, StateCounts],
+    run_hook_fn: RunHook,
+) -> dict[str, int]:
+    # Caller guarantees describe declares swimlanes. A lane
+    # total is the sum of the lane's per-state counts over
+    # the working states; counts already fetched for a
+    # working state are reused, the rest are fetched here.
+    totals = {lane: 0 for lane in view["swimlanes"]}
+    for state in _working_states(view):
+        counts = known_counts.get(state)
+        if counts is None:
+            counts = _fetch_counts(state, view, run_hook_fn)
+        for lane in view["swimlanes"]:
+            totals[lane] += counts.lanes[lane]
+    return totals
+
+
+def _fetch_counts(
+    to_state: str, view: dict[str, Any], run_hook_fn: RunHook
+) -> StateCounts:
+    hook = os.environ.get("COUNT_HOOK")
+    if not hook:
+        click.echo("COUNT_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_STATE": to_state})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    try:
+        counts = tomllib.loads(result.stdout)
+    except tomllib.TOMLDecodeError as exc:
+        click.echo(f"count hook output is not valid TOML: {exc}", err=True)
+        raise click.exceptions.Exit(2)
+    error = validate_count(counts, view)
+    if error:
+        click.echo(error, err=True)
+        raise click.exceptions.Exit(2)
+    return StateCounts(count=counts["count"], lanes=counts.get("lanes", {}))
+
+
+def _system_move(ticket: str, to_state: str, run_hook_fn: RunHook) -> None:
+    # Callers check capacity first, in the state and in
+    # the ticket's lane; this only runs the hook.
+    hook = os.environ.get("SYSTEM_MOVE_HOOK")
+    if not hook:
+        click.echo("SYSTEM_MOVE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(
+        hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TO_STATE": to_state}
+    )
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    if not result.stdout.strip():
+        click.echo("system move hook returned no ticket id", err=True)
+        raise click.exceptions.Exit(2)
+
+
+def validate_list_done(done: dict[str, Any]) -> str | None:
+    """Validate a parsed list-done document. Returns an error string or None.
+
+    Contract, for hook authors: exactly tickets, a list of
+    non-empty strings, in priority order, first is highest.
+    The document is always a dict: tomllib.loads returns a
+    dict for every input, so no non-dict check is needed.
+    """
+    if (
+        set(done) != {"tickets"}
+        or not isinstance(done["tickets"], list)
+        or any(not isinstance(ticket, str) or not ticket for ticket in done["tickets"])
+    ):
+        return "invalid list-done output: expected tickets"
+    return None
+
+
+def _fetch_done_tickets(state: str, run_hook_fn: RunHook) -> list[str]:
+    # Caller guarantees LIST_DONE_HOOK is set: an unset
+    # hook means the cascade and the sweep are not
+    # configured, and the pull is skipped before this
+    # is called.
+    hook = os.environ["LIST_DONE_HOOK"]
+    result = run_hook_fn(hook, {"WORKPULL_STATE": state})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    try:
+        done = tomllib.loads(result.stdout)
+    except tomllib.TOMLDecodeError as exc:
+        click.echo(f"list-done hook output is not valid TOML: {exc}", err=True)
+        raise click.exceptions.Exit(2)
+    error = validate_list_done(done)
+    if error:
+        click.echo(error, err=True)
+        raise click.exceptions.Exit(2)
+    return done["tickets"]
+
+
+def _predecessor_state(state: str, view: dict[str, Any]) -> str | None:
+    # The predecessor is the state whose transition target
+    # is this state. The linear invariant makes it unique;
+    # the first state has none. Behavior on a branching
+    # graph is undefined, so no choice is documented here.
+    for source in view["states"]:
+        if view["transitions"].get(source) == state:
+            return source
+    return None
+
+
+class PullMove(NamedTuple):
+    ticket: str
+    predecessor: str
+
+
+def _pull_one_done_ticket_into(
+    state: str, view: dict[str, Any], run_hook_fn: RunHook
+) -> PullMove | None:
+    # No list hook means no pull is attempted, so a finish
+    # without the cascade configured keeps its immediate
+    # pull only, and the sweep moves nothing.
+    if not os.environ.get("LIST_DONE_HOOK"):
+        return None
+    predecessor = _predecessor_state(state, view)
+    if predecessor is None:
+        return None
+    counts = _fetch_counts(state, view, run_hook_fn)
+    expedite_lane = view.get("expedite_lane")
+    if expedite_lane is None and not counts.count < view["wip_limits"][state]:
+        return None
+    done = _fetch_done_tickets(predecessor, run_hook_fn)
+    if not done:
+        return None
+    working_states = _working_states(view)
+    if "swimlanes" not in view or state not in working_states:
+        if expedite_lane is None or counts.count < view["wip_limits"][state]:
+            _system_move(done[0], state, run_hook_fn)
+            return PullMove(ticket=done[0], predecessor=predecessor)
+        # The state is at its limit and an expedite lane
+        # is declared: only an expedite candidate may
+        # still move, so the lane is fetched to test
+        # membership. Without the limit in the way, the
+        # first candidate moves and no lane is fetched.
+        for candidate in done:
+            if _fetch_lane(candidate, view, run_hook_fn) == expedite_lane:
+                _system_move(candidate, state, run_hook_fn)
+                return PullMove(ticket=candidate, predecessor=predecessor)
+        return None
+    predecessor_is_working = predecessor in working_states
+    totals: dict[str, int] | None = None
+    for candidate in done:
+        lane = _fetch_lane(candidate, view, run_hook_fn)
+        if lane is None:
+            continue
+        if lane != expedite_lane and not counts.count < view["wip_limits"][state]:
+            continue
+        if predecessor == view["states"][0] and lane == view.get("default_lane"):
+            continue
+        if not predecessor_is_working:
+            if totals is None:
+                totals = _lane_totals(view, {state: counts}, run_hook_fn)
+            if not totals[lane] < view["lane_limits"][lane]:
+                continue
+        _system_move(candidate, state, run_hook_fn)
+        return PullMove(ticket=candidate, predecessor=predecessor)
+    return None
+
+
+def _pull_done_tickets_backwards(
+    opened_state: str, view: dict[str, Any], run_hook_fn: RunHook
+) -> None:
+    # The loop cannot run away: a predecessor is always
+    # earlier in the states list, because describe only
+    # allows a transition to a later state, so the walk
+    # never revisits a state and ends at the first state.
+    # Each step also moves one done ticket out of done,
+    # so the done tickets bound the steps too.
+    state = opened_state
+    move = _pull_one_done_ticket_into(state, view, run_hook_fn)
+    while move is not None:
+        state = move.predecessor
+        move = _pull_one_done_ticket_into(state, view, run_hook_fn)
+
+
+def _pull_finished_ticket(
+    ticket: str,
+    from_state: str,
+    to_state: str,
+    view: dict[str, Any],
+    run_hook_fn: RunHook,
+) -> bool:
+    # The immediate pull on finish: the ticket is known,
+    # so no list hook is needed. Capacity is a fresh
+    # count below the limit, and lane room when lanes
+    # gate the move: a pull into a terminal state
+    # fetches no lane, a pull within the working states
+    # needs no room, and a pull out of the first state
+    # needs room and never pulls a default-lane ticket.
+    counts = _fetch_counts(to_state, view, run_hook_fn)
+    expedite_lane = view.get("expedite_lane")
+    if expedite_lane is None and not counts.count < view["wip_limits"][to_state]:
+        return False
+    working_states = _working_states(view)
+    if "swimlanes" in view and to_state in working_states:
+        lane = _fetch_lane(ticket, view, run_hook_fn)
+        if lane is None:
+            return False
+        if lane != expedite_lane and not counts.count < view["wip_limits"][to_state]:
+            return False
+        if from_state == view["states"][0] and lane == view.get("default_lane"):
+            return False
+        if from_state not in working_states:
+            totals = _lane_totals(view, {to_state: counts}, run_hook_fn)
+            if not totals[lane] < view["lane_limits"][lane]:
+                return False
+    elif not counts.count < view["wip_limits"][to_state]:
+        # A terminal target at its limit: only an
+        # expedite ticket may still move, so the lane
+        # is fetched to test membership.
+        if _fetch_lane(ticket, view, run_hook_fn) != expedite_lane:
+            return False
+    _system_move(ticket, to_state, run_hook_fn)
+    return True
+
+
+def pull(run_hook_fn: RunHook) -> None:
+    """Pull done tickets into open slots."""
+    view = _fetch_describe_view(run_hook_fn)
+    # Reverse describe order: a state is visited before
+    # every state that can feed it, so a slot a pull
+    # opens in an earlier state is filled when the
+    # sweep reaches that state, in the same run. Each
+    # state loops until its fresh count reaches its
+    # limit or its predecessor's done list empties;
+    # the per-move step is the cascade's, unchanged.
+    for state in reversed(view["states"]):
+        while True:
+            move = _pull_one_done_ticket_into(state, view, run_hook_fn)
+            if move is None:
+                break
+            click.echo(move.ticket)
+
+
+@cli.command(name="pull")
+@click.pass_context
+def pull_command(ctx: click.Context) -> None:
+    """Pull done tickets into open slots."""
+    pull(ctx.obj["run_hook"])
+
+
+@cli.command(name="adopt")
+@click.argument("ticket")
+@click.argument("lane")
+@click.pass_context
+def adopt_command(ctx: click.Context, ticket: str, lane: str) -> None:
+    """Adopt a ticket."""
+    adopt(ticket, lane, ctx.obj["run_hook"])
+
+
+@cli.command(name="claim-ticket")
+@click.argument("state")
+@click.pass_context
+def claim_ticket_command(ctx: click.Context, state: str) -> None:
+    """Claim a single ticket in a state."""
+    claim_ticket(state, ctx.obj["run_hook"])
+
+
+@cli.command(name="prioritize")
+@click.argument("ticket")
+@click.argument("after")
+@click.pass_context
+def prioritize_command(ctx: click.Context, ticket: str, after: str) -> None:
+    """Move a ticket to a new priority."""
+    prioritize(ticket, after, ctx.obj["run_hook"])
+
+
+@cli.command(name="discard")
+@click.argument("ticket")
+@click.argument("token")
+@click.pass_context
+def discard_command(ctx: click.Context, ticket: str, token: str) -> None:
+    """Discard a ticket."""
+    discard(ticket, token, ctx.obj["run_hook"])
+
+
+@cli.command(name="count")
+@click.argument("state")
+@click.pass_context
+def count_command(ctx: click.Context, state: str) -> None:
+    """Count tickets in a state."""
+    count(state, ctx.obj["run_hook"])
+
+
+@cli.command(name="get-state")
+@click.argument("ticket")
+@click.pass_context
+def get_state_command(ctx: click.Context, ticket: str) -> None:
+    """Get a ticket's current state."""
+    get_state(ticket, ctx.obj["run_hook"])
+
+
+def set_lane(ticket: str, lane: str, token: str, run_hook_fn: RunHook) -> None:
+    """Set a ticket's lane."""
+    current_state = _fetch_current_state(ticket, run_hook_fn)
+    view = _fetch_describe_view(run_hook_fn)
+    if lane not in view.get("swimlanes", []):
+        click.echo(f"set-lane refused: {lane!r} is not a declared swimlane", err=True)
+        raise click.exceptions.Exit(2)
+    if current_state not in view["wip_limits"]:
+        click.echo(f"set-lane refused: {current_state!r} is not in describe", err=True)
+        raise click.exceptions.Exit(2)
+    current_lane = _fetch_lane(ticket, view, run_hook_fn)
+    if current_lane != lane:
+        # A started ticket is one past the first state:
+        # that is what core can see from get-state.
+        if lane == view.get("default_lane") and current_state != view["states"][0]:
+            click.echo(
+                "set-lane refused: started tickets cannot move into "
+                "the default lane",
+                err=True,
+            )
+            raise click.exceptions.Exit(2)
+        if current_state in _working_states(view):
+            totals = _lane_totals(view, {}, run_hook_fn)
+            if not totals[lane] < view["lane_limits"][lane]:
+                click.echo(
+                    f"set-lane refused: lane {lane!r} is at its limit",
+                    err=True,
+                )
+                raise click.exceptions.Exit(2)
+    hook = os.environ.get("SET_LANE_HOOK")
+    if not hook:
+        click.echo("SET_LANE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(
+        hook,
+        {
+            "WORKPULL_TICKET": ticket,
+            "WORKPULL_LANE": lane,
+            "WORKPULL_TOKEN": token,
+        },
+    )
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    ticket_id = result.stdout.strip()
+    if not ticket_id:
+        click.echo("set-lane hook returned no ticket id", err=True)
+        raise click.exceptions.Exit(2)
+    click.echo(ticket_id)
+
+
+@cli.command(name="set-lane")
+@click.argument("ticket")
+@click.argument("lane")
+@click.argument("token")
+@click.pass_context
+def set_lane_command(ctx: click.Context, ticket: str, lane: str, token: str) -> None:
+    """Set a ticket's lane."""
+    set_lane(ticket, lane, token, ctx.obj["run_hook"])
+
+
+def finish(ticket: str, token: str, run_hook_fn: RunHook) -> None:
+    """Finish work on a ticket."""
+    current_state = _fetch_current_state(ticket, run_hook_fn)
+    view = _fetch_describe_view(run_hook_fn)
+    hook = os.environ.get("FINISH_HOOK")
+    if not hook:
+        click.echo("FINISH_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TOKEN": token})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    ticket_id = result.stdout.strip()
+    if not ticket_id:
+        click.echo("finish hook returned no ticket id", err=True)
+        raise click.exceptions.Exit(2)
+    next_state = view["transitions"].get(current_state)
+    if next_state is not None and _pull_finished_ticket(
+        ticket_id, current_state, next_state, view, run_hook_fn
+    ):
+        _pull_done_tickets_backwards(current_state, view, run_hook_fn)
+    click.echo(ticket_id)
+
+
+@cli.command(name="finish")
+@click.argument("ticket")
+@click.argument("token")
+@click.pass_context
+def finish_command(ctx: click.Context, ticket: str, token: str) -> None:
+    """Finish work on a ticket."""
+    finish(ticket, token, ctx.obj["run_hook"])
+
+
+def continue_ticket(ticket: str, token: str, run_hook_fn: RunHook) -> None:
+    """Continue work on a ticket."""
+    hook = os.environ.get("CONTINUE_HOOK")
+    if not hook:
+        click.echo("CONTINUE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TOKEN": token})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    ticket_id = result.stdout.strip()
+    if not ticket_id:
+        click.echo("continue hook returned no ticket id", err=True)
+        raise click.exceptions.Exit(2)
+    click.echo(ticket_id)
+
+
+@cli.command(name="continue")
+@click.argument("ticket")
+@click.argument("token")
+@click.pass_context
+def continue_command(ctx: click.Context, ticket: str, token: str) -> None:
+    """Continue work on a ticket."""
+    continue_ticket(ticket, token, ctx.obj["run_hook"])
+
+
+def stop(ticket: str, token: str, run_hook_fn: RunHook) -> None:
+    """Stop work on a ticket."""
+    hook = os.environ.get("STOP_HOOK")
+    if not hook:
+        click.echo("STOP_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TOKEN": token})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    ticket_id = result.stdout.strip()
+    if not ticket_id:
+        click.echo("stop hook returned no ticket id", err=True)
+        raise click.exceptions.Exit(2)
+    click.echo(ticket_id)
+
+
+@cli.command(name="stop")
+@click.argument("ticket")
+@click.argument("token")
+@click.pass_context
+def stop_command(ctx: click.Context, ticket: str, token: str) -> None:
+    """Stop work on a ticket."""
+    stop(ticket, token, ctx.obj["run_hook"])
+
+
+@cli.command(name="describe")
+@click.pass_context
+def describe_command(ctx: click.Context) -> None:
+    """Describe a backend's states and transitions."""
+    describe(ctx.obj["run_hook"])
