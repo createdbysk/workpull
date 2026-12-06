@@ -2,16 +2,18 @@
 
 Workpull is a backend-agnostic, pluggable pull system. Pull work,
 claim it, finish it, then pull again. The backend defines its own
-states and transitions. Workpull never assumes them.
+states and limits, and decides its own routing.
+Workpull never assumes them.
 
 ## Current scope
 
 The CLI has twelve commands: `describe`, `claim-ticket`,
 `adopt`, `prioritize`, `get-state`, `count`, `finish`,
 `continue`, `stop`, `discard`, `pull`, and `set-lane`.
-`describe` returns a backend's states and transitions as
-TOML. `pull` sweeps the whole board, moving finished tickets
-into open slots, downstream first. Do not invent commands
+`describe` returns a backend's states and limits as
+TOML. `pull` walks the whole board backwards, moving
+finished tickets into open slots; which tickets may
+enter a state is the backend's routing. Do not invent commands
 beyond these.
 
 ## Install
@@ -41,9 +43,6 @@ Output:
 ```toml
 states = ["Backlog", "Done"]
 
-[transitions]
-"Backlog" = "Done"
-
 [wip_limits]
 "Backlog" = inf
 "Done" = inf
@@ -61,9 +60,6 @@ Output:
 ```toml
 states = ["Open", "Closed"]
 
-[transitions]
-"Open" = "Closed"
-
 [wip_limits]
 "Open" = inf
 "Closed" = inf
@@ -79,16 +75,27 @@ Write a hook command and set it in the environment, for example
 `DESCRIBE_HOOK`. Hook commands are in canonical POSIX form, on
 every platform: POSIX quoting, forward slashes for paths.
 The hook's stdout must be TOML with
-`states`, a non-empty list of unique state names, a `[transitions]`
-table mapping each transition state to a later state in that list,
-and a `[wip_limits]` table with one entry per state:
+`states`, a non-empty list of unique state names in walk
+order, and a `[wip_limits]` table with one entry per state:
 a positive integer for a finite limit, or `inf` for unlimited.
-It may also carry a `swimlanes` list, a `default_lane`, and
-a `[lane_limits]` table with one limit per lane;
-see `design/023-three-substate-model.md`.
+It may also carry a `swimlanes` list, a `default_lane`,
+an `expedite_lane`, and
+a `[lane_limits]` table with one limit per lane —
+or, in place of `[lane_limits]`, `[lane_capacities]`
+tables giving each lane a dedicated slice of every
+working state — the slices in a state summing to
+its limit — plus a `[slack]` table of excess
+capacity on top of each working state's limit that
+any lane past its slice can borrow from;
+see `design/023-three-substate-model.md`,
+`design/025-expedite.md`,
+`design/026-backend-decided-routing.md`, and
+`design/027-dedicated-lane-capacity.md`.
 State names use letters, digits, space, hyphen, or underscore
-only. A state with no outgoing transition is terminal.
-An empty transitions table means every state is terminal.
+only. The first state is intake and the last state is
+the single terminal for all tickets. Routing — which
+states a ticket passes through — is the backend's
+decision and never reaches Workpull.
 Hooks are operator-trusted code: they run with no shell, their
 output is parsed and schema-validated, never evaluated, and
 printed output must still be treated as untrusted text by the

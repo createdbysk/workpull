@@ -4,6 +4,17 @@ Superseded in part by `design/023-three-substate-model.md`:
 the `wip_limits` pair shape and its validation are
 replaced by one value per state.
 
+Superseded in part by
+`design/026-backend-decided-routing.md`: the
+describe contract loses `transitions` — the keys,
+the validation, and the rendering.
+
+Superseded in part by
+`design/027-dedicated-lane-capacity.md`: the
+describe contract gains `slack` and
+`lane_capacities` as allowed keys, with their
+validation and rendering.
+
 ## Hook interface
 
 - The describe hook is an environment variable, not a CLI parameter:

@@ -18,7 +18,15 @@ swimlanes, add a global `swimlanes` list, an optional
 `[lane_limits]` table with one limit per lane. To
 declare an expedite class of service, add
 `expedite_lane` naming one declared lane, with limit
-1 in `[lane_limits]`; see `design/025-expedite.md`. The
+1 in `[lane_limits]`; see `design/025-expedite.md`. To
+give each lane dedicated capacity in every working
+state instead of a lane total, replace
+`[lane_limits]` with a `[lane_capacities."State"]`
+table per working state, one slice per lane, and a
+`[slack]` table of excess capacity per working
+state, the slices in a state summing to that
+state's limit and slack declared on top of it;
+see `design/027-dedicated-lane-capacity.md`. The
 To route different tickets through different states,
 declare named routes: a `[routes]` table mapping a
 route name to the ordered states its tickets pass
