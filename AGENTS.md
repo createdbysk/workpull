@@ -2,7 +2,8 @@
 
 Workpull is a backend-agnostic, pluggable pull system. Pull work,
 claim it, finish it, then pull again. The backend defines its own
-states and transitions. Workpull never assumes them.
+states and limits, and decides its own routing.
+Workpull never assumes them.
 
 ## Ergonomics
 

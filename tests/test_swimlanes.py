@@ -23,10 +23,6 @@ LANE_VIEW = """states = ["Backlog", "In Progress", "Done"]
 swimlanes = ["Bug", "Feature"]
 default_lane = "Feature"
 
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
-
 [wip_limits]
 Backlog = inf
 "In Progress" = 3
@@ -41,10 +37,6 @@ LANE_VIEW_NORMALIZED = """states = ["Backlog", "In Progress", "Done"]
 swimlanes = ["Bug", "Feature"]
 default_lane = "Feature"
 
-[transitions]
-"Backlog" = "In Progress"
-"In Progress" = "Done"
-
 [wip_limits]
 "Backlog" = inf
 "In Progress" = 3
@@ -56,10 +48,6 @@ default_lane = "Feature"
 
 NO_DEFAULT_LANE_VIEW = """states = ["Backlog", "In Progress", "Done"]
 swimlanes = ["Bug", "Feature"]
-
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -75,11 +63,6 @@ MULTI_LANE_VIEW = """states = ["Backlog", "In Progress", "Review", "Done"]
 swimlanes = ["Bug", "Feature"]
 default_lane = "Feature"
 
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Review"
-Review = "Done"
-
 [wip_limits]
 Backlog = inf
 "In Progress" = 2
@@ -92,9 +75,6 @@ Feature = 3
 """
 
 LANE_FREE_VIEW = """states = ["Backlog", "Done"]
-
-[transitions]
-Backlog = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -151,9 +131,6 @@ def test_describe_swimlanes_without_default_lane(run_describe: RunDescribe) -> N
     body = """states = ["Backlog", "Done"]
 swimlanes = ["Bug"]
 
-[transitions]
-Backlog = "Done"
-
 [wip_limits]
 Backlog = inf
 Done = inf
@@ -163,9 +140,6 @@ Bug = 1
 """
     expected_output = """states = ["Backlog", "Done"]
 swimlanes = ["Bug"]
-
-[transitions]
-"Backlog" = "Done"
 
 [wip_limits]
 "Backlog" = inf
@@ -187,9 +161,6 @@ def test_describe_no_working_states_lanes_gate_nothing(
     # GIVEN
     body = """states = ["Backlog", "Done"]
 swimlanes = ["Bug", "Feature"]
-
-[transitions]
-Backlog = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -229,11 +200,6 @@ def test_describe_lane_limit_above_one_state_limit_accepted_when_sums_match(
     body = """states = ["Backlog", "In Progress", "Review", "Done"]
 swimlanes = ["Bug", "Feature"]
 
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Review"
-Review = "Done"
-
 [wip_limits]
 Backlog = inf
 "In Progress" = 2
@@ -262,8 +228,8 @@ def _describe_invalid_case_id(case: DescribeInvalidCase) -> str:
 
 
 _KEYS_MESSAGE = (
-    "invalid describe output: describe output must contain states, "
-    "transitions, and wip_limits, and may contain swimlanes, "
+    "invalid describe output: describe output must contain states "
+    "and wip_limits, and may contain swimlanes, "
     "default_lane, expedite_lane, and lane_limits\n"
 )
 
@@ -383,9 +349,6 @@ wip_limits = {}
         DescribeInvalidCase(
             case_name="lane_limits_without_swimlanes",
             body="""states = ["Backlog", "Done"]
-
-[transitions]
-Backlog = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -824,9 +787,6 @@ def _count_describe_failure_case_id(case: CountDescribeFailureCase) -> str:
                 0,
                 """states = ["Backlog", "Done"]
 
-[transitions]
-Backlog = "Backlog"
-
 [wip_limits]
 Backlog = inf
 Done = inf
@@ -887,7 +847,7 @@ def lane_finish_env() -> dict[str, str]:
     env["GET_LANE_HOOK"] = "fake-get-lane"
     env["FINISH_HOOK"] = "fake-finish"
     env["SYSTEM_MOVE_HOOK"] = "fake-system-move"
-    env.pop("LIST_DONE_HOOK", None)
+    env["LIST_DONE_HOOK"] = "fake-list-done"
     return env
 
 
@@ -906,6 +866,7 @@ def run_lane_finish(runner: CliRunner) -> RunLaneFinish:
         system_move_result: HookResult,
     ) -> LaneFinishRun:
         called_hooks: list[str] = []
+        moved_tickets: set[str] = set()
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
             called_hooks.append(hook)
@@ -918,7 +879,7 @@ def run_lane_finish(runner: CliRunner) -> RunLaneFinish:
                     return HookResult(1, "", "")
                 return describe_result
             if hook == env.get("COUNT_HOOK"):
-                if hook_env != {"WORKPULL_STATE": next_state}:
+                if set(hook_env) != {"WORKPULL_STATE"}:
                     return HookResult(1, "", "")
                 return count_result
             if hook == env.get("GET_LANE_HOOK"):
@@ -932,12 +893,26 @@ def run_lane_finish(runner: CliRunner) -> RunLaneFinish:
                 }:
                     return HookResult(1, "", "")
                 return finish_result
+            if hook == env.get("LIST_DONE_HOOK"):
+                if set(hook_env) != {"WORKPULL_STATE"}:
+                    return HookResult(1, "", "")
+                # The finished ticket is the one candidate,
+                # offered for its next state until it moves.
+                finished_id = finish_result.stdout.strip()
+                if (
+                    hook_env["WORKPULL_STATE"] == next_state
+                    and finished_id not in moved_tickets
+                ):
+                    return HookResult(0, f'tickets = ["{finished_id}"]\n', "")
+                return HookResult(0, "tickets = []\n", "")
             if hook == env.get("SYSTEM_MOVE_HOOK"):
                 if hook_env != {
                     "WORKPULL_TICKET": finish_result.stdout.strip(),
                     "WORKPULL_TO_STATE": next_state,
                 }:
                     return HookResult(1, "", "")
+                if system_move_result.returncode == 0:
+                    moved_tickets.add(finish_result.stdout.strip())
                 return system_move_result
             return HookResult(1, "", "")
 
@@ -952,7 +927,7 @@ def run_lane_finish(runner: CliRunner) -> RunLaneFinish:
     return _run
 
 
-def test_finish_with_lane_room_pulls_immediately(
+def test_finish_with_lane_room_pulls(
     run_lane_finish: RunLaneFinish,
 ) -> None:
     # WHEN
@@ -1142,10 +1117,6 @@ def test_finish_lane_free_backend_never_calls_get_lane(
     # GIVEN
     lane_free_view = """states = ["Backlog", "In Progress", "Done"]
 
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
-
 [wip_limits]
 Backlog = inf
 "In Progress" = 3
@@ -1234,6 +1205,7 @@ def test_claim_in_default_lane_then_finish_then_set_lane_then_continue_then_fini
     env["SET_LANE_HOOK"] = "fake-set-lane"
     env["CONTINUE_HOOK"] = "fake-continue"
     ticket_lane = {"lane": "Feature"}
+    ticket_moved = {"moved": False}
     called_hooks: list[str] = []
 
     def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
@@ -1281,12 +1253,22 @@ def test_claim_in_default_lane_then_finish_then_set_lane_then_continue_then_fini
             }:
                 return HookResult(1, "", "")
             return HookResult(0, "ticket-1\n", "")
+        if hook == "fake-list-done":
+            if set(hook_env) != {"WORKPULL_STATE"}:
+                return HookResult(1, "", "")
+            if (
+                hook_env["WORKPULL_STATE"] == "In Progress"
+                and not ticket_moved["moved"]
+            ):
+                return HookResult(0, 'tickets = ["ticket-1"]\n', "")
+            return HookResult(0, "tickets = []\n", "")
         if hook == "fake-system-move":
             if hook_env != {
                 "WORKPULL_TICKET": "ticket-1",
                 "WORKPULL_TO_STATE": "In Progress",
             }:
                 return HookResult(1, "", "")
+            ticket_moved["moved"] = True
             return HookResult(0, "ticket-1\n", "")
         return HookResult(1, "", "")
 
@@ -1372,6 +1354,7 @@ def lane_pull_env() -> dict[str, str]:
     env["LIST_DONE_HOOK"] = "fake-list-done"
     env["SYSTEM_MOVE_HOOK"] = "fake-system-move"
     env["GET_LANE_HOOK"] = "fake-get-lane"
+    env["GET_STATE_HOOK"] = "fake-get-state"
     return env
 
 
@@ -1390,6 +1373,10 @@ def run_lane_pull(runner: CliRunner) -> RunLanePull:
             state: list(tomllib.loads(result.stdout)["tickets"])
             for state, result in done_by_state.items()
         }
+        # The fake backend's routing is the linear chain in
+        # describe order: candidates for a state are the
+        # done tickets in the state before it.
+        states = list(tomllib.loads(describe_result.stdout)["states"])
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
             called_hooks.append(hook)
@@ -1406,11 +1393,18 @@ def run_lane_pull(runner: CliRunner) -> RunLanePull:
             if hook == env.get("LIST_DONE_HOOK"):
                 if set(hook_env) != {"WORKPULL_STATE"}:
                     return HookResult(1, "", "")
-                tickets = done_lists.get(hook_env["WORKPULL_STATE"])
-                if tickets is None:
-                    return HookResult(1, "", "")
+                target = hook_env["WORKPULL_STATE"]
+                index = states.index(target) if target in states else 0
+                tickets = done_lists.get(states[index - 1], []) if index > 0 else []
                 names = ", ".join(f'"{ticket}"' for ticket in tickets)
                 return HookResult(0, f"tickets = [{names}]\n", "")
+            if hook == env.get("GET_STATE_HOOK"):
+                if set(hook_env) != {"WORKPULL_TICKET"}:
+                    return HookResult(1, "", "")
+                for state, tickets in done_lists.items():
+                    if hook_env["WORKPULL_TICKET"] in tickets:
+                        return HookResult(0, state + "\n", "")
+                return HookResult(1, "", "")
             if hook == env.get("GET_LANE_HOOK"):
                 if set(hook_env) != {"WORKPULL_TICKET"}:
                     return HookResult(1, "", "")
@@ -1615,10 +1609,6 @@ def test_pull_lane_free_backend_never_calls_get_lane(
     # GIVEN
     lane_free_view = """states = ["Backlog", "In Progress", "Done"]
 
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
-
 [wip_limits]
 Backlog = inf
 "In Progress" = 3
@@ -1668,27 +1658,31 @@ def _cascade_lane_case_id(case: CascadeLaneCase) -> str:
             expected_moved=("ticket-1", "ticket-feature"),
         ),
         CascadeLaneCase(
-            case_name="first_lane_has_room_moves_first_ticket",
+            case_name="first_lane_has_room_moves_in_priority_order",
             in_progress_count_stdout=lane_count(1, 0, 0),
-            expected_moved=("ticket-1", "ticket-bug"),
+            expected_moved=("ticket-1", "ticket-bug", "ticket-feature"),
         ),
     ],
     ids=_cascade_lane_case_id,
 )
-def test_finish_cascade_lane_room_in_priority_order(
+def test_finish_walk_lane_room_in_priority_order(
     runner: CliRunner, case: CascadeLaneCase
 ) -> None:
     # GIVEN
     env = lane_finish_env()
-    env["LIST_DONE_HOOK"] = "fake-list-done"
     count_by_state = {
         "Done": HookResult(0, lane_count(0, 0, 0), ""),
         "In Progress": HookResult(0, case.in_progress_count_stdout, ""),
         "Backlog": HookResult(0, lane_count(0, 0, 0), ""),
     }
-    done_by_state = {
-        "In Progress": HookResult(0, "tickets = []\n", ""),
-        "Backlog": HookResult(0, 'tickets = ["ticket-bug", "ticket-feature"]\n', ""),
+    # Done tickets by the state they sit in; the fake
+    # backend routes along the linear chain, so the
+    # candidates for a state are the done tickets in
+    # the state before it. Finishing ticket-1 makes it
+    # done in In Progress.
+    done_in: dict[str, list[str]] = {
+        "In Progress": ["ticket-1"],
+        "Backlog": ["ticket-bug", "ticket-feature"],
     }
     lane_by_ticket = {
         "ticket-1": HookResult(0, "Bug\n", ""),
@@ -1699,9 +1693,12 @@ def test_finish_cascade_lane_room_in_priority_order(
 
     def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
         if hook == "fake-get-state":
-            if hook_env != {"WORKPULL_TICKET": "ticket-1"}:
+            if set(hook_env) != {"WORKPULL_TICKET"}:
                 return HookResult(1, "", "")
-            return HookResult(0, "In Progress\n", "")
+            for state, tickets in done_in.items():
+                if hook_env["WORKPULL_TICKET"] in tickets:
+                    return HookResult(0, state + "\n", "")
+            return HookResult(1, "", "")
         if hook == "fake-describe":
             if hook_env != {}:
                 return HookResult(1, "", "")
@@ -1724,12 +1721,20 @@ def test_finish_cascade_lane_room_in_priority_order(
         if hook == "fake-list-done":
             if set(hook_env) != {"WORKPULL_STATE"}:
                 return HookResult(1, "", "")
-            return done_by_state[hook_env["WORKPULL_STATE"]]
+            target = hook_env["WORKPULL_STATE"]
+            predecessor = {"Done": "In Progress", "In Progress": "Backlog"}.get(target)
+            tickets = done_in.get(predecessor, []) if predecessor else []
+            names = ", ".join(f'"{ticket}"' for ticket in tickets)
+            return HookResult(0, f"tickets = [{names}]\n", "")
         if hook == "fake-system-move":
             if set(hook_env) != {"WORKPULL_TICKET", "WORKPULL_TO_STATE"}:
                 return HookResult(1, "", "")
-            moved.append(hook_env["WORKPULL_TICKET"])
-            return HookResult(0, hook_env["WORKPULL_TICKET"] + "\n", "")
+            ticket = hook_env["WORKPULL_TICKET"]
+            for tickets in done_in.values():
+                if ticket in tickets:
+                    tickets.remove(ticket)
+            moved.append(ticket)
+            return HookResult(0, ticket + "\n", "")
         return HookResult(1, "", "")
 
     # WHEN
@@ -2023,10 +2028,6 @@ def test_adopt_lane_free_backend_never_calls_get_lane(
     # GIVEN
     lane_free_view = """states = ["Backlog", "In Progress", "Done"]
 
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
-
 [wip_limits]
 Backlog = inf
 "In Progress" = 3
@@ -2058,9 +2059,6 @@ NO_WORKING_LANE_VIEW = """states = ["Backlog", "Done"]
 swimlanes = ["Bug", "Feature"]
 default_lane = "Feature"
 
-[transitions]
-Backlog = "Done"
-
 [wip_limits]
 Backlog = inf
 Done = inf
@@ -2089,6 +2087,7 @@ def _run_multi_finish(
 ) -> LaneFinishRun:
     env = lane_finish_env()
     called_hooks: list[str] = []
+    ticket_moved = {"moved": False}
 
     def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
         called_hooks.append(hook)
@@ -2115,12 +2114,19 @@ def _run_multi_finish(
             }:
                 return HookResult(1, "", "")
             return HookResult(0, "ticket-1\n", "")
+        if hook == "fake-list-done":
+            if set(hook_env) != {"WORKPULL_STATE"}:
+                return HookResult(1, "", "")
+            if hook_env["WORKPULL_STATE"] == next_state and not ticket_moved["moved"]:
+                return HookResult(0, 'tickets = ["ticket-1"]\n', "")
+            return HookResult(0, "tickets = []\n", "")
         if hook == "fake-system-move":
             if hook_env != {
                 "WORKPULL_TICKET": "ticket-1",
                 "WORKPULL_TO_STATE": next_state,
             }:
                 return HookResult(1, "", "")
+            ticket_moved["moved"] = True
             return HookResult(0, "ticket-1\n", "")
         return HookResult(1, "", "")
 
@@ -2155,7 +2161,7 @@ def test_finish_stays_done_when_lane_total_full_in_other_state(
     assert "fake-system-move" not in run.called_hooks
 
 
-def test_finish_working_to_working_pulls_immediately_at_lane_limit(
+def test_finish_working_to_working_pulls_at_lane_limit(
     runner: CliRunner,
 ) -> None:
     # WHEN
@@ -2294,11 +2300,6 @@ def test_pull_skips_lane_whose_total_is_full_in_other_state(
     # GIVEN
     view = """states = ["Backlog", "In Progress", "Review", "Done"]
 swimlanes = ["Bug", "Feature"]
-
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Review"
-Review = "Done"
 
 [wip_limits]
 Backlog = inf

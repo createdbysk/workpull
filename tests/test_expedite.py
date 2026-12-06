@@ -25,10 +25,6 @@ swimlanes = ["Bug", "Feature", "Expedite"]
 default_lane = "Feature"
 expedite_lane = "Expedite"
 
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
-
 [wip_limits]
 Backlog = inf
 "In Progress" = 3
@@ -45,10 +41,6 @@ swimlanes = ["Bug", "Feature", "Expedite"]
 default_lane = "Feature"
 expedite_lane = "Expedite"
 
-[transitions]
-"Backlog" = "In Progress"
-"In Progress" = "Done"
-
 [wip_limits]
 "Backlog" = inf
 "In Progress" = 3
@@ -60,9 +52,6 @@ expedite_lane = "Expedite"
 "Expedite" = 1"""
 
 LANE_FREE_VIEW = """states = ["Backlog", "Done"]
-
-[transitions]
-Backlog = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -141,9 +130,6 @@ def test_describe_expedite_lane_no_working_states(
     body = """states = ["Backlog", "Done"]
 swimlanes = ["Bug", "Expedite"]
 expedite_lane = "Expedite"
-
-[transitions]
-Backlog = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -255,9 +241,6 @@ def _expedite_describe_invalid_case_id(case: ExpediteDescribeInvalidCase) -> str
 swimlanes = ["Bug", "Expedite"]
 expedite_lane = "Expedite"
 
-[transitions]
-Backlog = "Done"
-
 [wip_limits]
 Backlog = inf
 Done = inf
@@ -299,11 +282,6 @@ EXPEDITE_CHAIN_VIEW = """states = ["Backlog", "In Progress", "Review", "Done"]
 swimlanes = ["Bug", "Feature", "Expedite"]
 default_lane = "Feature"
 expedite_lane = "Expedite"
-
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Review"
-Review = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -412,6 +390,7 @@ def expedite_pull_env() -> dict[str, str]:
     env["LIST_DONE_HOOK"] = "fake-list-done"
     env["SYSTEM_MOVE_HOOK"] = "fake-system-move"
     env["GET_LANE_HOOK"] = "fake-get-lane"
+    env["GET_STATE_HOOK"] = "fake-get-state"
     return env
 
 
@@ -430,6 +409,10 @@ def run_expedite_pull(runner: CliRunner) -> RunExpeditePull:
             state: list(tomllib.loads(result.stdout)["tickets"])
             for state, result in done_by_state.items()
         }
+        # The fake backend's routing is the linear chain in
+        # describe order: candidates for a state are the
+        # done tickets in the state before it.
+        states = list(tomllib.loads(describe_result.stdout)["states"])
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
             called_hooks.append(hook)
@@ -446,11 +429,18 @@ def run_expedite_pull(runner: CliRunner) -> RunExpeditePull:
             if hook == env.get("LIST_DONE_HOOK"):
                 if set(hook_env) != {"WORKPULL_STATE"}:
                     return HookResult(1, "", "")
-                tickets = done_lists.get(hook_env["WORKPULL_STATE"])
-                if tickets is None:
-                    return HookResult(1, "", "")
+                target = hook_env["WORKPULL_STATE"]
+                index = states.index(target) if target in states else 0
+                tickets = done_lists.get(states[index - 1], []) if index > 0 else []
                 names = ", ".join(f'"{ticket}"' for ticket in tickets)
                 return HookResult(0, f"tickets = [{names}]\n", "")
+            if hook == env.get("GET_STATE_HOOK"):
+                if set(hook_env) != {"WORKPULL_TICKET"}:
+                    return HookResult(1, "", "")
+                for state, tickets in done_lists.items():
+                    if hook_env["WORKPULL_TICKET"] in tickets:
+                        return HookResult(0, state + "\n", "")
+                return HookResult(1, "", "")
             if hook == env.get("GET_LANE_HOOK"):
                 if set(hook_env) != {"WORKPULL_TICKET"}:
                     return HookResult(1, "", "")
@@ -706,7 +696,7 @@ def expedite_finish_env() -> dict[str, str]:
     env["GET_LANE_HOOK"] = "fake-get-lane"
     env["FINISH_HOOK"] = "fake-finish"
     env["SYSTEM_MOVE_HOOK"] = "fake-system-move"
-    env.pop("LIST_DONE_HOOK", None)
+    env["LIST_DONE_HOOK"] = "fake-list-done"
     return env
 
 
@@ -725,6 +715,7 @@ def run_expedite_finish(runner: CliRunner) -> RunExpediteFinish:
         system_move_result: HookResult,
     ) -> ExpediteFinishRun:
         called_hooks: list[str] = []
+        moved_tickets: set[str] = set()
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
             called_hooks.append(hook)
@@ -751,12 +742,26 @@ def run_expedite_finish(runner: CliRunner) -> RunExpediteFinish:
                 }:
                     return HookResult(1, "", "")
                 return finish_result
+            if hook == env.get("LIST_DONE_HOOK"):
+                if set(hook_env) != {"WORKPULL_STATE"}:
+                    return HookResult(1, "", "")
+                # The finished ticket is the one candidate,
+                # offered for its next state until it moves.
+                finished_id = finish_result.stdout.strip()
+                if (
+                    hook_env["WORKPULL_STATE"] == next_state
+                    and finished_id not in moved_tickets
+                ):
+                    return HookResult(0, f'tickets = ["{finished_id}"]\n', "")
+                return HookResult(0, "tickets = []\n", "")
             if hook == env.get("SYSTEM_MOVE_HOOK"):
                 if hook_env != {
                     "WORKPULL_TICKET": finish_result.stdout.strip(),
                     "WORKPULL_TO_STATE": next_state,
                 }:
                     return HookResult(1, "", "")
+                if system_move_result.returncode == 0:
+                    moved_tickets.add(finish_result.stdout.strip())
                 return system_move_result
             return HookResult(1, "", "")
 
@@ -1071,10 +1076,6 @@ swimlanes = ["Bug", "Standard", "Expedite", "Unsorted"]
 default_lane = "Unsorted"
 expedite_lane = "Expedite"
 
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
-
 [wip_limits]
 Backlog = inf
 "In Progress" = 3
@@ -1155,6 +1156,18 @@ def check_env(expected):
 def expedite_rank(ticket):
     view = tomllib.loads(DESCRIBE_VIEW)
     return 0 if ticket["lane"] == view.get("expedite_lane") else 1
+
+
+def next_state(ticket):
+    # The backend's routing is the linear chain in
+    # describe order.
+    states = tomllib.loads(DESCRIBE_VIEW)["states"]
+    if ticket["state"] not in states:
+        return None
+    index = states.index(ticket["state"])
+    if index + 1 >= len(states):
+        return None
+    return states[index + 1]
 
 
 def main():
@@ -1255,7 +1268,7 @@ def main():
         done = [
             ticket
             for ticket in state["tickets"]
-            if ticket["state"] == state_name
+            if next_state(ticket) == state_name
             and ticket["finished"]
             and ticket["token"] is None
         ]
@@ -1271,7 +1284,7 @@ def main():
             ticket is None
             or not ticket["finished"]
             or ticket["token"] is not None
-            or view["transitions"].get(ticket["state"]) != to_state
+            or next_state(ticket) != to_state
         ):
             sys.exit(1)
         ticket["state"] = to_state

@@ -1,5 +1,11 @@
 # Design 024 — GitHub native states in the adapter
 
+Superseded in part by
+`design/026-backend-decided-routing.md`: terminal
+means the last declared state, not a state with
+no outgoing transition. The native-state mapping
+is otherwise unchanged.
+
 The GitHub adapter maps Workpull states onto
 GitHub's native issue states. Workpull core does
 not know or care about native states; the mapping

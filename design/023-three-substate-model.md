@@ -6,6 +6,16 @@ excludes expedite tickets, the expedite lane
 stands outside the sum equality, and claim and
 list-done take expedite tickets first.
 
+Superseded in part by
+`design/026-backend-decided-routing.md`: the
+transition graph is gone — describe carries no
+transitions table and routing is the backend's;
+the predecessor derivation, the immediate pull,
+and the cascade are replaced by the backwards
+walk asking candidates per state; working states
+are all but the first and last state, and the
+last state is the single terminal.
+
 ## The model
 
 - Each state holds tickets in three sub-states:

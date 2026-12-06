@@ -4,6 +4,12 @@ Superseded in part by `design/023-three-substate-model.md`:
 the system move is triggered by finish, not
 transition, and pulls the predecessor's done tickets.
 
+Superseded in part by
+`design/026-backend-decided-routing.md`:
+candidates come from the backend's routing, not
+from a predecessor's done list; the system move's
+refusal rule is the route, not a transition.
+
 ## Trigger
 
 - Transition is the only reliable trigger for the system

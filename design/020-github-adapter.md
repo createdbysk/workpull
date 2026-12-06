@@ -9,6 +9,14 @@ count excludes expedite-lane issues from the state
 total, and claim and list-done order expedite
 tickets first.
 
+Superseded in part by
+`design/026-backend-decided-routing.md`: the
+configuration loses `[transitions]` and gains
+adapter-private routes; list-done answers
+candidates for a state from the ticket's route;
+the describe hook always renders instead of
+passing the file through.
+
 Status: complete draft. The state model, the
 per-ticket storage, and the claim token's stored
 form are decided (Satish, 2026-11-15). Everything

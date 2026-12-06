@@ -21,10 +21,6 @@ NO_LANE = "WORKPULL_NO_LANE"
 
 DESCRIBE_VIEW = """states = ["Backlog", "In Progress", "Done"]
 
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
-
 [wip_limits]
 Backlog = inf
 "In Progress" = 3
@@ -32,10 +28,6 @@ Done = inf
 """
 
 FINITE_TERMINAL_DESCRIBE_VIEW = """states = ["Backlog", "In Progress", "Done"]
-
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -46,10 +38,6 @@ Done = 2
 LANE_DESCRIBE_VIEW = """states = ["Backlog", "In Progress", "Done"]
 swimlanes = ["Bug", "Feature"]
 default_lane = "Feature"
-
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
 
 [wip_limits]
 Backlog = inf

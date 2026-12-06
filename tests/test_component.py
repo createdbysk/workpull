@@ -47,6 +47,11 @@ class MockBackendHooks(NamedTuple):
     prioritize: str
 
 
+class MockRouting(NamedTuple):
+    default_route: tuple[str, ...]
+    per_ticket: dict[str, tuple[str, ...]]
+
+
 class ComponentFinishCase(NamedTuple):
     case_name: str
     initial_state: MockBackendState
@@ -59,17 +64,15 @@ class ComponentFinishPullCase(NamedTuple):
     case_name: str
     initial_state: MockBackendState
     list_done_hook_set: bool
+    expected_ticket_2_state_output: str
     expected_ticket_3_state_output: str
     expected_opened_count_output: str
+    expected_done_count_output: str
     expected_final_state: MockBackendState
 
 
 DESCRIBE_VIEW = """states = ["Backlog", "In Progress", "In Work", "Done"]
 
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
-
 [wip_limits]
 Backlog = inf
 "In Progress" = 3
@@ -77,19 +80,18 @@ Backlog = inf
 Done = inf
 """
 
-CHAINED_DESCRIBE_VIEW = """states = ["Backlog", "In Progress", "In Work", "Done"]
+# Routing is backend-private: describe carries no
+# routing. The default mock routing skips In Work;
+# the chained routing walks every state in order.
+SKIP_IN_WORK_ROUTING = MockRouting(
+    default_route=("Backlog", "In Progress", "Done"),
+    per_ticket={},
+)
 
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "In Work"
-"In Work" = "Done"
-
-[wip_limits]
-Backlog = inf
-"In Progress" = 3
-"In Work" = 3
-Done = inf
-"""
+CHAINED_ROUTING = MockRouting(
+    default_route=("Backlog", "In Progress", "In Work", "Done"),
+    per_ticket={},
+)
 
 _MOCK_BACKEND_SCRIPT = r"""import json
 import os
@@ -99,6 +101,8 @@ from pathlib import Path
 
 STATE_PATH = Path("mock_backend_state.json")
 DESCRIBE_VIEW = __DESCRIBE_VIEW__
+ROUTES = __ROUTES__
+DEFAULT_ROUTE = __DEFAULT_ROUTE__
 
 
 def load_state():
@@ -124,6 +128,20 @@ def priority_key(number):
 def check_env(expected):
     if {key for key in os.environ if key.startswith("WORKPULL_")} != expected:
         sys.exit(1)
+
+
+def route_of(ticket):
+    return ROUTES.get(ticket["ticket"], DEFAULT_ROUTE)
+
+
+def next_state(ticket):
+    route = route_of(ticket)
+    if ticket["state"] not in route:
+        return None
+    index = route.index(ticket["state"])
+    if index + 1 >= len(route):
+        return None
+    return route[index + 1]
 
 
 def main():
@@ -207,7 +225,7 @@ def main():
         done = [
             ticket
             for ticket in state["tickets"]
-            if ticket["state"] == state_name
+            if next_state(ticket) == state_name
             and ticket["finished"]
             and ticket["token"] is None
         ]
@@ -218,12 +236,11 @@ def main():
         check_env({"WORKPULL_TICKET", "WORKPULL_TO_STATE"})
         ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
         to_state = os.environ["WORKPULL_TO_STATE"]
-        transitions = tomllib.loads(DESCRIBE_VIEW)["transitions"]
         if (
             ticket is None
             or not ticket["finished"]
             or ticket["token"] is not None
-            or transitions.get(ticket["state"]) != to_state
+            or next_state(ticket) != to_state
         ):
             sys.exit(1)
         ticket["state"] = to_state
@@ -291,18 +308,32 @@ main()
 
 
 def write_mock_backend_with_describe(
-    hook_command: HookCommand, initial_state: MockBackendState, describe_view: str
+    hook_command: HookCommand,
+    initial_state: MockBackendState,
+    describe_view: str,
+    routing: MockRouting,
 ) -> MockBackendHooks:
     """Write the mock backend script and its initial state file.
 
     The script and state live in the isolated filesystem, so
     the mock backend is test support, not a real backend.
-    The describe view is passed explicitly: the cascade
-    tests need the chained view, the other tests need
-    the default view.
+    The describe view and the routing are passed explicitly:
+    routing is backend-private, so the walk tests choose
+    the chained routing and the other tests the default
+    routing that skips In Work.
     """
     Path("mock_backend.py").write_text(
         _MOCK_BACKEND_SCRIPT.replace("__DESCRIBE_VIEW__", repr(describe_view))
+        .replace(
+            "__ROUTES__",
+            repr(
+                {
+                    ticket_id: list(route)
+                    for ticket_id, route in routing.per_ticket.items()
+                }
+            ),
+        )
+        .replace("__DEFAULT_ROUTE__", repr(list(routing.default_route)))
     )
     Path("mock_backend_state.json").write_text(
         json.dumps(
@@ -358,7 +389,9 @@ def write_mock_backend(
     hook_command: HookCommand, initial_state: MockBackendState
 ) -> MockBackendHooks:
     """Write the mock backend script with the default describe view."""
-    return write_mock_backend_with_describe(hook_command, initial_state, DESCRIBE_VIEW)
+    return write_mock_backend_with_describe(
+        hook_command, initial_state, DESCRIBE_VIEW, SKIP_IN_WORK_ROUTING
+    )
 
 
 def read_mock_backend_state() -> MockBackendState:
@@ -1133,7 +1166,7 @@ def test_component_get_state_of_done_ticket_returns_its_state(
     "case",
     [
         ComponentFinishPullCase(
-            case_name="cascade_pulls_one_more",
+            case_name="walk_pulls_every_ready_ticket",
             initial_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -1168,8 +1201,10 @@ def test_component_get_state_of_done_ticket_returns_its_state(
                 unadopted=(),
             ),
             list_done_hook_set=True,
+            expected_ticket_2_state_output="Done",
             expected_ticket_3_state_output="In Progress",
-            expected_opened_count_output="count = 1",
+            expected_opened_count_output="count = 2",
+            expected_done_count_output="count = 1",
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -1195,17 +1230,17 @@ def test_component_get_state_of_done_ticket_returns_its_state(
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-4",
-                        state="Backlog",
+                        state="In Progress",
                         priority="a1",
                         token=None,
-                        finished=True,
+                        finished=False,
                     ),
                 ),
                 unadopted=(),
             ),
         ),
         ComponentFinishPullCase(
-            case_name="without_list_done_hook_skips_cascade",
+            case_name="without_list_done_hook_nothing_moves",
             initial_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -1240,8 +1275,10 @@ def test_component_get_state_of_done_ticket_returns_its_state(
                 unadopted=(),
             ),
             list_done_hook_set=False,
+            expected_ticket_2_state_output="In Progress",
             expected_ticket_3_state_output="Backlog",
-            expected_opened_count_output="count = 0",
+            expected_opened_count_output="count = 1",
+            expected_done_count_output="count = 0",
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -1253,10 +1290,10 @@ def test_component_get_state_of_done_ticket_returns_its_state(
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-2",
-                        state="Done",
+                        state="In Progress",
                         priority="a0",
                         token=None,
-                        finished=False,
+                        finished=True,
                     ),
                     MockBackendTicket(
                         ticket_id="ticket-3",
@@ -1342,13 +1379,15 @@ def test_component_finish_pull(
             },
         )
 
-        # THEN ticket-3 is in the expected state and ticket-2 is in Done
+        # THEN ticket-3 and ticket-2 are in the expected states
         assert ticket_3_state_result.exception is None
         assert (
             ticket_3_state_result.output == f"{case.expected_ticket_3_state_output}\n"
         )
         assert ticket_2_state_result.exception is None
-        assert ticket_2_state_result.output == "Done\n"
+        assert (
+            ticket_2_state_result.output == f"{case.expected_ticket_2_state_output}\n"
+        )
 
         # WHEN the operator counts In Progress and Done
         opened_count_result = CliRunner().invoke(
@@ -1368,11 +1407,11 @@ def test_component_finish_pull(
             },
         )
 
-        # THEN In Progress holds the expected tickets and Done holds one
+        # THEN both states hold the expected tickets
         assert opened_count_result.exception is None
         assert opened_count_result.output == f"{case.expected_opened_count_output}\n"
         assert done_count_result.exception is None
-        assert done_count_result.output == "count = 1\n"
+        assert done_count_result.output == f"{case.expected_done_count_output}\n"
 
         # AND the mock backend holds the expected final state
         assert read_mock_backend_state() == case.expected_final_state
@@ -1445,7 +1484,7 @@ def test_component_count_includes_every_sub_state(
         assert in_progress_count_result.output == "count = 1\n"
 
 
-def test_component_finish_three_step_cascade_pulls_backwards(
+def test_component_finish_walk_pulls_backwards(
     hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
 ) -> None:
     # GIVEN the mock backend holding the chained board
@@ -1485,7 +1524,8 @@ def test_component_finish_three_step_cascade_pulls_backwards(
                 ),
                 unadopted=(),
             ),
-            CHAINED_DESCRIBE_VIEW,
+            DESCRIBE_VIEW,
+            CHAINED_ROUTING,
         )
 
         # WHEN the worker claims the top ticket from In Work
@@ -1547,7 +1587,7 @@ def test_component_finish_three_step_cascade_pulls_backwards(
             },
         )
 
-        # THEN the cascade pulled each ticket one state forward
+        # THEN the walk pulled each ticket one state forward
         assert ticket_3_state_result.exception is None
         assert ticket_3_state_result.output == "In Work\n"
         assert ticket_4_state_result.exception is None
@@ -1599,7 +1639,7 @@ def test_component_finish_three_step_cascade_pulls_backwards(
         assert backlog_count_result.exception is None
         assert backlog_count_result.output == "count = 1\n"
 
-        # AND the mock backend holds the cascaded state
+        # AND the mock backend holds the walked state
         assert read_mock_backend_state() == MockBackendState(
             tickets=(
                 MockBackendTicket(
@@ -1635,7 +1675,7 @@ def test_component_finish_three_step_cascade_pulls_backwards(
         )
 
 
-def test_component_finish_cascade_second_pull_at_limit_leaves_first_pull_applied(
+def test_component_finish_walk_at_limit_leaves_earlier_moves_applied(
     hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
 ) -> None:
     # GIVEN the mock backend holding the chained board with In Progress full
@@ -1696,7 +1736,8 @@ def test_component_finish_cascade_second_pull_at_limit_leaves_first_pull_applied
                 ),
                 unadopted=(),
             ),
-            CHAINED_DESCRIBE_VIEW,
+            DESCRIBE_VIEW,
+            CHAINED_ROUTING,
         )
 
         # WHEN the worker claims the top ticket from In Work
@@ -1758,7 +1799,7 @@ def test_component_finish_cascade_second_pull_at_limit_leaves_first_pull_applied
             },
         )
 
-        # THEN the first pull stands and the second pull did not happen
+        # THEN the earlier moves stand and the blocked move did not happen
         assert ticket_3_state_result.exception is None
         assert ticket_3_state_result.output == "In Work\n"
         assert ticket_4_state_result.exception is None
@@ -1800,7 +1841,7 @@ def test_component_finish_cascade_second_pull_at_limit_leaves_first_pull_applied
         assert done_count_result.exception is None
         assert done_count_result.output == "count = 1\n"
 
-        # AND the mock backend holds the partly cascaded state
+        # AND the mock backend holds the partly walked state
         assert read_mock_backend_state() == MockBackendState(
             tickets=(
                 MockBackendTicket(
@@ -2245,7 +2286,7 @@ def test_component_discard_without_claim_fails(
         )
 
 
-def test_component_discard_opens_slot_without_triggering_cascade(
+def test_component_discard_opens_slot_without_triggering_pull(
     hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
 ) -> None:
     # GIVEN the mock backend holding a full In Progress and a done ticket
@@ -2289,7 +2330,7 @@ def test_component_discard_opens_slot_without_triggering_cascade(
         )
 
         # WHEN the worker discards ticket-1, with every hook a
-        # cascade would need configured
+        # pull would need configured
         discard_result = CliRunner().invoke(
             cli,
             ["discard", "ticket-1", "token-ticket-1"],
@@ -3072,10 +3113,6 @@ def test_component_describe_prints_mock_backend_view(
         assert describe_result.output == (
             'states = ["Backlog", "In Progress", "In Work", "Done"]\n'
             "\n"
-            "[transitions]\n"
-            '"Backlog" = "In Progress"\n'
-            '"In Progress" = "Done"\n'
-            "\n"
             "[wip_limits]\n"
             '"Backlog" = inf\n'
             '"In Progress" = 3\n'
@@ -3568,9 +3605,9 @@ def test_component_fabricated_token_cannot_act_on_ticket(
         assert read_mock_backend_state() == case.expected_final_state
 
 
-class ComponentPullSweepCase(NamedTuple):
+class ComponentPullWalkCase(NamedTuple):
     case_name: str
-    describe_view: str
+    routing: MockRouting
     initial_state: MockBackendState
     expected_output: str
     expected_final_state: MockBackendState
@@ -3579,9 +3616,9 @@ class ComponentPullSweepCase(NamedTuple):
 @pytest.mark.parametrize(
     "case",
     [
-        ComponentPullSweepCase(
-            case_name="sweep_drains_chained_board",
-            describe_view=CHAINED_DESCRIBE_VIEW,
+        ComponentPullWalkCase(
+            case_name="walk_drains_chained_board",
+            routing=CHAINED_ROUTING,
             initial_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -3678,9 +3715,9 @@ class ComponentPullSweepCase(NamedTuple):
                 unadopted=(),
             ),
         ),
-        ComponentPullSweepCase(
-            case_name="sweep_at_limit_moves_nothing",
-            describe_view=DESCRIBE_VIEW,
+        ComponentPullWalkCase(
+            case_name="walk_at_limit_moves_nothing",
+            routing=SKIP_IN_WORK_ROUTING,
             initial_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -3749,9 +3786,9 @@ class ComponentPullSweepCase(NamedTuple):
                 unadopted=(),
             ),
         ),
-        ComponentPullSweepCase(
-            case_name="sweep_skips_claimed_done_ticket",
-            describe_view=DESCRIBE_VIEW,
+        ComponentPullWalkCase(
+            case_name="walk_skips_claimed_done_ticket",
+            routing=SKIP_IN_WORK_ROUTING,
             initial_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -3792,9 +3829,9 @@ class ComponentPullSweepCase(NamedTuple):
                 unadopted=(),
             ),
         ),
-        ComponentPullSweepCase(
-            case_name="sweep_moves_nothing_when_only_candidate_is_claimed",
-            describe_view=DESCRIBE_VIEW,
+        ComponentPullWalkCase(
+            case_name="walk_moves_nothing_when_only_candidate_is_claimed",
+            routing=SKIP_IN_WORK_ROUTING,
             initial_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -3824,15 +3861,15 @@ class ComponentPullSweepCase(NamedTuple):
     ],
     ids=lambda case: case.case_name,
 )
-def test_component_pull_sweep(
+def test_component_pull_walk(
     hook_command: HookCommand,
     isolated_filesystem: IsolatedFilesystem,
-    case: ComponentPullSweepCase,
+    case: ComponentPullWalkCase,
 ) -> None:
     # GIVEN the mock backend holding the case's board
     with isolated_filesystem():
         hooks = write_mock_backend_with_describe(
-            hook_command, case.initial_state, case.describe_view
+            hook_command, case.initial_state, DESCRIBE_VIEW, case.routing
         )
 
         # WHEN the operator pulls
@@ -3903,7 +3940,8 @@ def test_component_continue_returns_done_ticket_to_work(
                 ),
                 unadopted=(),
             ),
-            CHAINED_DESCRIBE_VIEW,
+            DESCRIBE_VIEW,
+            CHAINED_ROUTING,
         )
 
         # WHEN the worker claims the top ticket from In Progress
@@ -4198,6 +4236,254 @@ def test_component_finish_in_terminal_state_stays_done(
                     priority="a0",
                     token=None,
                     finished=True,
+                ),
+            ),
+            unadopted=(),
+        )
+
+
+BOTTLENECK_DESCRIBE_VIEW = """states = ["Options", "Backlog", "Bottleneck", "Review", "Done"]
+
+[wip_limits]
+Options = inf
+Backlog = 3
+Bottleneck = 1
+Review = 3
+Done = inf
+"""
+
+# One ticket needs the bottleneck state; the other
+# bypasses it entirely on its route.
+BOTTLENECK_ROUTING = MockRouting(
+    default_route=("Options", "Backlog", "Bottleneck", "Review", "Done"),
+    per_ticket={
+        "ticket-bypass": ("Options", "Backlog", "Review", "Done"),
+    },
+)
+
+# Two tickets pass through the same states in
+# genuinely different orders.
+DIFFERENT_SEQUENCES_ROUTING = MockRouting(
+    default_route=("Options", "Backlog", "Review", "Done"),
+    per_ticket={
+        "ticket-early": ("Options", "Review", "Backlog", "Done"),
+    },
+)
+
+
+def _claim_and_finish(hooks: MockBackendHooks, state: str, ticket_id: str) -> None:
+    claim_result = CliRunner().invoke(
+        cli,
+        ["claim-ticket", state],
+        env={
+            **os.environ,
+            "CLAIM_TICKET_HOOK": hooks.claim_ticket,
+        },
+    )
+    assert claim_result.exception is None
+    assert claim_result.output == (
+        f'ticket = "{ticket_id}"\ntoken = "token-{ticket_id}"\n'
+    )
+    finish_result = CliRunner().invoke(
+        cli,
+        ["finish", ticket_id, f"token-{ticket_id}"],
+        env={
+            **os.environ,
+            "DESCRIBE_HOOK": hooks.describe,
+            "COUNT_HOOK": hooks.count,
+            "GET_STATE_HOOK": hooks.get_state,
+            "FINISH_HOOK": hooks.finish,
+            "SYSTEM_MOVE_HOOK": hooks.system_move,
+            "LIST_DONE_HOOK": hooks.list_done,
+        },
+    )
+    assert finish_result.exception is None
+    assert finish_result.output == f"{ticket_id}\n"
+
+
+def _assert_count(hooks: MockBackendHooks, state: str, expected: int) -> None:
+    count_result = CliRunner().invoke(
+        cli,
+        ["count", state],
+        env={
+            **os.environ,
+            "COUNT_HOOK": hooks.count,
+        },
+    )
+    assert count_result.exception is None
+    assert count_result.output == f"count = {expected}\n"
+
+
+def _assert_state(hooks: MockBackendHooks, ticket_id: str, expected: str) -> None:
+    state_result = CliRunner().invoke(
+        cli,
+        ["get-state", ticket_id],
+        env={
+            **os.environ,
+            "GET_STATE_HOOK": hooks.get_state,
+        },
+    )
+    assert state_result.exception is None
+    assert state_result.output == f"{expected}\n"
+
+
+def test_component_bottleneck_bypass(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN a board with a bottleneck state only one ticket needs
+    with isolated_filesystem():
+        hooks = write_mock_backend_with_describe(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-needs",
+                        state="Options",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-bypass",
+                        state="Options",
+                        priority="a1",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
+            ),
+            BOTTLENECK_DESCRIBE_VIEW,
+            BOTTLENECK_ROUTING,
+        )
+
+        # WHEN both tickets are worked through Options
+        _claim_and_finish(hooks, "Options", "ticket-needs")
+        _claim_and_finish(hooks, "Options", "ticket-bypass")
+
+        # THEN both wait in Backlog
+        _assert_count(hooks, "Backlog", 2)
+
+        # WHEN the ticket that needs the bottleneck is worked in Backlog
+        _claim_and_finish(hooks, "Backlog", "ticket-needs")
+
+        # THEN it stops at the bottleneck
+        _assert_state(hooks, "ticket-needs", "Bottleneck")
+        _assert_count(hooks, "Bottleneck", 1)
+
+        # WHEN the bypass ticket is worked in Backlog
+        _claim_and_finish(hooks, "Backlog", "ticket-bypass")
+
+        # THEN it passes the bottleneck by: it is in Review and
+        # the bottleneck still counts only the ticket that needs it
+        _assert_state(hooks, "ticket-bypass", "Review")
+        _assert_count(hooks, "Bottleneck", 1)
+        _assert_count(hooks, "Review", 1)
+
+        # WHEN the bottleneck ticket is worked
+        _claim_and_finish(hooks, "Bottleneck", "ticket-needs")
+
+        # THEN it joins the bypass ticket in Review
+        _assert_count(hooks, "Bottleneck", 0)
+        _assert_count(hooks, "Review", 2)
+
+        # WHEN both tickets are worked in Review
+        _claim_and_finish(hooks, "Review", "ticket-needs")
+        _claim_and_finish(hooks, "Review", "ticket-bypass")
+
+        # THEN both are in Done
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-needs",
+                    state="Done",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-bypass",
+                    state="Done",
+                    priority="a1",
+                    token=None,
+                    finished=False,
+                ),
+            ),
+            unadopted=(),
+        )
+
+
+def test_component_different_sequences(
+    hook_command: HookCommand, isolated_filesystem: IsolatedFilesystem
+) -> None:
+    # GIVEN two tickets whose routes order the same states differently
+    with isolated_filesystem():
+        hooks = write_mock_backend_with_describe(
+            hook_command,
+            MockBackendState(
+                tickets=(
+                    MockBackendTicket(
+                        ticket_id="ticket-normal",
+                        state="Options",
+                        priority="a0",
+                        token=None,
+                        finished=False,
+                    ),
+                    MockBackendTicket(
+                        ticket_id="ticket-early",
+                        state="Options",
+                        priority="a1",
+                        token=None,
+                        finished=False,
+                    ),
+                ),
+                unadopted=(),
+            ),
+            BOTTLENECK_DESCRIBE_VIEW,
+            DIFFERENT_SEQUENCES_ROUTING,
+        )
+
+        # WHEN both tickets are worked through Options
+        _claim_and_finish(hooks, "Options", "ticket-normal")
+        _claim_and_finish(hooks, "Options", "ticket-early")
+
+        # THEN the normal ticket waits in Backlog and the early
+        # ticket goes to Review first
+        _assert_state(hooks, "ticket-normal", "Backlog")
+        _assert_state(hooks, "ticket-early", "Review")
+
+        # WHEN the early ticket is worked in Review
+        _claim_and_finish(hooks, "Review", "ticket-early")
+
+        # THEN it continues to Backlog, its next state
+        _assert_state(hooks, "ticket-early", "Backlog")
+
+        # WHEN the normal ticket is worked in Backlog
+        _claim_and_finish(hooks, "Backlog", "ticket-normal")
+
+        # THEN it continues to Review
+        _assert_state(hooks, "ticket-normal", "Review")
+
+        # WHEN both tickets are worked to the end of their routes
+        _claim_and_finish(hooks, "Backlog", "ticket-early")
+        _claim_and_finish(hooks, "Review", "ticket-normal")
+
+        # THEN both are in Done
+        assert read_mock_backend_state() == MockBackendState(
+            tickets=(
+                MockBackendTicket(
+                    ticket_id="ticket-normal",
+                    state="Done",
+                    priority="a0",
+                    token=None,
+                    finished=False,
+                ),
+                MockBackendTicket(
+                    ticket_id="ticket-early",
+                    state="Done",
+                    priority="a1",
+                    token=None,
+                    finished=False,
                 ),
             ),
             unadopted=(),

@@ -3,7 +3,7 @@
 import os
 import tomllib
 from pathlib import Path
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 import contextlib
 
@@ -20,9 +20,6 @@ NormalizeHelp = Callable[[str], str]
 
 TRIVIAL_VIEW = """states = ["Backlog", "Done"]
 
-[transitions]
-Backlog = "Done"
-
 [wip_limits]
 Backlog = inf
 Done = inf
@@ -32,7 +29,6 @@ Done = inf
 # A WIP limit is a positive int, or inf, the only float allowed.
 class View(TypedDict):
     states: list[str]
-    transitions: dict[str, str]
     wip_limits: dict[str, int | float]
 
 
@@ -66,7 +62,6 @@ def parse_view(text: str) -> View:
     parsed = tomllib.loads(text)
     return View(
         states=parsed["states"],
-        transitions=parsed["transitions"],
         wip_limits={state: limit for state, limit in parsed["wip_limits"].items()},
     )
 
@@ -106,7 +101,6 @@ def test_happy_path(run_describe: RunDescribe) -> None:
         "exit_code": 0,
         "view": {
             "states": ["Backlog", "Done"],
-            "transitions": {"Backlog": "Done"},
             "wip_limits": {
                 "Backlog": float("inf"),
                 "Done": float("inf"),
@@ -133,7 +127,6 @@ def test_describe_real_hook(
         "exit_code": 0,
         "view": {
             "states": ["Backlog", "Done"],
-            "transitions": {"Backlog": "Done"},
             "wip_limits": {
                 "Backlog": float("inf"),
                 "Done": float("inf"),
@@ -188,25 +181,58 @@ def test_invalid_toml(run_describe: RunDescribe) -> None:
     assert expected == actual
 
 
-def test_transition_to_unknown_state(run_describe: RunDescribe) -> None:
-    # GIVEN
-    expected: DescribeOutcome = {"exit_code": 2, "view": None}
-    body = """states = ["Backlog", "Done"]
+class TransitionsKeyCase(NamedTuple):
+    case_name: str
+    body: str
+
+
+def _transitions_key_case_id(case: TransitionsKeyCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        TransitionsKeyCase(
+            case_name="table_form",
+            body="""states = ["Backlog", "Done"]
 
 [transitions]
-Backlog = "Elsewhere"
+Backlog = "Done"
 
 [wip_limits]
 Backlog = inf
 Done = inf
-"""
+""",
+        ),
+        TransitionsKeyCase(
+            case_name="inline_form",
+            body="""states = ["Backlog", "Done"]
+transitions = "Backlog to Done"
+wip_limits = {}
+""",
+        ),
+    ],
+    ids=_transitions_key_case_id,
+)
+def test_transitions_key_is_rejected(
+    run_describe: RunDescribe, case: TransitionsKeyCase
+) -> None:
+    # GIVEN
+    expected: DescribeOutcome = {"exit_code": 2, "view": None}
+    expected_output = (
+        "invalid describe output: describe output must contain states "
+        "and wip_limits, and may contain swimlanes, default_lane, "
+        "expedite_lane, and lane_limits\n"
+    )
     # WHEN
     env = dict(os.environ)
     env["DESCRIBE_HOOK"] = "fake-hook"
-    result = run_describe(env, HookResult(0, body, ""))
+    result = run_describe(env, HookResult(0, case.body, ""))
     # THEN
     actual: DescribeOutcome = describe_outcome(result)
     assert expected == actual
+    assert expected_output == result.output
 
 
 def test_hook_command_injection_is_not_executed(
@@ -252,51 +278,6 @@ def test_duplicate_states_are_rejected(run_describe: RunDescribe) -> None:
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     body = """states = ["Backlog", "Backlog", "Done"]
 
-[transitions]
-Backlog = "Done"
-
-[wip_limits]
-Backlog = inf
-Done = inf
-"""
-    # WHEN
-    env = dict(os.environ)
-    env["DESCRIBE_HOOK"] = "fake-hook"
-    result = run_describe(env, HookResult(0, body, ""))
-    # THEN
-    actual: DescribeOutcome = describe_outcome(result)
-    assert expected == actual
-
-
-def test_self_loop_transition_is_rejected(run_describe: RunDescribe) -> None:
-    # GIVEN
-    expected: DescribeOutcome = {"exit_code": 2, "view": None}
-    body = """states = ["Backlog", "Done"]
-
-[transitions]
-Backlog = "Backlog"
-
-[wip_limits]
-Backlog = inf
-Done = inf
-"""
-    # WHEN
-    env = dict(os.environ)
-    env["DESCRIBE_HOOK"] = "fake-hook"
-    result = run_describe(env, HookResult(0, body, ""))
-    # THEN
-    actual: DescribeOutcome = describe_outcome(result)
-    assert expected == actual
-
-
-def test_backwards_transition_is_rejected(run_describe: RunDescribe) -> None:
-    # GIVEN
-    expected: DescribeOutcome = {"exit_code": 2, "view": None}
-    body = """states = ["Backlog", "Done"]
-
-[transitions]
-Done = "Backlog"
-
 [wip_limits]
 Backlog = inf
 Done = inf
@@ -315,41 +296,8 @@ def test_whitespace_padded_state_is_rejected(run_describe: RunDescribe) -> None:
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     body = """states = ["Backlog ", "Done"]
 
-[transitions]
-"Backlog " = "Done"
-
 [wip_limits]
 "Backlog " = inf
-Done = inf
-"""
-    # WHEN
-    env = dict(os.environ)
-    env["DESCRIBE_HOOK"] = "fake-hook"
-    result = run_describe(env, HookResult(0, body, ""))
-    # THEN
-    actual: DescribeOutcome = describe_outcome(result)
-    assert expected == actual
-
-
-def test_empty_transitions_means_all_terminal(run_describe: RunDescribe) -> None:
-    # GIVEN
-    expected: DescribeOutcome = {
-        "exit_code": 0,
-        "view": {
-            "states": ["Backlog", "Done"],
-            "transitions": {},
-            "wip_limits": {
-                "Backlog": float("inf"),
-                "Done": float("inf"),
-            },
-        },
-    }
-    body = """states = ["Backlog", "Done"]
-
-[transitions]
-
-[wip_limits]
-Backlog = inf
 Done = inf
 """
     # WHEN
@@ -367,7 +315,6 @@ def test_hook_comment_is_not_printed(run_describe: RunDescribe) -> None:
         "exit_code": 0,
         "view": {
             "states": ["Backlog", "Done"],
-            "transitions": {"Backlog": "Done"},
             "wip_limits": {
                 "Backlog": float("inf"),
                 "Done": float("inf"),
@@ -393,9 +340,6 @@ def test_state_name_with_shell_metacharacters_is_rejected(
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     body = """states = ["Backlog; rm -rf /", "Done"]
 
-[transitions]
-"Backlog; rm -rf /" = "Done"
-
 [wip_limits]
 "Backlog; rm -rf /" = inf
 Done = inf
@@ -415,7 +359,6 @@ def test_spaced_state_produces_valid_toml(run_describe: RunDescribe) -> None:
         "exit_code": 0,
         "view": {
             "states": ["In Progress", "Done"],
-            "transitions": {"In Progress": "Done"},
             "wip_limits": {
                 "In Progress": 3,
                 "Done": float("inf"),
@@ -423,9 +366,6 @@ def test_spaced_state_produces_valid_toml(run_describe: RunDescribe) -> None:
         },
     }
     body = """states = ["In Progress", "Done"]
-
-[transitions]
-"In Progress" = "Done"
 
 [wip_limits]
 "In Progress" = 3
@@ -444,29 +384,6 @@ def test_unhashable_state_is_rejected(run_describe: RunDescribe) -> None:
     # GIVEN
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     body = """states = [{a = 1}, "Done"]
-
-[transitions]
-"""
-    # WHEN
-    env = dict(os.environ)
-    env["DESCRIBE_HOOK"] = "fake-hook"
-    result = run_describe(env, HookResult(0, body, ""))
-    # THEN
-    actual: DescribeOutcome = describe_outcome(result)
-    assert expected == actual
-
-
-def test_unhashable_transition_target_is_rejected(run_describe: RunDescribe) -> None:
-    # GIVEN
-    expected: DescribeOutcome = {"exit_code": 2, "view": None}
-    body = """states = ["Backlog", "Done"]
-
-[transitions]
-Backlog = ["Done"]
-
-[wip_limits]
-Backlog = inf
-Done = inf
 """
     # WHEN
     env = dict(os.environ)
@@ -483,7 +400,6 @@ def test_finite_wip_limit_is_accepted(run_describe: RunDescribe) -> None:
         "exit_code": 0,
         "view": {
             "states": ["Backlog", "In Progress", "Done"],
-            "transitions": {"Backlog": "In Progress", "In Progress": "Done"},
             "wip_limits": {
                 "Backlog": float("inf"),
                 "In Progress": 3,
@@ -492,10 +408,6 @@ def test_finite_wip_limit_is_accepted(run_describe: RunDescribe) -> None:
         },
     }
     body = """states = ["Backlog", "In Progress", "Done"]
-
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -516,9 +428,6 @@ def test_list_wip_limit_is_rejected(run_describe: RunDescribe) -> None:
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     body = """states = ["Backlog", "Done"]
 
-[transitions]
-Backlog = "Done"
-
 [wip_limits]
 Backlog = [3]
 Done = inf
@@ -537,9 +446,6 @@ def test_negative_wip_limit_is_rejected(run_describe: RunDescribe) -> None:
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     body = """states = ["Backlog", "Done"]
 
-[transitions]
-Backlog = "Done"
-
 [wip_limits]
 Backlog = -1
 Done = inf
@@ -557,9 +463,6 @@ def test_missing_wip_limits_is_rejected(run_describe: RunDescribe) -> None:
     # GIVEN
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     body = """states = ["Backlog", "Done"]
-
-[transitions]
-Backlog = "Done"
 """
     # WHEN
     env = dict(os.environ)
@@ -574,10 +477,6 @@ def test_wip_limit_missing_state_is_rejected(run_describe: RunDescribe) -> None:
     # GIVEN
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     body = """states = ["Backlog", "In Progress", "Done"]
-
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -596,9 +495,6 @@ def test_wip_limit_extra_state_is_rejected(run_describe: RunDescribe) -> None:
     # GIVEN
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     body = """states = ["Backlog", "Done"]
-
-[transitions]
-Backlog = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -619,10 +515,6 @@ def test_wip_limit_zero_is_rejected(run_describe: RunDescribe) -> None:
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     body = """states = ["Backlog", "In Progress", "Done"]
 
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
-
 [wip_limits]
 Backlog = inf
 Done = inf
@@ -641,10 +533,6 @@ def test_wip_limit_string_is_rejected(run_describe: RunDescribe) -> None:
     # GIVEN
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     body = """states = ["Backlog", "In Progress", "Done"]
-
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -666,7 +554,6 @@ def test_terminal_finite_limits_are_accepted(run_describe: RunDescribe) -> None:
         "exit_code": 0,
         "view": {
             "states": ["Backlog", "Done"],
-            "transitions": {"Backlog": "Done"},
             "wip_limits": {
                 "Backlog": float("inf"),
                 "Done": 3,
@@ -674,9 +561,6 @@ def test_terminal_finite_limits_are_accepted(run_describe: RunDescribe) -> None:
         },
     }
     body = """states = ["Backlog", "Done"]
-
-[transitions]
-Backlog = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -697,7 +581,6 @@ def test_empty_states_is_rejected(run_describe: RunDescribe) -> None:
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     expected_output = "invalid describe output: states must be a non-empty list\n"
     body = """states = []
-transitions = {}
 wip_limits = {}
 """
     # WHEN
@@ -715,53 +598,7 @@ def test_non_string_state_is_rejected(run_describe: RunDescribe) -> None:
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     expected_output = "invalid describe output: invalid state name: 1\n"
     body = """states = [1, "Done"]
-transitions = {}
 wip_limits = {}
-"""
-    # WHEN
-    env = dict(os.environ)
-    env["DESCRIBE_HOOK"] = "fake-hook"
-    result = run_describe(env, HookResult(0, body, ""))
-    # THEN
-    actual: DescribeOutcome = describe_outcome(result)
-    assert expected == actual
-    assert expected_output == result.output
-
-
-def test_transitions_not_a_table_is_rejected(run_describe: RunDescribe) -> None:
-    # GIVEN
-    expected: DescribeOutcome = {"exit_code": 2, "view": None}
-    expected_output = "invalid describe output: transitions must be a table\n"
-    body = """states = ["Backlog", "Done"]
-transitions = "Backlog to Done"
-wip_limits = {}
-"""
-    # WHEN
-    env = dict(os.environ)
-    env["DESCRIBE_HOOK"] = "fake-hook"
-    result = run_describe(env, HookResult(0, body, ""))
-    # THEN
-    actual: DescribeOutcome = describe_outcome(result)
-    assert expected == actual
-    assert expected_output == result.output
-
-
-def test_transition_source_not_in_states_is_rejected(
-    run_describe: RunDescribe,
-) -> None:
-    # GIVEN
-    expected: DescribeOutcome = {"exit_code": 2, "view": None}
-    expected_output = (
-        "invalid describe output: transition source not in states: 'Elsewhere'\n"
-    )
-    body = """states = ["Backlog", "Done"]
-
-[transitions]
-Elsewhere = "Done"
-
-[wip_limits]
-Backlog = inf
-Done = inf
 """
     # WHEN
     env = dict(os.environ)
@@ -778,7 +615,6 @@ def test_wip_limits_not_a_table_is_rejected(run_describe: RunDescribe) -> None:
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     expected_output = "invalid describe output: wip_limits must be a table\n"
     body = """states = ["Backlog"]
-transitions = {}
 wip_limits = "Backlog"
 """
     # WHEN
@@ -802,9 +638,6 @@ def test_table_wip_limit_is_rejected(
     )
     body = """states = ["Backlog", "Done"]
 
-[transitions]
-Backlog = "Done"
-
 [wip_limits]
 Backlog = {work = inf, wait = inf}
 Done = inf
@@ -824,9 +657,6 @@ def test_bool_wip_limit_is_rejected(run_describe: RunDescribe) -> None:
     expected: DescribeOutcome = {"exit_code": 2, "view": None}
     expected_output = "invalid describe output: invalid wip_limit: 'Backlog' -> True\n"
     body = """states = ["Backlog", "Done"]
-
-[transitions]
-Backlog = "Done"
 
 [wip_limits]
 Backlog = true
@@ -848,9 +678,6 @@ def test_finite_float_wip_limit_is_rejected(run_describe: RunDescribe) -> None:
     expected_output = "invalid describe output: invalid wip_limit: 'Backlog' -> 1.5\n"
     body = """states = ["Backlog", "Done"]
 
-[transitions]
-Backlog = "Done"
-
 [wip_limits]
 Backlog = 1.5
 Done = inf
@@ -871,7 +698,7 @@ def test_describe_help(runner: CliRunner, normalize_help: NormalizeHelp) -> None
         "exit_code": 0,
         "help_text": normalize_help("""Usage: cli describe [OPTIONS]
 
-            Describe a backend's states and transitions.
+            Describe a backend's states and limits.
 
             Options:
               --help  Show this message and exit.
