@@ -1,4 +1,4 @@
-states = ["Options", "Backlog", "In Progress", "Review", "Done"]
+states = ["Options", "Backlog", "In Progress", "Review", "UAT", "Done"]
 swimlanes = ["Expedite", "Fixed date", "Standard", "Intangible", "Unassigned"]
 default_lane = "Unassigned"
 expedite_lane = "Expedite"
@@ -8,11 +8,12 @@ Options = inf
 Backlog = 5
 "In Progress" = 2
 Review = 2
+UAT = 2
 Done = inf
 
 [lane_limits]
 Expedite = 1
 "Fixed date" = 2
-Standard = 6
+Standard = 8
 Intangible = 1
 Unassigned = 0
