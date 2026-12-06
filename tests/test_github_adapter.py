@@ -35,14 +35,10 @@ IsolatedFilesystem = Callable[[], contextlib.AbstractContextManager[str]]
 CONFIG = (
     'states = ["Backlog", "In Progress", "Done"]\n'
     "\n"
-    "[transitions]\n"
-    'Backlog = "In Progress"\n'
-    '"In Progress" = "Done"\n'
-    "\n"
     "[wip_limits]\n"
-    "Backlog = inf\n"
+    '"Backlog" = inf\n'
     '"In Progress" = 1\n'
-    "Done = inf\n"
+    '"Done" = inf\n'
 )
 
 
@@ -174,10 +170,6 @@ CONFIG_LANES_PROJECT = (
     'default_lane = "Feature"\n'
     "github_project = 3\n"
     "\n"
-    "[transitions]\n"
-    'Backlog = "In Progress"\n'
-    '"In Progress" = "Done"\n'
-    "\n"
     "[wip_limits]\n"
     "Backlog = inf\n"
     '"In Progress" = 3\n'
@@ -198,10 +190,6 @@ def test_describe_omits_github_project_key() -> None:
     assert actual == (
         'states = ["Backlog", "In Progress", "Done"]\n'
         "\n"
-        "[transitions]\n"
-        '"Backlog" = "In Progress"\n'
-        '"In Progress" = "Done"\n'
-        "\n"
         "[wip_limits]\n"
         '"Backlog" = inf\n'
         '"In Progress" = 1\n'
@@ -219,10 +207,6 @@ def test_describe_omits_github_project_key_with_lanes() -> None:
         'states = ["Backlog", "In Progress", "Done"]\n'
         'swimlanes = ["Bug", "Feature"]\n'
         'default_lane = "Feature"\n'
-        "\n"
-        "[transitions]\n"
-        '"Backlog" = "In Progress"\n'
-        '"In Progress" = "Done"\n'
         "\n"
         "[wip_limits]\n"
         '"Backlog" = inf\n'
@@ -256,10 +240,13 @@ def _describe_malformed_case_id(case: DescribeMalformedCase) -> str:
     "case",
     [
         DescribeMalformedCase(
-            case_name="missing_transitions",
+            case_name="transitions_table",
             config=(
                 "github_project = 3\n"
                 'states = ["Backlog", "Done"]\n'
+                "\n"
+                "[transitions]\n"
+                'Backlog = "Done"\n'
                 "\n"
                 "[wip_limits]\n"
                 "Backlog = inf\n"
@@ -272,8 +259,6 @@ def _describe_malformed_case_id(case: DescribeMalformedCase) -> str:
                 "github_project = 3\n"
                 'states = "Backlog"\n'
                 "\n"
-                "[transitions]\n"
-                "\n"
                 "[wip_limits]\n"
                 "Backlog = inf\n"
             ),
@@ -285,9 +270,6 @@ def _describe_malformed_case_id(case: DescribeMalformedCase) -> str:
                 'states = ["Backlog", "Done"]\n'
                 'swimlanes = ["Bug"]\n'
                 "lane_limits = 1\n"
-                "\n"
-                "[transitions]\n"
-                'Backlog = "Done"\n'
                 "\n"
                 "[wip_limits]\n"
                 "Backlog = inf\n"
@@ -384,7 +366,7 @@ def test_adopt_rebalance_preserves_claims_and_finished_states() -> None:
     assert first_issue.labels == ("workpull:Backlog",)
     assert second_issue is not None
     assert second_issue.labels == ("workpull:Backlog",)
-    assert backend.list_done(store, "Backlog") == ("2",)
+    assert backend.list_done(store, "In Progress") == ("2",)
     assert backend.stop_ticket(store, "1", first_claim.token) == "1"
 
 
@@ -801,7 +783,7 @@ def test_claim_and_list_done_skip_label_only_issue() -> None:
     claim = backend.claim_ticket(store, "Backlog")
     backend.finish_ticket(store, "1", claim.token)
     # WHEN / THEN
-    assert backend.list_done(store, "Backlog") == ("1",)
+    assert backend.list_done(store, "In Progress") == ("1",)
     with pytest.raises(backend.AdapterFailure):
         backend.claim_ticket(store, "In Progress")
 
@@ -856,7 +838,7 @@ def test_adopt_in_progress_rebalances_keys_that_grow_too_long() -> None:
     assert first_issue.labels == ("workpull:Backlog",)
     assert second_issue is not None
     assert second_issue.labels == ("workpull:Backlog",)
-    assert backend.list_done(store, "Backlog") == ("2",)
+    assert backend.list_done(store, "In Progress") == ("2",)
     assert backend.stop_ticket(store, "1", first_claim.token) == "1"
     assert issue is not None
     assert issue.labels == ("workpull:In Progress",)
@@ -1058,7 +1040,7 @@ def test_continue_returns_finished_ticket_to_work_keeping_claim() -> None:
         finished=False,
         token_hash=hashlib.sha256(done_claim.token.encode()).hexdigest(),
     )
-    assert backend.list_done(store, "Backlog") == ()
+    assert backend.list_done(store, "In Progress") == ()
 
 
 def test_continue_on_unfinished_ticket_fails() -> None:
@@ -1418,10 +1400,10 @@ def test_list_done_returns_priority_order() -> None:
     for claim in claims:
         backend.finish_ticket(store, claim.ticket, claim.token)
     # WHEN
-    done = backend.list_done(store, "Backlog")
+    done = backend.list_done(store, "In Progress")
     # THEN
     assert done == ("1", "2", "3")
-    assert backend.list_done(store, "In Progress") == ()
+    assert backend.list_done(store, "Done") == ()
 
 
 def test_list_done_skips_claimed_done_tickets() -> None:
@@ -1434,7 +1416,7 @@ def test_list_done_skips_claimed_done_tickets() -> None:
         backend.finish_ticket(store, claim.ticket, claim.token)
     backend.claim_ticket(store, "Backlog")
     # WHEN
-    done = backend.list_done(store, "Backlog")
+    done = backend.list_done(store, "In Progress")
     # THEN
     assert done == ("2",)
 
@@ -1452,7 +1434,7 @@ def test_prioritize_top_moves_ticket_to_the_front() -> None:
     # THEN
     assert moved == "3"
     assert record_of(store, "3").key == "25"
-    assert backend.list_done(store, "Backlog") == ("3", "1", "2")
+    assert backend.list_done(store, "In Progress") == ("3", "1", "2")
 
 
 def test_prioritize_after_anchor_uses_midpoint_to_next_ticket() -> None:
@@ -1502,7 +1484,7 @@ def test_prioritize_preserves_claims_and_finished_states() -> None:
     assert record_of(store, "2").token_hash == second_hash
     assert record_of(store, "3").finished is False
     assert record_of(store, "3").token_hash is None
-    assert backend.list_done(store, "Backlog") == ("1",)
+    assert backend.list_done(store, "In Progress") == ("1",)
     assert backend.stop_ticket(store, "2", second_claim.token) == "2"
 
 
@@ -1581,7 +1563,7 @@ def test_prioritize_rebalance_preserves_claims_and_finished_states() -> None:
     assert first_issue.labels == ("workpull:Backlog",)
     assert second_issue is not None
     assert second_issue.labels == ("workpull:Backlog",)
-    assert backend.list_done(store, "Backlog") == ("2",)
+    assert backend.list_done(store, "In Progress") == ("2",)
     assert backend.stop_ticket(store, "1", first_claim.token) == "1"
 
 
@@ -2291,10 +2273,6 @@ CONFIG_LANES = (
     'swimlanes = ["Bug", "Feature"]\n'
     'default_lane = "Feature"\n'
     "\n"
-    "[transitions]\n"
-    'Backlog = "In Progress"\n'
-    '"In Progress" = "Done"\n'
-    "\n"
     "[wip_limits]\n"
     "Backlog = inf\n"
     '"In Progress" = 3\n'
@@ -2487,10 +2465,6 @@ CONFIG_EXPEDITE = (
     'default_lane = "Feature"\n'
     'expedite_lane = "Expedite"\n'
     "\n"
-    "[transitions]\n"
-    'Backlog = "In Progress"\n'
-    '"In Progress" = "Done"\n'
-    "\n"
     "[wip_limits]\n"
     "Backlog = inf\n"
     '"In Progress" = 3\n'
@@ -2601,7 +2575,7 @@ def test_list_done_orders_expedite_first() -> None:
         ],
     )
     # WHEN / THEN
-    assert backend.list_done(store, "Backlog") == ("2", "1", "3")
+    assert backend.list_done(store, "In Progress") == ("2", "1", "3")
 
 
 def test_list_done_skips_claimed_expedite_ticket() -> None:
@@ -2626,7 +2600,7 @@ def test_list_done_skips_claimed_expedite_ticket() -> None:
         ],
     )
     # WHEN / THEN
-    assert backend.list_done(store, "Backlog") == ("2",)
+    assert backend.list_done(store, "In Progress") == ("2",)
 
 
 def test_describe_omits_github_project_key_with_expedite_lane() -> None:
@@ -2640,10 +2614,6 @@ def test_describe_omits_github_project_key_with_expedite_lane() -> None:
         'swimlanes = ["Bug", "Feature", "Expedite"]\n'
         'default_lane = "Feature"\n'
         'expedite_lane = "Expedite"\n'
-        "\n"
-        "[transitions]\n"
-        '"Backlog" = "In Progress"\n'
-        '"In Progress" = "Done"\n'
         "\n"
         "[wip_limits]\n"
         '"Backlog" = inf\n'
@@ -3076,3 +3046,527 @@ def test_hook_scripts_get_lane_and_set_lane_via_subprocess(
     assert set_lane.stdout == "1\n"
     assert lane_after.returncode == 0
     assert lane_after.stdout == "Bug\n"
+
+
+CONFIG_ROUTES = (
+    'states = ["Options", "Backlog", "Bottleneck", "Review", "Done"]\n'
+    'default_route = "needs-bottleneck"\n'
+    "\n"
+    "[wip_limits]\n"
+    "Options = inf\n"
+    "Backlog = 3\n"
+    "Bottleneck = 1\n"
+    "Review = 3\n"
+    "Done = inf\n"
+    "\n"
+    "[routes]\n"
+    'needs-bottleneck = ["Options", "Backlog", "Bottleneck", "Review", "Done"]\n'
+    'bypass = ["Options", "Backlog", "Review", "Done"]\n'
+)
+
+
+def test_describe_omits_route_keys() -> None:
+    # GIVEN
+    store = FakeGithubStore(CONFIG_ROUTES, [])
+    # WHEN
+    actual = backend.describe_output(store)
+    # THEN
+    assert actual == (
+        'states = ["Options", "Backlog", "Bottleneck", "Review", "Done"]\n'
+        "\n"
+        "[wip_limits]\n"
+        '"Options" = inf\n'
+        '"Backlog" = 3\n'
+        '"Bottleneck" = 1\n'
+        '"Review" = 3\n'
+        '"Done" = inf\n'
+    )
+
+
+class RouteMalformedCase(NamedTuple):
+    case_name: str
+    config: str
+
+
+def _route_malformed_case_id(case: RouteMalformedCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        RouteMalformedCase(
+            case_name="routes_not_a_table",
+            config=CONFIG_ROUTES.replace(
+                'default_route = "needs-bottleneck"\n',
+                'default_route = "needs-bottleneck"\nroutes = "needs-bottleneck"\n',
+            ).replace(
+                "[routes]\n"
+                'needs-bottleneck = ["Options", "Backlog", "Bottleneck", "Review", "Done"]\n'
+                'bypass = ["Options", "Backlog", "Review", "Done"]\n',
+                "",
+            ),
+        ),
+        RouteMalformedCase(
+            case_name="route_not_a_list",
+            config=CONFIG_ROUTES.replace(
+                'bypass = ["Options", "Backlog", "Review", "Done"]',
+                'bypass = "Options"',
+            ),
+        ),
+        RouteMalformedCase(
+            case_name="route_names_undeclared_state",
+            config=CONFIG_ROUTES.replace(
+                'bypass = ["Options", "Backlog", "Review", "Done"]',
+                'bypass = ["Options", "Backlog", "Elsewhere", "Done"]',
+            ),
+        ),
+        RouteMalformedCase(
+            case_name="route_repeats_a_state",
+            config=CONFIG_ROUTES.replace(
+                'bypass = ["Options", "Backlog", "Review", "Done"]',
+                'bypass = ["Options", "Backlog", "Backlog", "Review", "Done"]',
+            ),
+        ),
+        RouteMalformedCase(
+            case_name="route_does_not_start_at_first_state",
+            config=CONFIG_ROUTES.replace(
+                'bypass = ["Options", "Backlog", "Review", "Done"]',
+                'bypass = ["Backlog", "Review", "Done"]',
+            ),
+        ),
+        RouteMalformedCase(
+            case_name="route_does_not_end_at_last_state",
+            config=CONFIG_ROUTES.replace(
+                'bypass = ["Options", "Backlog", "Review", "Done"]',
+                'bypass = ["Options", "Backlog", "Review"]',
+            ),
+        ),
+        RouteMalformedCase(
+            case_name="empty_route",
+            config=CONFIG_ROUTES.replace(
+                'bypass = ["Options", "Backlog", "Review", "Done"]',
+                "bypass = []",
+            ),
+        ),
+        RouteMalformedCase(
+            case_name="routes_without_default_route",
+            config=CONFIG_ROUTES.replace('default_route = "needs-bottleneck"\n', ""),
+        ),
+        RouteMalformedCase(
+            case_name="default_route_names_no_route",
+            config=CONFIG_ROUTES.replace(
+                'default_route = "needs-bottleneck"', 'default_route = "nope"'
+            ),
+        ),
+        RouteMalformedCase(
+            case_name="default_route_not_a_string",
+            config=CONFIG_ROUTES.replace(
+                'default_route = "needs-bottleneck"', "default_route = 1"
+            ),
+        ),
+    ],
+    ids=_route_malformed_case_id,
+)
+def test_malformed_routes_config_fails(case: RouteMalformedCase) -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        case.config,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=(),
+                state="open",
+                state_reason=None,
+            )
+        ],
+    )
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure, match="malformed workpull.toml"):
+        backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+
+
+def test_adopt_applies_default_route_label() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_ROUTES,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=(),
+                state="open",
+                state_reason=None,
+            )
+        ],
+    )
+    # WHEN
+    adopted = backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    issue = store.get_issue("1")
+    # THEN
+    assert adopted == "1"
+    assert issue is not None
+    assert issue.labels == ("workpull:Options", "workpull-route:needs-bottleneck")
+
+
+def test_adopt_keeps_declared_route_label() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_ROUTES,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull-route:bypass",),
+                state="open",
+                state_reason=None,
+            )
+        ],
+    )
+    # WHEN
+    adopted = backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    issue = store.get_issue("1")
+    # THEN
+    assert adopted == "1"
+    assert issue is not None
+    assert issue.labels == ("workpull-route:bypass", "workpull:Options")
+
+
+def test_adopt_refuses_undeclared_route_label() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_ROUTES,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull-route:nope",),
+                state="open",
+                state_reason=None,
+            )
+        ],
+    )
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure, match="route is not declared: nope"):
+        backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    issue = store.get_issue("1")
+    assert issue is not None
+    assert issue.body == "Body of 1"
+    assert issue.labels == ("workpull-route:nope",)
+
+
+def test_adopt_refuses_route_label_on_routeless_board() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull-route:bypass",),
+                state="open",
+                state_reason=None,
+            )
+        ],
+    )
+    # WHEN / THEN
+    with pytest.raises(
+        backend.AdapterFailure, match="ticket already carries a route: 1"
+    ):
+        backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+
+
+def test_adopt_in_progress_off_route_refused() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_ROUTES,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull:Bottleneck", "workpull-route:bypass"),
+                state="open",
+                state_reason=None,
+            )
+        ],
+    )
+    # WHEN / THEN
+    with pytest.raises(
+        backend.AdapterFailure, match="route does not pass through: Bottleneck"
+    ):
+        backend.adopt_ticket(store, "1", "Bottleneck", "WORKPULL_NO_LANE")
+
+
+def test_list_done_offers_candidates_by_route() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_ROUTES,
+        [
+            adopted_issue(
+                "1",
+                ("workpull:Backlog", "workpull-route:needs-bottleneck"),
+                "5",
+                True,
+            ),
+            adopted_issue(
+                "2",
+                ("workpull:Backlog", "workpull-route:bypass"),
+                "6",
+                True,
+            ),
+        ],
+    )
+    # WHEN / THEN
+    assert backend.list_done(store, "Bottleneck") == ("1",)
+    assert backend.list_done(store, "Review") == ("2",)
+    assert backend.list_done(store, "Backlog") == ()
+    assert backend.list_done(store, "Options") == ()
+    assert backend.list_done(store, "Done") == ()
+
+
+def test_list_done_never_offers_ticket_off_its_route() -> None:
+    # GIVEN a hand-edited state label: the ticket sits in
+    # Bottleneck, which its route does not pass through
+    store = FakeGithubStore(
+        CONFIG_ROUTES,
+        [
+            adopted_issue(
+                "1",
+                ("workpull:Bottleneck", "workpull-route:bypass"),
+                "5",
+                True,
+            ),
+        ],
+    )
+    # WHEN / THEN
+    for state in ("Options", "Backlog", "Bottleneck", "Review", "Done"):
+        assert backend.list_done(store, state) == ()
+
+
+def test_system_move_follows_route() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_ROUTES,
+        [
+            adopted_issue(
+                "2",
+                ("workpull:Backlog", "workpull-route:bypass"),
+                "6",
+                True,
+            ),
+        ],
+    )
+    # WHEN
+    moved = backend.system_move(store, "2", "Review")
+    issue = store.get_issue("2")
+    # THEN
+    assert moved == "2"
+    assert issue is not None
+    assert issue.labels == ("workpull:Review", "workpull-route:bypass")
+    assert record_of(store, "2").finished is False
+
+
+def test_system_move_refuses_off_route_move() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_ROUTES,
+        [
+            adopted_issue(
+                "2",
+                ("workpull:Backlog", "workpull-route:bypass"),
+                "6",
+                True,
+            ),
+        ],
+    )
+    # WHEN / THEN
+    with pytest.raises(
+        backend.AdapterFailure, match="ticket cannot move to: Bottleneck"
+    ):
+        backend.system_move(store, "2", "Bottleneck")
+
+
+def test_system_move_refuses_ticket_off_its_route() -> None:
+    # GIVEN a hand-edited state label: the ticket sits in
+    # Bottleneck, which its route does not pass through
+    store = FakeGithubStore(
+        CONFIG_ROUTES,
+        [
+            adopted_issue(
+                "1",
+                ("workpull:Bottleneck", "workpull-route:bypass"),
+                "5",
+                True,
+            ),
+        ],
+    )
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure, match="ticket cannot move to: Review"):
+        backend.system_move(store, "1", "Review")
+
+
+def test_system_move_into_last_state_closes_issue() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_ROUTES,
+        [
+            adopted_issue(
+                "2",
+                ("workpull:Review", "workpull-route:bypass"),
+                "6",
+                True,
+            ),
+        ],
+    )
+    # WHEN
+    moved = backend.system_move(store, "2", "Done")
+    issue = store.get_issue("2")
+    # THEN
+    assert moved == "2"
+    assert issue is not None
+    assert issue.labels == ("workpull:Done", "workpull-route:bypass")
+    assert issue.state == "closed"
+    assert issue.state_reason == "completed"
+
+
+def test_discard_strips_route_label() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_ROUTES,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=("workpull-route:bypass",),
+                state="open",
+                state_reason=None,
+            )
+        ],
+    )
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    claim = backend.claim_ticket(store, "Options")
+    # WHEN
+    discarded = backend.discard_ticket(store, "1", claim.token)
+    issue = store.get_issue("1")
+    # THEN
+    assert discarded == "1"
+    assert issue is not None
+    assert issue.labels == ()
+    assert issue.state == "closed"
+    assert issue.state_reason == "not_planned"
+
+
+def test_file_store_bottleneck_board_end_to_end(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN a bottleneck board on the file-backed store:
+    # ticket 1 takes the default route through the
+    # bottleneck, ticket 2 is labeled for the bypass
+    with isolated_filesystem():
+        Path("github_state.json").write_text(
+            json.dumps(
+                {
+                    "config": CONFIG_ROUTES,
+                    "issues": [
+                        {"number": "1", "body": "Body of 1", "labels": []},
+                        {
+                            "number": "2",
+                            "body": "Body of 2",
+                            "labels": ["workpull-route:bypass"],
+                        },
+                    ],
+                }
+            )
+        )
+        base_env = {"WORKPULL_GITHUB_STATE_FILE": "github_state.json"}
+
+        def _env(**extra: str) -> dict[str, str]:
+            env = dict(base_env)
+            env.update(extra)
+            return env
+
+        def _claim_and_finish(state: str, ticket: str) -> None:
+            code, output = backend.run_claim_ticket(_env(WORKPULL_STATE=state))
+            assert code == 0
+            claim = tomllib.loads(output)
+            assert claim["ticket"] == ticket
+            code, output = backend.run_finish(
+                _env(WORKPULL_TICKET=ticket, WORKPULL_TOKEN=claim["token"])
+            )
+            assert (code, output) == (0, f"{ticket}\n")
+
+        def _candidates(state: str) -> tuple[str, ...]:
+            code, output = backend.run_list_done(_env(WORKPULL_STATE=state))
+            assert code == 0
+            return tuple(tomllib.loads(output)["tickets"])
+
+        def _move(ticket: str, to_state: str) -> None:
+            code, output = backend.run_system_move(
+                _env(WORKPULL_TICKET=ticket, WORKPULL_TO_STATE=to_state)
+            )
+            assert (code, output) == (0, f"{ticket}\n")
+
+        def _count(state: str) -> str:
+            code, output = backend.run_count(_env(WORKPULL_STATE=state))
+            assert code == 0
+            return output
+
+        # WHEN both tickets are adopted and worked through Options
+        for ticket in ("1", "2"):
+            code, output = backend.run_adopt(
+                _env(WORKPULL_TICKET=ticket, WORKPULL_LANE="WORKPULL_NO_LANE")
+            )
+            assert (code, output) == (0, f"{ticket}\n")
+        _claim_and_finish("Options", "1")
+        assert _candidates("Backlog") == ("1",)
+        _move("1", "Backlog")
+        _claim_and_finish("Options", "2")
+        assert _candidates("Backlog") == ("2",)
+        _move("2", "Backlog")
+
+        # WHEN ticket 1 is worked in Backlog
+        _claim_and_finish("Backlog", "1")
+
+        # THEN it is offered to the bottleneck, not to Review
+        assert _candidates("Bottleneck") == ("1",)
+        assert _candidates("Review") == ()
+        _move("1", "Bottleneck")
+
+        # WHEN ticket 2 is worked in Backlog
+        _claim_and_finish("Backlog", "2")
+
+        # THEN it is offered to Review, bypassing the bottleneck
+        assert _candidates("Review") == ("2",)
+        assert _candidates("Bottleneck") == ()
+        _move("2", "Review")
+
+        # AND the bottleneck counts only the ticket that needs it
+        assert _count("Bottleneck") == "count = 1\n"
+        assert _count("Review") == "count = 1\n"
+
+        # WHEN both tickets are worked to the end of their routes
+        _claim_and_finish("Bottleneck", "1")
+        assert _candidates("Review") == ("1",)
+        _move("1", "Review")
+        _claim_and_finish("Review", "1")
+        assert _candidates("Done") == ("1",)
+        _move("1", "Done")
+        _claim_and_finish("Review", "2")
+        assert _candidates("Done") == ("2",)
+        _move("2", "Done")
+
+        stored = json.loads(Path("github_state.json").read_text())
+
+    # THEN both issues are closed as completed in Done,
+    # each keeping its route label
+    by_number = {issue["number"]: issue for issue in stored["issues"]}
+    assert by_number["1"]["state"] == "closed"
+    assert by_number["1"]["state_reason"] == "completed"
+    assert by_number["1"]["labels"] == [
+        "workpull:Done",
+        "workpull-route:needs-bottleneck",
+    ]
+    assert by_number["2"]["state"] == "closed"
+    assert by_number["2"]["state_reason"] == "completed"
+    assert by_number["2"]["labels"] == ["workpull-route:bypass", "workpull:Done"]

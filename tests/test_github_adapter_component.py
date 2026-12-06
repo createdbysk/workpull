@@ -28,10 +28,6 @@ HookCommand = Callable[[str], str]
 CONFIG = (
     'states = ["Backlog", "In Progress", "Done"]\n'
     "\n"
-    "[transitions]\n"
-    'Backlog = "In Progress"\n'
-    '"In Progress" = "Done"\n'
-    "\n"
     "[wip_limits]\n"
     "Backlog = inf\n"
     '"In Progress" = 1\n'
@@ -49,10 +45,6 @@ CONFIG_LANES = (
     'states = ["Backlog", "In Progress", "Done"]\n'
     'swimlanes = ["Bug", "Feature", "Unsorted"]\n'
     'default_lane = "Unsorted"\n'
-    "\n"
-    "[transitions]\n"
-    'Backlog = "In Progress"\n'
-    '"In Progress" = "Done"\n'
     "\n"
     "[wip_limits]\n"
     "Backlog = inf\n"
@@ -253,10 +245,6 @@ def test_component_end_to_end_flow(
     assert describe.exception is None
     assert describe.output.strip() == (
         'states = ["Backlog", "In Progress", "Done"]\n'
-        "\n"
-        "[transitions]\n"
-        '"Backlog" = "In Progress"\n'
-        '"In Progress" = "Done"\n'
         "\n"
         "[wip_limits]\n"
         '"Backlog" = inf\n'
@@ -527,10 +515,6 @@ def test_component_swimlane_flow(
         'swimlanes = ["Bug", "Feature", "Unsorted"]\n'
         'default_lane = "Unsorted"\n'
         "\n"
-        "[transitions]\n"
-        '"Backlog" = "In Progress"\n'
-        '"In Progress" = "Done"\n'
-        "\n"
         "[wip_limits]\n"
         '"Backlog" = inf\n'
         '"In Progress" = 3\n'
@@ -722,10 +706,6 @@ def test_component_native_state_mapping(
     assert describe.output.strip() == (
         'states = ["Backlog", "In Progress", "Done"]\n'
         "\n"
-        "[transitions]\n"
-        '"Backlog" = "In Progress"\n'
-        '"In Progress" = "Done"\n'
-        "\n"
         "[wip_limits]\n"
         '"Backlog" = inf\n'
         '"In Progress" = 1\n'
@@ -859,10 +839,6 @@ CONFIG_EXPEDITE = (
     'default_lane = "Unsorted"\n'
     'expedite_lane = "Expedite"\n'
     "\n"
-    "[transitions]\n"
-    'Backlog = "In Progress"\n'
-    '"In Progress" = "Done"\n'
-    "\n"
     "[wip_limits]\n"
     "Backlog = inf\n"
     '"In Progress" = 2\n'
@@ -958,10 +934,6 @@ def test_component_expedite_flow(
         'swimlanes = ["Bug", "Feature", "Expedite", "Unsorted"]\n'
         'default_lane = "Unsorted"\n'
         'expedite_lane = "Expedite"\n'
-        "\n"
-        "[transitions]\n"
-        '"Backlog" = "In Progress"\n'
-        '"In Progress" = "Done"\n'
         "\n"
         "[wip_limits]\n"
         '"Backlog" = inf\n'

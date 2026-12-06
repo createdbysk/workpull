@@ -9,21 +9,30 @@ environment exactly like any other backend's hooks.
 ## Setup
 
 Write `workpull.toml` at the target repository root, in
-the describe shape: `states` in workflow order,
-`[transitions]`, and `[wip_limits]` with one limit
-per state. To partition tickets into
+the describe shape: `states` in walk order and
+`[wip_limits]` with one limit per state. The first
+state is intake; the last state is the single
+terminal for all tickets. To partition tickets into
 swimlanes, add a global `swimlanes` list, an optional
 `default_lane` naming one declared lane, and a
 `[lane_limits]` table with one limit per lane. To
 declare an expedite class of service, add
 `expedite_lane` naming one declared lane, with limit
 1 in `[lane_limits]`; see `design/025-expedite.md`. The
-describe hook reads that file through the GitHub API
-and prints it. One adapter-only key is allowed: an
-optional `github_project` naming the number of a
-GitHub Project linked to the repository. The describe
-hook omits it from what it prints, because Workpull
-core knows nothing about GitHub Projects.
+To route different tickets through different states,
+declare named routes: a `[routes]` table mapping a
+route name to the ordered states its tickets pass
+through, each route starting at the first state and
+ending at the last, plus a `default_route` naming the
+route of a ticket that carries no route of its own.
+With no routes declared, every ticket's route is the
+states in order. The describe hook reads that file
+through the GitHub API and prints the describe shape
+rendered from it. Adapter-only keys are never
+printed, because Workpull core knows nothing about
+them: `routes`, `default_route`, and an optional
+`github_project` naming the number of a GitHub
+Project linked to the repository.
 
 Set the repository and credential in the environment
 the hooks inherit:
@@ -99,6 +108,22 @@ sees them.
   until the ticket is set-lane'd into a named lane.
   Claim and finish in the default lane stay
   allowed.
+- A route is a label named `workpull-route:` plus
+  the route name, mirroring the lane label. Adopt
+  keeps a route label naming a declared route,
+  refuses one naming an undeclared route, and
+  applies the default route's label when the issue
+  carries none; on a board with no routes declared
+  an issue carrying a route label is refused.
+  Adopt also refuses when the state the ticket
+  enters is not on its route. List-done offers
+  the finished, unclaimed tickets whose route's
+  next state is the named state, and system-move
+  validates the move against the route; a ticket
+  whose state label is off its route — a hand-edit
+  — is never offered and cannot move until the
+  operator repairs the label. Discard removes the
+  route label with the state and lane labels.
 - The expedite lane is a swimlane like any other,
   with limit 1, outside the lane-sum equality.
   Count excludes expedite-lane issues from the
@@ -114,8 +139,8 @@ sees them.
   ticket is in work at a time.
 - The adapter maps Workpull states onto GitHub's
   native states; Workpull core knows nothing about
-  them. A ticket that reaches a terminal state (no
-  outgoing transition) is closed as completed, and
+  them. A ticket that reaches the terminal state (the
+  last declared state) is closed as completed, and
   discard closes the issue as not planned, in the
   same write as the label and record changes.
   Adopting a closed issue places it in the

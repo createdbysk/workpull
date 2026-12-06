@@ -49,6 +49,7 @@ from typing import Any, NamedTuple, override
 
 STATE_LABEL_PREFIX = "workpull:"
 LANE_LABEL_PREFIX = "workpull-lane:"
+ROUTE_LABEL_PREFIX = "workpull-route:"
 RECORD_START = "<!-- workpull:record:start -->"
 RECORD_END = "<!-- workpull:record:end -->"
 TOP_SENTINEL = "WORKPULL_TOP"
@@ -509,6 +510,13 @@ def lane_of(issue: Issue) -> str | None:
     return None
 
 
+def route_of(issue: Issue) -> str | None:
+    for label in issue.labels:
+        if label.startswith(ROUTE_LABEL_PREFIX):
+            return label[len(ROUTE_LABEL_PREFIX) :]
+    return None
+
+
 def _config_view(store: GithubStore) -> dict[str, Any]:
     try:
         return tomllib.loads(store.read_config())
@@ -560,20 +568,95 @@ def _expedite_rank(
     return 0 if lane == expedite_lane else 1
 
 
-def _transitions(store: GithubStore) -> dict[str, str]:
-    raw = _config_view(store).get("transitions")
+def _states(store: GithubStore) -> tuple[str, ...]:
+    states = _config_view(store).get("states")
+    if not isinstance(states, list) or not states:
+        raise AdapterFailure("malformed workpull.toml")
+    if any(not isinstance(state, str) for state in states):
+        raise AdapterFailure("malformed workpull.toml")
+    return tuple(states)
+
+
+def _routes(store: GithubStore) -> dict[str, tuple[str, ...]]:
+    raw = _config_view(store).get("routes")
+    if raw is None:
+        return {}
     if not isinstance(raw, dict):
         raise AdapterFailure("malformed workpull.toml")
-    transitions: dict[str, str] = {}
-    for source, target in raw.items():
-        if not isinstance(source, str) or not isinstance(target, str):
+    states = _states(store)
+    routes: dict[str, tuple[str, ...]] = {}
+    for name, route in raw.items():
+        if not isinstance(route, list):
             raise AdapterFailure("malformed workpull.toml")
-        transitions[source] = target
-    return transitions
+        if any(not isinstance(state, str) for state in route):
+            raise AdapterFailure("malformed workpull.toml")
+        if (
+            not route
+            or len(set(route)) != len(route)
+            or any(state not in states for state in route)
+            or route[0] != states[0]
+            or route[-1] != states[-1]
+        ):
+            raise AdapterFailure("malformed workpull.toml")
+        routes[name] = tuple(route)
+    return routes
+
+
+def _default_route(store: GithubStore) -> str | None:
+    default_route = _config_view(store).get("default_route")
+    if default_route is None:
+        return None
+    if not isinstance(default_route, str):
+        raise AdapterFailure("malformed workpull.toml")
+    return default_route
+
+
+def _routing(
+    store: GithubStore,
+) -> tuple[dict[str, tuple[str, ...]], str | None]:
+    """The declared routes and the default route's name.
+
+    The default route is required when routes are
+    declared and must name one of them; a configuration
+    breaking that is malformed, loudly, rather than
+    stranding tickets silently.
+    """
+    routes = _routes(store)
+    default_route = _default_route(store)
+    if routes and default_route not in routes:
+        raise AdapterFailure("malformed workpull.toml")
+    return routes, default_route
+
+
+def _route_for(store: GithubStore, issue: Issue) -> tuple[str, ...] | None:
+    """The ticket's route, or None when its route label is undeclared.
+
+    With no routes declared every ticket's route is the
+    states in order. A route label naming no declared
+    route is a hand-edit: the ticket has no route until
+    the operator repairs the label.
+    """
+    routes, default_route = _routing(store)
+    if not routes:
+        return _states(store)
+    name = route_of(issue)
+    if name is None:
+        name = default_route
+    assert name is not None
+    return routes.get(name)
+
+
+def _next_state(route: tuple[str, ...], current: str) -> str | None:
+    if current not in route:
+        return None
+    index = route.index(current)
+    if index + 1 >= len(route):
+        return None
+    return route[index + 1]
 
 
 def _is_terminal(store: GithubStore, state: str) -> bool:
-    return state not in _transitions(store)
+    return state == _terminal_state(store)
 
 
 def _apply_project_status(store: GithubStore, ticket: str, state: str) -> None:
@@ -631,31 +714,11 @@ def _adopted(store: GithubStore) -> list[tuple[Issue, Record]]:
 
 
 def _first_state(store: GithubStore) -> str:
-    try:
-        view = tomllib.loads(store.read_config())
-    except tomllib.TOMLDecodeError as exc:
-        raise AdapterFailure("malformed workpull.toml") from exc
-    states = view.get("states")
-    if not isinstance(states, list) or not states:
-        raise AdapterFailure("malformed workpull.toml")
-    first = states[0]
-    if not isinstance(first, str):
-        raise AdapterFailure("malformed workpull.toml")
-    return first
+    return _states(store)[0]
 
 
 def _terminal_state(store: GithubStore) -> str:
-    try:
-        view = tomllib.loads(store.read_config())
-    except tomllib.TOMLDecodeError as exc:
-        raise AdapterFailure("malformed workpull.toml") from exc
-    states = view.get("states")
-    if not isinstance(states, list) or not states:
-        raise AdapterFailure("malformed workpull.toml")
-    last = states[-1]
-    if not isinstance(last, str):
-        raise AdapterFailure("malformed workpull.toml")
-    return last
+    return _states(store)[-1]
 
 
 def _token_hash(token: str) -> str:
@@ -718,23 +781,19 @@ def _toml_value(value: Any) -> str:
 def _render_describe(view: dict[str, Any]) -> str:
     known = {
         "states",
-        "transitions",
         "wip_limits",
         "swimlanes",
         "default_lane",
         "expedite_lane",
         "lane_limits",
     }
-    if not set(view) <= known | {"github_project"}:
+    # Adapter-private keys never reach core.
+    private = {"github_project", "routes", "default_route"}
+    if not set(view) <= known | private:
         raise AdapterFailure("malformed workpull.toml")
     states = view.get("states")
-    transitions = view.get("transitions")
     wip_limits = view.get("wip_limits")
-    if (
-        not isinstance(states, list)
-        or not isinstance(transitions, dict)
-        or not isinstance(wip_limits, dict)
-    ):
+    if not isinstance(states, list) or not isinstance(wip_limits, dict):
         raise AdapterFailure("malformed workpull.toml")
     lines = [f"states = {_toml_value(states)}"]
     if "swimlanes" in view:
@@ -743,10 +802,6 @@ def _render_describe(view: dict[str, Any]) -> str:
         lines.append(f"default_lane = {_toml_value(view['default_lane'])}")
     if "expedite_lane" in view:
         lines.append(f"expedite_lane = {_toml_value(view['expedite_lane'])}")
-    lines.append("")
-    lines.append("[transitions]")
-    for source, target in transitions.items():
-        lines.append(f"{json.dumps(source)} = {_toml_value(target)}")
     lines.append("")
     lines.append("[wip_limits]")
     for state, limit in wip_limits.items():
@@ -763,10 +818,9 @@ def _render_describe(view: dict[str, Any]) -> str:
 
 
 def describe_output(store: GithubStore) -> str:
-    view = _config_view(store)
-    if "github_project" not in view:
-        return store.read_config()
-    return _render_describe(view)
+    # Always rendered: the configuration holds
+    # adapter-private keys core must not see.
+    return _render_describe(_config_view(store))
 
 
 def _adopt_lane_label(store: GithubStore, issue: Issue, lane: str) -> str | None:
@@ -793,6 +847,33 @@ def _adopt_lane_label(store: GithubStore, issue: Issue, lane: str) -> str | None
     return LANE_LABEL_PREFIX + lane
 
 
+def _adopt_routing(
+    store: GithubStore, issue: Issue
+) -> tuple[str | None, tuple[str, ...]]:
+    """The route label adopt applies and the ticket's route.
+
+    A route label already on the issue naming a declared
+    route is kept; one naming an undeclared route is
+    refused, never guessed at. No label applies the
+    default route's label. On a routeless board an issue
+    carrying a route label is refused, as a lane label
+    is on a laneless board, and every ticket's route is
+    the states in order.
+    """
+    routes, default_route = _routing(store)
+    label_route = route_of(issue)
+    if not routes:
+        if label_route is not None:
+            raise AdapterFailure(f"ticket already carries a route: {issue.number}")
+        return None, _states(store)
+    if label_route is not None:
+        if label_route not in routes:
+            raise AdapterFailure(f"route is not declared: {label_route}")
+        return ROUTE_LABEL_PREFIX + label_route, routes[label_route]
+    assert default_route is not None
+    return ROUTE_LABEL_PREFIX + default_route, routes[default_route]
+
+
 def adopt_ticket(
     store: GithubStore, ticket: str, to_state: str | None, lane: str
 ) -> str:
@@ -815,6 +896,9 @@ def adopt_ticket(
         if label_state != target_state:
             raise AdapterFailure(f"ticket is not in progress in: {to_state}")
     lane_label = _adopt_lane_label(store, issue, lane)
+    route_label, route = _adopt_routing(store, issue)
+    if target_state not in route:
+        raise AdapterFailure(f"route does not pass through: {target_state}")
     adopted = _adopted(store)
     keys = [record.key for _, record in adopted]
     key = key_between(max(keys) if keys else None, None)
@@ -825,6 +909,8 @@ def adopt_ticket(
     )
     if lane_label is not None and lane_label not in labels:
         labels = labels + (lane_label,)
+    if route_label is not None and route_label not in labels:
+        labels = labels + (route_label,)
     terminal = _is_terminal(store, target_state)
     closing = terminal and issue.state != "closed"
     native_state = "closed" if closing else issue.state
@@ -1006,6 +1092,7 @@ def discard_ticket(store: GithubStore, ticket: str, token: str) -> str:
                 for label in issue.labels
                 if not label.startswith(STATE_LABEL_PREFIX)
                 and not label.startswith(LANE_LABEL_PREFIX)
+                and not label.startswith(ROUTE_LABEL_PREFIX)
             ),
             state="closed",
             state_reason="not_planned",
@@ -1078,11 +1165,20 @@ def get_state(store: GithubStore, ticket: str) -> str:
 
 
 def list_done(store: GithubStore, state: str) -> tuple[str, ...]:
-    done = [
-        (issue, record)
-        for issue, record in _adopted(store)
-        if state_of(issue) == state and record.finished and record.token_hash is None
-    ]
+    # Candidates to pull into the named state: adopted,
+    # finished, unclaimed tickets whose route's next
+    # state after their current state is the named
+    # state. A ticket off its route is never offered.
+    done: list[tuple[Issue, Record]] = []
+    for issue, record in _adopted(store):
+        if not record.finished or record.token_hash is not None:
+            continue
+        current = state_of(issue)
+        route = _route_for(store, issue)
+        if current is None or route is None:
+            continue
+        if _next_state(route, current) == state:
+            done.append((issue, record))
     expedite_lane = _expedite_lane(store)
     default_lane = _default_lane(store)
     done.sort(key=lambda pair: pair[1].key)
@@ -1096,10 +1192,14 @@ def system_move(store: GithubStore, ticket: str, to_state: str) -> str:
     if not record.finished or record.token_hash is not None:
         raise AdapterFailure(f"ticket is not done and unclaimed: {ticket}")
     current_state = state_of(issue)
-    transitions = _transitions(store)
-    if current_state is None or transitions.get(current_state) != to_state:
+    route = _route_for(store, issue)
+    if (
+        current_state is None
+        or route is None
+        or _next_state(route, current_state) != to_state
+    ):
         raise AdapterFailure(f"ticket cannot move to: {to_state}")
-    terminal = to_state not in transitions
+    terminal = to_state == _terminal_state(store)
     closing = terminal and issue.state != "closed"
     _apply_project_status(store, ticket, to_state)
     labels = tuple(

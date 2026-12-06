@@ -3,12 +3,6 @@ swimlanes = ["Expedite", "Fixed date", "Standard", "Intangible", "Unassigned"]
 default_lane = "Unassigned"
 expedite_lane = "Expedite"
 
-[transitions]
-Options = "Backlog"
-Backlog = "In Progress"
-"In Progress" = "Review"
-Review = "Done"
-
 [wip_limits]
 Options = inf
 Backlog = 5

@@ -4,6 +4,19 @@ Superseded in part by `design/024-github-native-states.md`:
 the adapter now closes issues on terminal entry and on
 discard, and sets a Projects status on In Progress entry.
 
+Superseded in part by `design/025-expedite.md`:
+count excludes expedite-lane issues from the state
+total, and claim and list-done order expedite
+tickets first.
+
+Superseded in part by
+`design/026-backend-decided-routing.md`: the
+configuration loses `[transitions]` and gains
+adapter-private routes; list-done answers
+candidates for a state from the ticket's route;
+the describe hook always renders instead of
+passing the file through.
+
 Status: complete draft. The state model, the
 per-ticket storage, and the claim token's stored
 form are decided (Satish, 2026-11-15). Everything
@@ -48,10 +61,12 @@ against.
 - `DESCRIBE_HOOK` — no context. Prints the describe
   TOML: `states`, `[transitions]`, `[wip_limits]`
   with exactly `work` and `wait` per state.
-- `ADOPT_HOOK` — `WORKPULL_TICKET`, and on an
-  in-progress adoption `WORKPULL_TO_STATE` naming
-  the matching state (design 021). Prints the
-  ticket id.
+- `ADOPT_HOOK` — `WORKPULL_TICKET` and
+  `WORKPULL_LANE` (the lane the operator names,
+  or `WORKPULL_NO_LANE` on a board without
+  swimlanes), and on an in-progress adoption
+  `WORKPULL_TO_STATE` naming the matching state
+  (design 021). Prints the ticket id.
 - `PRIORITIZE_HOOK` — `WORKPULL_TICKET`,
   `WORKPULL_AFTER` (a ticket id, or the sentinel
   `WORKPULL_TOP`). Prints the ticket id.
@@ -244,11 +259,15 @@ implementation of the backend side.
   Workpull: it assigns the state Workpull names —
   the first state in the describe list, or the
   matching state for an issue already in progress
-  (design 021) — and an initial priority key after
-  the maximum key among the tickets currently
-  adopted, so adoption order among live tickets is
-  priority order until a prioritize move changes
-  it.
+  (design 021) — records the issue in the lane
+  Workpull names (`WORKPULL_LANE`, applied as the
+  lane label on a board that declares swimlanes;
+  an issue already carrying a different lane
+  label is refused), and assigns an initial
+  priority key after the maximum key among the
+  tickets currently adopted, so adoption order
+  among live tickets is priority order until a
+  prioritize move changes it.
 - Discard removes a ticket's record (see the
   per-ticket record section), so a discarded
   ticket's key value may later be assigned again
