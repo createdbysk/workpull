@@ -63,6 +63,10 @@ class FakeGithubStore(backend.GithubStore):
         return [issue for issue in self._issues.values() if issue.state == "open"]
 
     @override
+    def list_closed_issues(self) -> list[backend.Issue]:
+        return [issue for issue in self._issues.values() if issue.state == "closed"]
+
+    @override
     def update_issue(self, issue: backend.Issue) -> None:
         self._issues[issue.number] = issue
 
@@ -324,6 +328,30 @@ def test_adopt_second_ticket_gets_key_after_first() -> None:
     assert record_of(store, "2").key == "75"
 
 
+def test_adopt_after_a_ticket_closes_does_not_reuse_its_key() -> None:
+    # GIVEN
+    store = make_store(["1", "2", "3", "4", "5", "6"])
+    for number in ["1", "2", "3", "4", "5"]:
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
+    closed = store.get_issue("5")
+    assert closed is not None
+    store.update_issue(
+        backend.Issue(
+            number=closed.number,
+            body=closed.body,
+            labels=closed.labels,
+            state="closed",
+            state_reason="completed",
+        )
+    )
+    # WHEN
+    backend.adopt_ticket(store, "6", None, "WORKPULL_NO_LANE")
+    # THEN
+    keys = [record_of(store, number).key for number in ["1", "2", "3", "4", "5", "6"]]
+    assert keys == ["5", "75", "875", "9375", "96875", "984375"]
+    assert len(set(keys)) == len(keys)
+
+
 def test_adopt_many_tickets_rebalances_keys_that_grow_too_long() -> None:
     # GIVEN
     numbers = [str(index + 1) for index in range(60)]
@@ -337,6 +365,40 @@ def test_adopt_many_tickets_rebalances_keys_that_grow_too_long() -> None:
     assert max(len(key) for key in keys) <= 24
     assert len(set(keys)) == len(numbers)
     assert claimed == numbers
+
+
+def test_adopt_rebalance_does_not_reuse_a_closed_ticket_key() -> None:
+    # GIVEN
+    numbers = [str(index + 1) for index in range(25)]
+    store = make_store(numbers + ["26"])
+    for number in numbers[:24]:
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
+    closed = store.get_issue("26")
+    assert closed is not None
+    store.update_issue(
+        backend.Issue(
+            number=closed.number,
+            body=(
+                "Body of 26\n"
+                "\n"
+                "<!-- workpull:record:start -->\n"
+                "```toml\n"
+                'key = "03"\n'
+                "finished = true\n"
+                "```\n"
+                "<!-- workpull:record:end -->\n"
+            ),
+            labels=("workpull:Done",),
+            state="closed",
+            state_reason="completed",
+        )
+    )
+    # WHEN
+    backend.adopt_ticket(store, "25", None, "WORKPULL_NO_LANE")
+    # THEN
+    keys = [record_of(store, number).key for number in numbers + ["26"]]
+    assert max(len(key) for key in keys) <= 24
+    assert len(set(keys)) == len(keys)
 
 
 def test_adopt_rebalance_preserves_claims_and_finished_states() -> None:
@@ -1464,6 +1526,40 @@ def test_prioritize_after_last_ticket_goes_last() -> None:
     assert claim.ticket == "2"
 
 
+def test_prioritize_after_anchor_does_not_reuse_a_closed_ticket_key() -> None:
+    # GIVEN
+    store = make_store(["1", "2", "3", "4"])
+    for number in ("1", "2", "3"):
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
+    closed = store.get_issue("4")
+    assert closed is not None
+    store.update_issue(
+        backend.Issue(
+            number=closed.number,
+            body=(
+                "Body of 4\n"
+                "\n"
+                "<!-- workpull:record:start -->\n"
+                "```toml\n"
+                'key = "625"\n'
+                "finished = true\n"
+                "```\n"
+                "<!-- workpull:record:end -->\n"
+            ),
+            labels=("workpull:Done",),
+            state="closed",
+            state_reason="completed",
+        )
+    )
+    # WHEN
+    moved = backend.prioritize_ticket(store, "3", "1")
+    # THEN
+    assert moved == "3"
+    keys = [record_of(store, number).key for number in ["1", "2", "3", "4"]]
+    assert keys == ["5", "75", "5625", "625"]
+    assert len(set(keys)) == len(keys)
+
+
 def test_prioritize_preserves_claims_and_finished_states() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])
@@ -1534,6 +1630,60 @@ def test_prioritize_rebalances_keys_that_grow_too_long() -> None:
     assert max(len(key) for key in keys) <= 24
     assert len(set(keys)) == 2
     assert claim.ticket == last_moved
+
+
+def test_prioritize_rebalance_does_not_reuse_a_closed_ticket_key() -> None:
+    # GIVEN
+    store = make_store(["1", "2", "3"])
+    for number, key in (("1", "0" * 23 + "1"), ("2", "5")):
+        issue = store.get_issue(number)
+        assert issue is not None
+        store.update_issue(
+            backend.Issue(
+                number=issue.number,
+                body=(
+                    f"Body of {number}\n"
+                    "\n"
+                    "<!-- workpull:record:start -->\n"
+                    "```toml\n"
+                    f'key = "{key}"\n'
+                    "```\n"
+                    "<!-- workpull:record:end -->\n"
+                ),
+                labels=("workpull:Backlog",),
+                state="open",
+                state_reason=None,
+            )
+        )
+    closed = store.get_issue("3")
+    assert closed is not None
+    store.update_issue(
+        backend.Issue(
+            number=closed.number,
+            body=(
+                "Body of 3\n"
+                "\n"
+                "<!-- workpull:record:start -->\n"
+                "```toml\n"
+                'key = "3"\n'
+                "finished = true\n"
+                "```\n"
+                "<!-- workpull:record:end -->\n"
+            ),
+            labels=("workpull:Done",),
+            state="closed",
+            state_reason="completed",
+        )
+    )
+    # WHEN
+    moved = backend.prioritize_ticket(store, "2", backend.TOP_SENTINEL)
+    # THEN
+    assert moved == "2"
+    keys = [record_of(store, number).key for number in ("1", "2", "3")]
+    assert max(len(key) for key in keys) <= 24
+    assert len(set(keys)) == 3
+    assert record_of(store, "2").key == "2"
+    assert record_of(store, "1").key == "4"
 
 
 def test_prioritize_rebalance_preserves_claims_and_finished_states() -> None:
@@ -1781,6 +1931,36 @@ def test_http_list_issues_paginates_with_open_state_filter() -> None:
     store, transport = make_http_store(handler)
     # WHEN
     issues = store.list_issues()
+    # THEN
+    assert [issue.number for issue in issues] == [
+        str(number) for number in range(1, 103)
+    ]
+    assert len(transport.requests) == 2
+    pages = [
+        urllib.parse.parse_qs(urllib.parse.urlparse(request.full_url).query)["page"]
+        for request in transport.requests
+    ]
+    assert pages == [["1"], ["2"]]
+
+
+def test_http_list_closed_issues_paginates_with_closed_state_filter() -> None:
+    # GIVEN
+    def handler(request: urllib.request.Request) -> bytes:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(request.full_url).query)
+        assert query["state"] == ["closed"]
+        assert query["per_page"] == ["100"]
+        page = int(query["page"][0])
+        numbers = range(1, 101) if page == 1 else range(101, 103)
+        return json.dumps(
+            [
+                {"number": number, "body": f"Body of {number}", "labels": []}
+                for number in numbers
+            ]
+        ).encode()
+
+    store, transport = make_http_store(handler)
+    # WHEN
+    issues = store.list_closed_issues()
     # THEN
     assert [issue.number for issue in issues] == [
         str(number) for number in range(1, 103)
@@ -2096,6 +2276,35 @@ def test_file_store_list_issues_excludes_closed_issues(
     assert [issue.number for issue in listed] == ["1"]
     assert fetched is not None
     assert fetched.state == "closed"
+
+
+def test_file_store_list_closed_issues_excludes_open_issues(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN
+    with isolated_filesystem():
+        Path("github_state.json").write_text(
+            json.dumps(
+                {
+                    "config": CONFIG,
+                    "issues": [
+                        {"number": "1", "body": "Body of 1", "labels": []},
+                        {
+                            "number": "2",
+                            "body": "Body of 2",
+                            "labels": [],
+                            "state": "closed",
+                            "state_reason": "completed",
+                        },
+                    ],
+                }
+            )
+        )
+        store = backend.FileGithubStore(Path("github_state.json"))
+        # WHEN
+        listed = store.list_closed_issues()
+    # THEN
+    assert [issue.number for issue in listed] == ["2"]
 
 
 def test_file_store_set_project_status_persists_status(

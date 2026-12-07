@@ -134,6 +134,9 @@ class GithubStore:
     def list_issues(self) -> list[Issue]:
         raise NotImplementedError
 
+    def list_closed_issues(self) -> list[Issue]:
+        raise NotImplementedError
+
     def update_issue(self, issue: Issue) -> None:
         raise NotImplementedError
 
@@ -235,6 +238,10 @@ class FileGithubStore(GithubStore):
         return [issue for issue in self._all_issues() if issue.state == "open"]
 
     @override
+    def list_closed_issues(self) -> list[Issue]:
+        return [issue for issue in self._all_issues() if issue.state == "closed"]
+
+    @override
     def update_issue(self, issue: Issue) -> None:
         data = self._load()
         raw = data.get("issues")
@@ -320,12 +327,19 @@ class HttpGithubStore(GithubStore):
 
     @override
     def list_issues(self) -> list[Issue]:
+        return self._list_issues_in_state("open")
+
+    @override
+    def list_closed_issues(self) -> list[Issue]:
+        return self._list_issues_in_state("closed")
+
+    def _list_issues_in_state(self, state: str) -> list[Issue]:
         issues: list[Issue] = []
         page = 1
         while True:
             payload = self._request(
                 "GET",
-                f"/repos/{self._repo}/issues?state=open&per_page=100&page={page}",
+                f"/repos/{self._repo}/issues?state={state}&per_page=100&page={page}",
                 None,
             )
             if not isinstance(payload, list):
@@ -687,6 +701,15 @@ def key_between(low_key: str | None, high_key: str | None) -> str:
     return _fraction_to_key((low + high) / 2)
 
 
+def _key_between_free(
+    low_key: str | None, high_key: str | None, taken: set[str]
+) -> str:
+    candidate = key_between(low_key, high_key)
+    while candidate in taken:
+        candidate = key_between(low_key, candidate)
+    return candidate
+
+
 def _require_issue(store: GithubStore, ticket: str) -> Issue:
     issue = store.get_issue(ticket)
     if issue is None:
@@ -711,6 +734,22 @@ def _adopted(store: GithubStore) -> list[tuple[Issue, Record]]:
             continue
         adopted.append((issue, record))
     return adopted
+
+
+def _closed_adopted(store: GithubStore) -> list[tuple[Issue, Record]]:
+    closed: list[tuple[Issue, Record]] = []
+    for issue in store.list_closed_issues():
+        if state_of(issue) is None:
+            continue
+        record = parse_record(issue.body)
+        if record is None:
+            continue
+        closed.append((issue, record))
+    return closed
+
+
+def _adopted_including_closed(store: GithubStore) -> list[tuple[Issue, Record]]:
+    return _adopted(store) + _closed_adopted(store)
 
 
 def _first_state(store: GithubStore) -> str:
@@ -900,7 +939,7 @@ def adopt_ticket(
     if target_state not in route:
         raise AdapterFailure(f"route does not pass through: {target_state}")
     adopted = _adopted(store)
-    keys = [record.key for _, record in adopted]
+    keys = [record.key for _, record in _adopted_including_closed(store)]
     key = key_between(max(keys) if keys else None, None)
     record = Record(key=key, finished=False, token_hash=None)
     target_label = STATE_LABEL_PREFIX + target_state
@@ -918,9 +957,11 @@ def adopt_ticket(
     _apply_project_status(store, ticket, target_state)
     if len(key) > MAX_KEY_LENGTH:
         ordered = sorted(adopted, key=lambda pair: pair[1].key) + [(issue, record)]
-        for (target, target_record), spread_key in zip(
-            ordered, _spread_keys(len(ordered)), strict=True
-        ):
+        spread = _spread_keys_avoiding(
+            len(ordered),
+            {record.key for _, record in _closed_adopted(store)},
+        )
+        for (target, target_record), spread_key in zip(ordered, spread, strict=True):
             spread_record = Record(
                 key=spread_key,
                 finished=target_record.finished,
@@ -960,6 +1001,12 @@ def _spread_keys(count: int) -> list[str]:
     ]
 
 
+def _spread_keys_avoiding(count: int, taken: set[str]) -> list[str]:
+    spread = _spread_keys(count + len(taken))
+    free = [key for key in spread if key not in taken]
+    return free[:count]
+
+
 def prioritize_ticket(store: GithubStore, ticket: str, after: str) -> str:
     issue = _require_issue(store, ticket)
     _require_record(issue)
@@ -967,9 +1014,14 @@ def prioritize_ticket(store: GithubStore, ticket: str, after: str) -> str:
         (other, record) for other, record in _adopted(store) if other.number != ticket
     ]
     others.sort(key=lambda pair: pair[1].key)
+    taken = {
+        record.key
+        for other, record in _adopted_including_closed(store)
+        if other.number != ticket
+    }
     if after == TOP_SENTINEL:
         position = 0
-        new_key = key_between(None, others[0][1].key if others else None)
+        new_key = _key_between_free(None, others[0][1].key if others else None, taken)
     else:
         if after == ticket:
             raise AdapterFailure("a ticket cannot move after itself")
@@ -982,14 +1034,16 @@ def prioritize_ticket(store: GithubStore, ticket: str, after: str) -> str:
         next_key = (
             others[anchor_index + 1][1].key if anchor_index + 1 < len(others) else None
         )
-        new_key = key_between(others[anchor_index][1].key, next_key)
+        new_key = _key_between_free(others[anchor_index][1].key, next_key, taken)
     if len(new_key) > MAX_KEY_LENGTH:
         ordered = (
             others[:position] + [(issue, _require_record(issue))] + others[position:]
         )
-        for (target, record), spread_key in zip(
-            ordered, _spread_keys(len(ordered)), strict=True
-        ):
+        spread = _spread_keys_avoiding(
+            len(ordered),
+            {record.key for _, record in _closed_adopted(store)},
+        )
+        for (target, record), spread_key in zip(ordered, spread, strict=True):
             _save_record(
                 store,
                 target,
