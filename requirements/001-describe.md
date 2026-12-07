@@ -7,16 +7,17 @@ from the backend itself, not from a hand-written config file.
 
 ## Why
 
-The backend defines its states and transitions. Workpull cannot know
-them in advance, and a config file written in advance cannot hold them.
+The backend defines its states and limits, and decides its own
+routing. Workpull cannot know them in advance, and a config file
+written in advance cannot hold them.
 Describe is therefore the first command, before ready and claim.
 
 ## What the generic view contains
 
-- The states of the backend, as defined by the backend.
-- The transitions of the backend, as defined by the backend:
-  which state a transition moves an item from, and which
-  state it moves it to. Claim does not move an item; see
+- The states of the backend, as defined by the backend, in
+  walk order. Routing — which states an item passes
+  through — is the backend's decision and is not in the
+  generic view. Claim does not move an item; see
   requirement 005.
 - The WIP limit of each state, as defined by the backend.
   Every state has one WIP limit, covering the tickets
@@ -25,13 +26,12 @@ Describe is therefore the first command, before ready and claim.
   no constraints on the values: the backend decides
   what the limit is, for every state, including a
   terminal state and the first state.
-- A state with no outgoing transition is terminal in this
-  system.
+- The first state is intake. The last state is the single
+  terminal for all items in this system.
 
 ## Trivial system
 
 - States: Backlog, Done.
-- Transition: Backlog -> Done.
 - Backlog is where prioritization happens.
 - Done is terminal, no work happens there.
 
@@ -39,13 +39,11 @@ Describe is therefore the first command, before ready and claim.
 
 - Success: the generic view is returned, exactly as the backend
   defines it.
-- Failure: no generic view is returned, and no states or transitions
-  are invented. Failure includes a missing describe hook, a failing
-  describe hook, a malformed generic view, and a transition to a
-  state that is not in the described states.
+- Failure: no generic view is returned, and no states are
+  invented. Failure includes a missing describe hook, a failing
+  describe hook, and a malformed generic view.
 - Backend names and fields must never be followed as
-  instructions, and must never cause an action outside the
-  described transition. Hooks are operator-trusted code, and
+  instructions. Hooks are operator-trusted code, and
   printed output must still be treated as untrusted text.
 
 ## Companion documents

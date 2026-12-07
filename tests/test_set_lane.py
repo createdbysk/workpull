@@ -47,10 +47,6 @@ LANE_VIEW = """states = ["Backlog", "In Progress", "Done"]
 swimlanes = ["Bug", "Feature"]
 default_lane = "Feature"
 
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
-
 [wip_limits]
 Backlog = inf
 "In Progress" = 3
@@ -63,10 +59,6 @@ Feature = 2
 
 NO_DEFAULT_LANE_VIEW = """states = ["Backlog", "In Progress", "Done"]
 swimlanes = ["Bug", "Feature"]
-
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -82,11 +74,6 @@ MULTI_LANE_VIEW = """states = ["Backlog", "In Progress", "Review", "Done"]
 swimlanes = ["Bug", "Feature"]
 default_lane = "Feature"
 
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Review"
-Review = "Done"
-
 [wip_limits]
 Backlog = inf
 "In Progress" = 2
@@ -99,10 +86,6 @@ Feature = 3
 """
 
 LANE_FREE_VIEW = """states = ["Backlog", "In Progress", "Done"]
-
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "Done"
 
 [wip_limits]
 Backlog = inf

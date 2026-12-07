@@ -4,6 +4,12 @@ Superseded in part by `design/023-three-substate-model.md`:
 the wait-state mechanics below are replaced by the
 three-substate model; the pull principle stands.
 
+Superseded in part by
+`design/026-backend-decided-routing.md`: a state
+pulls the candidates the backend offers for it,
+which may come from any state on their route, not
+only the state before it.
+
 ## Requirement
 
 Work is pulled by a state, not by a worker. A state pulls
