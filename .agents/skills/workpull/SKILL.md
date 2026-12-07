@@ -28,6 +28,13 @@ routing. Do not assume them.
   finished work into open slots, downstream first,
   until every state is at its WIP limit or the backend
   offers no more candidates for it. It claims nothing.
+- Different tickets may follow different paths
+  through the states. Routing is the backend's
+  decision: a ticket stops at the states its route
+  names and passes by the ones it does not. A
+  bypassed state never sees the ticket — never
+  counted there, never claimed there, never
+  offered to its pull.
 - Work closer to done gets attention before work farther
   from done, even if the farther work had the higher
   original priority. Within a column, priority is top to
@@ -55,6 +62,81 @@ routing. Do not assume them.
      to this file.
    - Run `DESCRIBE_HOOK="python plugins/github/describe.py"
      workpull describe`.
+5. If different tickets follow different paths, the
+   backend routes them.
+   - On the GitHub adapter, declare named routes in
+     `workpull.toml`:
+
+     ```toml
+     default_route = "needs-satish"
+
+     [routes]
+     needs-satish = ["Options", "Backlog", "Satish", "Review", "Done"]
+     bypass = ["Options", "Backlog", "Review", "Done"]
+     ```
+
+   - A route is an ordered list of declared states,
+     each at most once, starting at the first state
+     and ending at the last. `default_route` is
+     required when routes are declared.
+   - A ticket's route is the `workpull-route:<name>`
+     label. Adopt keeps a label naming a declared
+     route, refuses one naming an undeclared route,
+     and applies the default route's label when the
+     issue carries none. Adopt also refuses when the
+     state the ticket enters is not on its route.
+   - With no routes declared, every ticket's route
+     is the states in order. On a board with no
+     routes declared, adopt refuses an issue
+     carrying a `workpull-route:` label.
+   - If you need the routing contract, read
+     `../../design/026-backend-decided-routing.md`,
+     then stop and return to this file.
+6. If lanes need dedicated capacity in each column,
+   declare slices and slack.
+   - In `workpull.toml`, replace `[lane_limits]` with
+     one `[lane_capacities."State"]` table per working
+     state and a `[slack]` table:
+
+     ```toml
+     [lane_capacities."In Progress"]
+     Bug = 1
+     Feature = 1
+
+     [slack]
+     "In Progress" = 1
+     ```
+
+   - The slices in a working state sum to that state's
+     WIP limit — the limit is the dedicated WIP. Slack
+     sits on top of the limit: excess capacity any lane
+     past its slice may borrow from. A state's hard cap
+     is its limit plus its slack. Slack is not a lane;
+     nothing sits in it.
+   - `lane_capacities` and `slack` go together: slack
+     is required when slices are declared, rejected
+     without them. `lane_limits` and
+     `lane_capacities` must not both be declared.
+     Slices name exactly the non-expedite lanes,
+     including the default lane, normally zero; the
+     expedite lane has no slice, and its tickets
+     consume no slice and no slack.
+   - Adopt in progress and set-lane into a working
+     state need the lane's own slice room or unused
+     slack, for a non-expedite lane. The expedite
+     lane has no slice: it needs its total below 1.
+     Pull into a working state needs the same,
+     including a move within the working states.
+   - `count` reports `slack_borrowed` for working
+     states, zero included: the seats currently
+     borrowed from slack. Watch it over time to tune
+     the reservation — chronic borrowing means an
+     undersized slice, untouched slack means
+     oversized. Slack 0 is strict dedication: no
+     borrowing.
+   - If you need the capacities contract, read
+     `../../design/027-dedicated-lane-capacity.md`,
+     then stop and return to this file.
 
 ## Progressive discovery
 
