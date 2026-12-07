@@ -28,6 +28,13 @@ routing. Do not assume them.
   finished work into open slots, downstream first,
   until every state is at its WIP limit or the backend
   offers no more candidates for it. It claims nothing.
+- Different tickets may follow different paths
+  through the states. Routing is the backend's
+  decision: a ticket stops at the states its route
+  names and passes by the ones it does not. A
+  bypassed state never sees the ticket — never
+  counted there, never claimed there, never
+  offered to its pull.
 - Work closer to done gets attention before work farther
   from done, even if the farther work had the higher
   original priority. Within a column, priority is top to
@@ -55,6 +62,36 @@ routing. Do not assume them.
      to this file.
    - Run `DESCRIBE_HOOK="python plugins/github/describe.py"
      workpull describe`.
+5. If different tickets follow different paths, the
+   backend routes them.
+   - On the GitHub adapter, declare named routes in
+     `workpull.toml`:
+
+     ```toml
+     default_route = "needs-satish"
+
+     [routes]
+     needs-satish = ["Options", "Backlog", "Satish", "Review", "Done"]
+     bypass = ["Options", "Backlog", "Review", "Done"]
+     ```
+
+   - A route is an ordered list of declared states,
+     each at most once, starting at the first state
+     and ending at the last. `default_route` is
+     required when routes are declared.
+   - A ticket's route is the `workpull-route:<name>`
+     label. Adopt keeps a label naming a declared
+     route, refuses one naming an undeclared route,
+     and applies the default route's label when the
+     issue carries none. Adopt also refuses when the
+     state the ticket enters is not on its route.
+   - With no routes declared, every ticket's route
+     is the states in order. On a board with no
+     routes declared, adopt refuses an issue
+     carrying a `workpull-route:` label.
+   - If you need the routing contract, read
+     `../../design/026-backend-decided-routing.md`,
+     then stop and return to this file.
 
 ## Progressive discovery
 
