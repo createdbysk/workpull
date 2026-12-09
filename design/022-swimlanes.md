@@ -4,6 +4,12 @@ Superseded in part by `design/023-three-substate-model.md`:
 lane limits are one number, and lane totals count
 tickets in working states across sub-states.
 
+Superseded in part by `design/025-expedite.md`:
+set-lane's capacity check gains the de-escalation
+state-limit refusal — set-lane out of the expedite
+lane into an ordinary lane is refused in a working
+state at its limit.
+
 ## What a swimlane is
 
 - A swimlane is a named partition of tickets, declared

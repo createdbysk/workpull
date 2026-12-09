@@ -1054,7 +1054,21 @@ def set_lane(ticket: str, lane: str, token: str, run_hook_fn: RunHook) -> None:
             )
             raise click.exceptions.Exit(2)
         if current_state in _working_states(view):
-            totals = _lane_totals(view, {}, run_hook_fn)
+            counts = _fetch_counts(current_state, view, run_hook_fn)
+            # The state count excludes expedite tickets
+            # (design 025), so de-escalating out of the
+            # expedite lane raises the counted WIP by one
+            # and needs room under the state limit, not
+            # only room in the target lane.
+            if current_lane == view.get("expedite_lane") and not (
+                counts.count < view["wip_limits"][current_state]
+            ):
+                click.echo(
+                    f"set-lane refused: {current_state!r} is at its limit",
+                    err=True,
+                )
+                raise click.exceptions.Exit(2)
+            totals = _lane_totals(view, {current_state: counts}, run_hook_fn)
             if not totals[lane] < view["lane_limits"][lane]:
                 click.echo(
                     f"set-lane refused: lane {lane!r} is at its limit",
