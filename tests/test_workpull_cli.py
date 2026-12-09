@@ -28,7 +28,7 @@ def test_top_level_help_lists_commands(
         "exit_code": 0,
         "help_text": normalize_help("""Usage: cli [OPTIONS] COMMAND [ARGS]...
 
-            Workpull: describe a backend's states and transitions.
+            Workpull: describe a backend's states and limits.
 
             Composition root: this is where the real run_hook is wired in. A caller that
             already supplied a run_hook, in ctx.obj, keeps it, so tests can inject a
@@ -40,10 +40,11 @@ def test_top_level_help_lists_commands(
 
             Commands:
               adopt         Adopt a ticket.
+              board         Render the board as a static HTML page.
               claim-ticket  Claim a single ticket in a state.
               continue      Continue work on a ticket.
               count         Count tickets in a state.
-              describe      Describe a backend's states and transitions.
+              describe      Describe a backend's states and limits.
               discard       Discard a ticket.
               finish        Finish work on a ticket.
               get-state     Get a ticket's current state.

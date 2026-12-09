@@ -122,6 +122,12 @@ class StateCount(NamedTuple):
     lanes: tuple[LaneCount, ...]
 
 
+class StateTicket(NamedTuple):
+    ticket: str
+    substate: str
+    lane: str | None
+
+
 class GithubStore:
     """The GitHub layer the adapter operations read and write."""
 
@@ -1240,6 +1246,58 @@ def list_done(store: GithubStore, state: str) -> tuple[str, ...]:
     return tuple(issue.number for issue, _ in done)
 
 
+def list_state(store: GithubStore, state: str) -> tuple[StateTicket, ...]:
+    # The adopted tickets in the named state, grouped
+    # by sub-state in wait, in work, done order. Within
+    # a sub-state, expedite first, then priority key,
+    # as list-done orders its answer. Sub-state derives
+    # from the record: finished means done, otherwise a
+    # stored token hash means in work, otherwise wait.
+    # A finished ticket that is also claimed renders as
+    # done; the claim is a lock on it, not a sub-state
+    # of its own. Lane is the lane label, or the default
+    # lane when the issue carries none, as count does;
+    # a board with no swimlanes reports no lane. Closed
+    # tickets are invisible here, as they are to count
+    # and list-done: the open-issues listing never sees
+    # them again.
+    swimlanes = _swimlanes(store)
+    default_lane = _default_lane(store)
+    expedite_lane = _expedite_lane(store)
+    groups: dict[str, list[tuple[Issue, Record]]] = {
+        "wait": [],
+        "in_work": [],
+        "done": [],
+    }
+    for issue, record in _adopted(store):
+        if state_of(issue) != state:
+            continue
+        if record.finished:
+            groups["done"].append((issue, record))
+        elif record.token_hash is not None:
+            groups["in_work"].append((issue, record))
+        else:
+            groups["wait"].append((issue, record))
+    listed: list[StateTicket] = []
+    for substate in ("wait", "in_work", "done"):
+        group = groups[substate]
+        group.sort(key=lambda pair: pair[1].key)
+        group.sort(
+            key=lambda pair: _expedite_rank(expedite_lane, default_lane, pair[0])
+        )
+        for issue, _record in group:
+            lane = lane_of(issue)
+            if lane is None:
+                if swimlanes:
+                    lane = default_lane
+                    if lane is None:
+                        raise AdapterFailure(f"ticket reports no lane: {issue.number}")
+            listed.append(
+                StateTicket(ticket=issue.number, substate=substate, lane=lane)
+            )
+    return tuple(listed)
+
+
 def system_move(store: GithubStore, ticket: str, to_state: str) -> str:
     issue = _require_issue(store, ticket)
     record = _require_record(issue)
@@ -1400,6 +1458,25 @@ def run_list_done(env: Mapping[str, str]) -> tuple[int, str]:
         tickets = list_done(store_from_env(env), state)
         names = ", ".join(f'"{ticket}"' for ticket in tickets)
         return (0, f"tickets = [{names}]\n")
+    except AdapterFailure:
+        return (1, "")
+
+
+def run_list_state(env: Mapping[str, str]) -> tuple[int, str]:
+    try:
+        state = _require_env(env, "WORKPULL_STATE")
+        tickets = list_state(store_from_env(env), state)
+        if not tickets:
+            return (0, "tickets = []\n")
+        lines = []
+        for ticket in tickets:
+            lines.append("[[tickets]]")
+            lines.append(f'id = "{ticket.ticket}"')
+            lines.append(f'substate = "{ticket.substate}"')
+            if ticket.lane is not None:
+                lines.append(f'lane = "{ticket.lane}"')
+        output = "".join(line + "\n" for line in lines)
+        return (0, output)
     except AdapterFailure:
         return (1, "")
 

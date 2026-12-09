@@ -4,6 +4,11 @@ Superseded in part by `design/023-three-substate-model.md`:
 adopt lands in wait, and the capacity gate compares
 the single limit.
 
+Superseded in part by issue #36: adopt takes a
+required lane argument, and the hook interface
+carries `WORKPULL_LANE` naming the lane the ticket
+enters in.
+
 ## Command
 
 - `adopt <ticket>`

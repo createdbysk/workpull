@@ -67,6 +67,7 @@ and `<path>` with this directory's path:
 - `COUNT_HOOK="<python> <path>/count.py"`
 - `GET_STATE_HOOK="<python> <path>/get_state.py"`
 - `LIST_DONE_HOOK="<python> <path>/list_done.py"`
+- `LIST_STATE_HOOK="<python> <path>/list_state.py"`
 - `SYSTEM_MOVE_HOOK="<python> <path>/system_move.py"`
 - `GET_LANE_HOOK="<python> <path>/get_lane.py"`
 - `SET_LANE_HOOK="<python> <path>/set_lane.py"`

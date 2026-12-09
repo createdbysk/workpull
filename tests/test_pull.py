@@ -35,10 +35,16 @@ class FakeTicket(NamedTuple):
     finished: bool
 
 
+class SystemMoveCall(NamedTuple):
+    ticket: str
+    to_state: str
+
+
 class PullRun(NamedTuple):
     result: Result
     called_hooks: tuple[str, ...]
     tickets: tuple[FakeTicket, ...]
+    system_moves: tuple[SystemMoveCall, ...]
 
 
 RunPull = Callable[
@@ -48,11 +54,6 @@ RunPull = Callable[
 
 
 DESCRIBE_VIEW = """states = ["Backlog", "In Progress", "In Work", "Done"]
-
-[transitions]
-Backlog = "In Progress"
-"In Progress" = "In Work"
-"In Work" = "Done"
 
 [wip_limits]
 Backlog = inf
@@ -94,6 +95,7 @@ def run_pull(runner: CliRunner) -> RunPull:
     ) -> PullRun:
         board = list(tickets)
         called_hooks: list[str] = []
+        system_moves: list[SystemMoveCall] = []
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
             called_hooks.append(hook)
@@ -114,12 +116,14 @@ def run_pull(runner: CliRunner) -> RunPull:
                     return UNEXPECTED_HOOK_CALL
                 state = hook_env["WORKPULL_STATE"]
                 if f"list-done:{state}" in overrides:
-                    return overrides[f"list-done:{state}"]
+                    # One-shot: the walk asks again after a move,
+                    # and a standing offer would loop forever.
+                    return overrides.pop(f"list-done:{state}")
                 done = sorted(
                     (
                         ticket
                         for ticket in board
-                        if ticket.state == state and ticket.finished
+                        if TRANSITIONS.get(ticket.state) == state and ticket.finished
                     ),
                     key=lambda ticket: ticket.priority,
                 )
@@ -130,6 +134,7 @@ def run_pull(runner: CliRunner) -> RunPull:
                     return UNEXPECTED_HOOK_CALL
                 ticket_id = hook_env["WORKPULL_TICKET"]
                 to_state = hook_env["WORKPULL_TO_STATE"]
+                system_moves.append(SystemMoveCall(ticket=ticket_id, to_state=to_state))
                 if f"system-move:{ticket_id}" in overrides:
                     return overrides[f"system-move:{ticket_id}"]
                 for index, ticket in enumerate(board):
@@ -153,6 +158,7 @@ def run_pull(runner: CliRunner) -> RunPull:
             result=result,
             called_hooks=tuple(called_hooks),
             tickets=tuple(board),
+            system_moves=tuple(system_moves),
         )
 
     return _run
@@ -270,6 +276,38 @@ def test_pull_sweep(run_pull: RunPull, case: PullSweepCase) -> None:
     assert run.called_hooks.count("fake-describe") == 1
 
 
+def test_pull_moves_candidate_from_two_states_back(run_pull: RunPull) -> None:
+    # The backend offers a ticket done in Backlog as a
+    # candidate for In Work, bypassing In Progress. Core
+    # does not know the ticket's route; it moves the
+    # candidate the backend offered into the state it
+    # asked about. In Progress is full, so the walk
+    # makes no other move.
+    # GIVEN
+    tickets = (
+        FakeTicket("ticket-1", "Backlog", "a0", True),
+        FakeTicket("ticket-2", "In Progress", "a0", False),
+        FakeTicket("ticket-3", "In Progress", "a1", False),
+        FakeTicket("ticket-4", "In Progress", "a2", False),
+    )
+    expected: PullOutcome = {"exit_code": 0, "output": "ticket-1\n"}
+    # WHEN
+    run = run_pull(
+        pull_env(),
+        tickets,
+        {
+            "list-done:In Work": HookResult(0, 'tickets = ["ticket-1"]\n', ""),
+            "system-move:ticket-1": HookResult(0, "ticket-1\n", ""),
+        },
+    )
+    result = run.result
+    # THEN
+    assert result.exception is None
+    actual: PullOutcome = pull_outcome(result)
+    assert expected == actual
+    assert run.system_moves == (SystemMoveCall(ticket="ticket-1", to_state="In Work"),)
+
+
 def test_pull_failure_mid_sweep_leaves_earlier_moves_standing(
     run_pull: RunPull,
 ) -> None:
@@ -323,7 +361,7 @@ def _pull_hook_failure_mid_sweep_case_id(
         ),
         PullHookFailureMidSweepCase(
             case_name="list_done_fails_mid_sweep",
-            overrides={"list-done:In Progress": HookResult(3, "", "")},
+            overrides={"list-done:In Work": HookResult(3, "", "")},
             expected_exit_code=3,
             expected_output="ticket-1\n",
         ),
@@ -510,7 +548,7 @@ def main():
         done = [
             ticket
             for ticket in state["tickets"]
-            if ticket["state"] == state_name and ticket["finished"]
+            if TRANSITIONS.get(ticket["state"]) == state_name and ticket["finished"]
         ]
         done.sort(key=lambda ticket: ticket["priority"])
         names = ", ".join('"' + ticket["ticket"] + '"' for ticket in done)

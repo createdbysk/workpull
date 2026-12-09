@@ -5,6 +5,11 @@ the sweep pulls from the predecessor's done into
 wait, gated by the state total against the single
 limit.
 
+Superseded in part by
+`design/026-backend-decided-routing.md`: the
+sweep is the backwards walk asking candidates
+per state; there is no predecessor.
+
 ## Command
 
 - `pull`
