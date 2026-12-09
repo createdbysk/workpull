@@ -7,9 +7,10 @@ Workpull never assumes them.
 
 ## Current scope
 
-The CLI has twelve commands: `describe`, `claim-ticket`,
+The CLI has thirteen commands: `describe`, `claim-ticket`,
 `adopt`, `prioritize`, `get-state`, `count`, `finish`,
-`continue`, `stop`, `discard`, `pull`, and `set-lane`.
+`continue`, `stop`, `discard`, `pull`, `set-lane`, and
+`board`.
 `describe` returns a backend's states and limits as
 TOML. `pull` walks the whole board backwards, moving
 finished tickets into open slots; which tickets may

@@ -40,6 +40,7 @@ def test_top_level_help_lists_commands(
 
             Commands:
               adopt         Adopt a ticket.
+              board         Render the board as a static HTML page.
               claim-ticket  Claim a single ticket in a state.
               continue      Continue work on a ticket.
               count         Count tickets in a state.
