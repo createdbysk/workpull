@@ -1579,6 +1579,180 @@ def test_list_done_skips_claimed_done_tickets() -> None:
     assert done == ("2",)
 
 
+def test_list_state_groups_by_substate() -> None:
+    # GIVEN
+    store = make_store(["1", "2", "3"])
+    for number in ("1", "2", "3"):
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
+    first = backend.claim_ticket(store, "Backlog")
+    second = backend.claim_ticket(store, "Backlog")
+    backend.finish_ticket(store, second.ticket, second.token)
+    # WHEN
+    listed = backend.list_state(store, "Backlog")
+    # THEN
+    assert first.ticket == "1"
+    assert second.ticket == "2"
+    assert listed == (
+        backend.StateTicket(ticket="3", substate="wait", lane=None),
+        backend.StateTicket(ticket="1", substate="in_work", lane=None),
+        backend.StateTicket(ticket="2", substate="done", lane=None),
+    )
+
+
+def test_list_state_finished_and_claimed_renders_as_done() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    claim = backend.claim_ticket(store, "Backlog")
+    backend.finish_ticket(store, claim.ticket, claim.token)
+    backend.claim_ticket(store, "Backlog")
+    # WHEN
+    listed = backend.list_state(store, "Backlog")
+    # THEN
+    assert listed == (backend.StateTicket(ticket="1", substate="done", lane=None),)
+
+
+def test_list_state_returns_empty_for_empty_state() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    # WHEN
+    listed = backend.list_state(store, "Done")
+    # THEN
+    assert listed == ()
+
+
+def test_list_state_skips_unadopted_issues() -> None:
+    # GIVEN
+    store = make_store(["1", "2"])
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    # WHEN
+    listed = backend.list_state(store, "Backlog")
+    # THEN
+    assert listed == (backend.StateTicket(ticket="1", substate="wait", lane=None),)
+
+
+def test_list_state_reports_lanes_with_default_for_unlabeled() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_LANES,
+        [
+            adopted_issue("1", ("workpull:Backlog", "workpull-lane:Bug"), "5", False),
+            adopted_issue(
+                "2", ("workpull:Backlog", "workpull-lane:Feature"), "6", False
+            ),
+            adopted_issue("3", ("workpull:Backlog",), "7", False),
+            adopted_issue(
+                "4", ("workpull:In Progress", "workpull-lane:Bug"), "8", True
+            ),
+        ],
+    )
+    # WHEN / THEN
+    assert backend.list_state(store, "Backlog") == (
+        backend.StateTicket(ticket="1", substate="wait", lane="Bug"),
+        backend.StateTicket(ticket="2", substate="wait", lane="Feature"),
+        backend.StateTicket(ticket="3", substate="wait", lane="Feature"),
+    )
+    assert backend.list_state(store, "In Progress") == (
+        backend.StateTicket(ticket="4", substate="done", lane="Bug"),
+    )
+
+
+def test_list_state_orders_expedite_first() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG_EXPEDITE,
+        [
+            adopted_issue("1", ("workpull:Backlog", "workpull-lane:Bug"), "5", True),
+            adopted_issue(
+                "2", ("workpull:Backlog", "workpull-lane:Expedite"), "9", True
+            ),
+            adopted_issue(
+                "3", ("workpull:Backlog", "workpull-lane:Feature"), "6", True
+            ),
+        ],
+    )
+    # WHEN / THEN
+    assert backend.list_state(store, "Backlog") == (
+        backend.StateTicket(ticket="2", substate="done", lane="Expedite"),
+        backend.StateTicket(ticket="1", substate="done", lane="Bug"),
+        backend.StateTicket(ticket="3", substate="done", lane="Feature"),
+    )
+
+
+def test_run_list_state_prints_toml(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN
+    with isolated_filesystem():
+        Path("github_state.json").write_text(
+            json.dumps(
+                {
+                    "config": CONFIG_LANES,
+                    "issues": [
+                        {
+                            "number": "1",
+                            "body": backend.render_body(
+                                "Body of 1",
+                                backend.Record(
+                                    key="5", finished=False, token_hash=None
+                                ),
+                            ),
+                            "labels": ["workpull:Backlog", "workpull-lane:Bug"],
+                        },
+                        {
+                            "number": "2",
+                            "body": backend.render_body(
+                                "Body of 2",
+                                backend.Record(key="6", finished=True, token_hash=None),
+                            ),
+                            "labels": ["workpull:Backlog", "workpull-lane:Bug"],
+                        },
+                    ],
+                }
+            )
+        )
+        env = {
+            "WORKPULL_GITHUB_STATE_FILE": "github_state.json",
+            "WORKPULL_STATE": "Backlog",
+        }
+        # WHEN
+        code, output = backend.run_list_state(env)
+        # THEN
+        assert code == 0
+        assert output == (
+            '[[tickets]]\nid = "1"\nsubstate = "wait"\nlane = "Bug"\n'
+            '[[tickets]]\nid = "2"\nsubstate = "done"\nlane = "Bug"\n'
+        )
+
+
+def test_run_list_state_empty_state_prints_empty_list(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN
+    with isolated_filesystem():
+        Path("github_state.json").write_text(
+            json.dumps({"config": CONFIG, "issues": []})
+        )
+        env = {
+            "WORKPULL_GITHUB_STATE_FILE": "github_state.json",
+            "WORKPULL_STATE": "Backlog",
+        }
+        # WHEN
+        code, output = backend.run_list_state(env)
+        # THEN
+        assert (code, output) == (0, "tickets = []\n")
+
+
+def test_run_list_state_missing_state_returns_failure() -> None:
+    # GIVEN
+    env = {"WORKPULL_GITHUB_STATE_FILE": "github_state.json"}
+    # WHEN
+    code, output = backend.run_list_state(env)
+    # THEN
+    assert (code, output) == (1, "")
+
+
 def test_prioritize_top_moves_ticket_to_the_front() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])

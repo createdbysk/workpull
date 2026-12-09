@@ -17,12 +17,14 @@ What this code guarantees, and what it does not:
   backend text safe to follow as instructions.
 """
 
+import html
 import os
 import re
 import shlex
 import subprocess
 import sys
 import tomllib
+from pathlib import Path
 from typing import Any
 
 import click
@@ -736,6 +738,12 @@ class StateCounts(NamedTuple):
     lanes: dict[str, int]
 
 
+class StateTicket(NamedTuple):
+    ticket: str
+    substate: str
+    lane: str
+
+
 def _fetch_lane(ticket: str, view: dict[str, Any], run_hook_fn: RunHook) -> str | None:
     # Caller guarantees describe declares swimlanes: the
     # hook is called only then, so a lane-free backend
@@ -827,6 +835,208 @@ def _fetch_counts(
         click.echo(error, err=True)
         raise click.exceptions.Exit(2)
     return StateCounts(count=counts["count"], lanes=counts.get("lanes", {}))
+
+
+def validate_list_state(doc: dict[str, Any], view: dict[str, Any]) -> str | None:
+    """Validate a parsed list-state document. Returns an error string or None.
+
+    Contract, for hook authors: exactly tickets, a list of
+    tables, each one ticket in the named state. Each table
+    has exactly id, a non-empty string, substate, one of
+    wait, in_work, done, and lane when describe declares
+    swimlanes, naming a declared swimlane; a board with
+    no swimlanes takes no lane key. No ticket id appears
+    twice in one state's answer. Within a sub-state the
+    tickets are in priority order, highest first; core
+    preserves the order it is given. The count is never
+    cross-checked against the list: count excludes
+    expedite-lane tickets, the list includes them.
+    """
+    if set(doc) != {"tickets"} or not isinstance(doc["tickets"], list):
+        return "invalid list-state output: expected tickets"
+    seen: set[str] = set()
+    for entry in doc["tickets"]:
+        if not isinstance(entry, dict):
+            return "invalid list-state output: expected tickets"
+        if "swimlanes" in view:
+            if set(entry) != {"id", "substate", "lane"}:
+                return "invalid list-state output: expected id, substate, lane"
+        elif set(entry) != {"id", "substate"}:
+            return "invalid list-state output: expected id, substate"
+        if not isinstance(entry["id"], str) or not entry["id"]:
+            return "invalid list-state output: invalid ticket id"
+        if entry["substate"] not in ("wait", "in_work", "done"):
+            return "invalid list-state output: invalid substate"
+        if "swimlanes" in view and entry["lane"] not in view["swimlanes"]:
+            return "invalid list-state output: invalid lane"
+        if entry["id"] in seen:
+            return "invalid list-state output: duplicate ticket id"
+        seen.add(entry["id"])
+    return None
+
+
+def _fetch_list_state(
+    state: str, view: dict[str, Any], run_hook_fn: RunHook
+) -> list[StateTicket]:
+    hook = os.environ.get("LIST_STATE_HOOK")
+    if not hook:
+        click.echo("LIST_STATE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_STATE": state})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    try:
+        doc = tomllib.loads(result.stdout)
+    except tomllib.TOMLDecodeError as exc:
+        click.echo(f"list-state hook output is not valid TOML: {exc}", err=True)
+        raise click.exceptions.Exit(2)
+    error = validate_list_state(doc, view)
+    if error:
+        click.echo(error, err=True)
+        raise click.exceptions.Exit(2)
+    tickets: list[StateTicket] = []
+    for entry in doc["tickets"]:
+        tickets.append(
+            StateTicket(
+                ticket=entry["id"],
+                substate=entry["substate"],
+                lane=entry.get("lane", NO_LANE),
+            )
+        )
+    return tickets
+
+
+DEFAULT_STYLE = """table.board { border-collapse: collapse; }
+table.board th, table.board td { border: 1px solid #888; padding: 4px; vertical-align: top; }
+th.at-limit { background: #f8d7da; }
+.substate-name { font-weight: bold; }
+.substate ul { margin: 0; padding-left: 16px; }"""
+
+_SUBSTATE_NAMES = {"wait": "wait", "in_work": "in work", "done": "done"}
+_SUBSTATE_CLASSES = {"wait": "wait", "in_work": "in-work", "done": "done"}
+
+
+def _lane_limit(view: dict[str, Any], lane: str) -> int:
+    # The number a lane's working-state total counts
+    # against on the board: its declared lane limit, or
+    # under lane capacities the sum of its slices over
+    # the working states (design 027). The expedite lane
+    # has no slice; its limit is 1.
+    if "lane_limits" in view:
+        return view["lane_limits"][lane]
+    if lane == view.get("expedite_lane"):
+        return 1
+    return sum(view["lane_capacities"][state][lane] for state in _working_states(view))
+
+
+def _board_header_row(view: dict[str, Any], counts: dict[str, StateCounts]) -> str:
+    cells = []
+    if "swimlanes" in view:
+        cells.append('<th class="corner"></th>')
+    for state in view["states"]:
+        # The header counts against the state's hard cap:
+        # its wip limit, plus its slack under lane
+        # capacities (design 027), the same cap the
+        # capacity gates use.
+        cap = _state_cap(state, view)
+        rendered = "inf" if cap == float("inf") else str(cap)
+        at_limit = cap != float("inf") and not counts[state].count < cap
+        cls = "state at-limit" if at_limit else "state"
+        cells.append(
+            f'<th class="{cls}">{html.escape(state)} '
+            f'<span class="wip">{counts[state].count}/{rendered}</span></th>'
+        )
+    return "<tr>" + "".join(cells) + "</tr>"
+
+
+def _board_cell(tickets_in_state: list[StateTicket], lane: str) -> str:
+    groups = []
+    for substate in ("wait", "in_work", "done"):
+        ids = [
+            ticket.ticket
+            for ticket in tickets_in_state
+            if ticket.substate == substate and ticket.lane == lane
+        ]
+        if not ids:
+            continue
+        items = "".join(f"<li>{html.escape(ticket)}</li>" for ticket in ids)
+        groups.append(
+            f'<div class="substate {_SUBSTATE_CLASSES[substate]}">'
+            f'<span class="substate-name">{_SUBSTATE_NAMES[substate]}</span>'
+            f"<ul>{items}</ul></div>"
+        )
+    return "<td>" + "".join(groups) + "</td>"
+
+
+def _board_lane_row(
+    view: dict[str, Any],
+    tickets: dict[str, list[StateTicket]],
+    lane_totals: dict[str, int],
+    lane: str,
+) -> str:
+    cells = []
+    if lane != NO_LANE:
+        limit = _lane_limit(view, lane)
+        at_limit = not lane_totals[lane] < limit
+        cls = "lane at-limit" if at_limit else "lane"
+        cells.append(
+            f'<th class="{cls}">{html.escape(lane)} '
+            f'<span class="wip">{lane_totals[lane]}/{limit}</span></th>'
+        )
+    for state in view["states"]:
+        cells.append(_board_cell(tickets[state], lane))
+    return "<tr>" + "".join(cells) + "</tr>"
+
+
+def render_board(
+    view: dict[str, Any],
+    counts: dict[str, StateCounts],
+    tickets: dict[str, list[StateTicket]],
+    lane_totals: dict[str, int],
+    css: str,
+) -> str:
+    """Render the board as a standalone HTML page.
+
+    An empty css means the default style. Every value
+    from hook output is HTML-escaped before it enters
+    the page; the CSS is the operator's own file, not
+    hook output, so it is embedded as-is.
+    """
+    style = css if css else DEFAULT_STYLE
+    lines = [
+        "<!DOCTYPE html>",
+        '<html lang="en">',
+        "<head>",
+        '<meta charset="utf-8">',
+        "<title>Workpull board</title>",
+        "<style>",
+        style,
+        "</style>",
+        "</head>",
+        "<body>",
+        '<table class="board">',
+        "<thead>",
+        _board_header_row(view, counts),
+        "</thead>",
+        "<tbody>",
+    ]
+    lanes = view.get("swimlanes", [NO_LANE])
+    for lane in lanes:
+        lines.append(_board_lane_row(view, tickets, lane_totals, lane))
+    lines += ["</tbody>", "</table>", "</body>", "</html>"]
+    return "\n".join(lines)
+
+
+def board(css: str, run_hook_fn: RunHook) -> None:
+    """Render the board as a static HTML page."""
+    view = _fetch_describe_view(run_hook_fn)
+    counts: dict[str, StateCounts] = {}
+    tickets: dict[str, list[StateTicket]] = {}
+    for state in view["states"]:
+        counts[state] = _fetch_counts(state, view, run_hook_fn)
+        tickets[state] = _fetch_list_state(state, view, run_hook_fn)
+    lane_totals = _lane_totals(view, counts, run_hook_fn) if "swimlanes" in view else {}
+    click.echo(render_board(view, counts, tickets, lane_totals, css))
 
 
 def _system_move(ticket: str, to_state: str, run_hook_fn: RunHook) -> None:
@@ -1199,3 +1409,21 @@ def stop_command(ctx: click.Context, ticket: str, token: str) -> None:
 def describe_command(ctx: click.Context) -> None:
     """Describe a backend's states and limits."""
     describe(ctx.obj["run_hook"])
+
+
+@cli.command(name="board")
+@click.option(
+    "--css",
+    type=click.Path(exists=True, dir_okay=False, readable=True),
+    default=None,
+    help="Use the file's contents as the page's style, instead of the default.",
+)
+@click.pass_context
+def board_command(ctx: click.Context, css: str | None) -> None:
+    """Render the board as a static HTML page."""
+    try:
+        style = Path(css).read_text(encoding="utf-8") if css is not None else ""
+    except UnicodeDecodeError:
+        click.echo(f"css file {css!r} is not valid UTF-8", err=True)
+        raise click.exceptions.Exit(2)
+    board(style, ctx.obj["run_hook"])

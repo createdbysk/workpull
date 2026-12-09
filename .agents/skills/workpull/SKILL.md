@@ -137,6 +137,19 @@ routing. Do not assume them.
    - If you need the capacities contract, read
      `../../design/027-dedicated-lane-capacity.md`,
      then stop and return to this file.
+7. To see the board as a static HTML page, run `board`.
+   - It prints a standalone page to stdout: states as
+     columns, swimlanes as rows, tickets grouped by
+     sub-state in each cell, WIP limits beside the
+     counts, at-limit columns and rows marked.
+   - `--css FILE` replaces the default styling with
+     the file's contents.
+   - It reads describe, count, and the list-state hook
+     (`LIST_STATE_HOOK`), which lists the tickets in a
+     state with their sub-state and lane.
+   - If you need the board contract, read
+     `../../design/028-static-html-board-view.md`,
+     then stop and return to this file.
 
 ## Progressive discovery
 
@@ -148,6 +161,6 @@ not load a document for a later step while you are on an earlier one.
 
 The available commands are describe, claim-ticket, adopt,
 prioritize, get-state, count, finish, continue, stop,
-discard, pull, and set-lane. Do not use ready,
+discard, pull, set-lane, and board. Do not use ready,
 and do not invent its command, until its requirement,
 design, and implementation documents exist.
