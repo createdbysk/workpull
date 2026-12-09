@@ -85,6 +85,39 @@ Bug = 1
 Feature = 3
 """
 
+EXPEDITE_VIEW = """states = ["Backlog", "In Progress", "Done"]
+swimlanes = ["Expedite", "Bug", "Feature"]
+default_lane = "Feature"
+expedite_lane = "Expedite"
+
+[wip_limits]
+Backlog = inf
+"In Progress" = 2
+Done = inf
+
+[lane_limits]
+Expedite = 1
+Bug = 1
+Feature = 1
+"""
+
+MULTI_EXPEDITE_VIEW = """states = ["Backlog", "In Progress", "Review", "Done"]
+swimlanes = ["Expedite", "Bug", "Feature"]
+default_lane = "Feature"
+expedite_lane = "Expedite"
+
+[wip_limits]
+Backlog = inf
+"In Progress" = 2
+Review = 2
+Done = inf
+
+[lane_limits]
+Expedite = 1
+Bug = 2
+Feature = 2
+"""
+
 LANE_FREE_VIEW = """states = ["Backlog", "In Progress", "Done"]
 
 [wip_limits]
@@ -96,6 +129,14 @@ Done = inf
 
 def lane_count(count: int, bug: int, feature: int) -> str:
     return f"count = {count}\n" f'lanes = {{"Bug" = {bug}, "Feature" = {feature}}}\n'
+
+
+def expedite_lane_count(count: int, expedite: int, bug: int, feature: int) -> str:
+    return (
+        f"count = {count}\n"
+        f'lanes = {{"Expedite" = {expedite}, "Bug" = {bug}, '
+        f'"Feature" = {feature}}}\n'
+    )
 
 
 def set_lane_env() -> dict[str, str]:
@@ -490,6 +531,169 @@ def test_set_lane_blocked_by_lane_total_from_other_state(
     assert result.exit_code == 2
     assert result.output == "set-lane refused: lane 'Bug' is at its limit\n"
     assert "fake-set-lane" not in called_hooks
+
+
+def test_set_lane_deescalation_refused_when_state_at_limit(
+    runner: CliRunner,
+) -> None:
+    # GIVEN an expedite ticket in a working state whose
+    # counted WIP is at its limit, with room in the
+    # target lane: de-escalation would raise the counted
+    # WIP over the limit, because the count excludes
+    # expedite tickets (design 025)
+    env = set_lane_env()
+    count_by_state = {
+        "In Progress": HookResult(0, expedite_lane_count(2, 1, 0, 2), ""),
+        "Review": HookResult(0, expedite_lane_count(0, 0, 0, 0), ""),
+    }
+    called_hooks: list[str] = []
+
+    def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+        called_hooks.append(hook)
+        if hook == "fake-get-state":
+            if hook_env != {"WORKPULL_TICKET": "ticket-1"}:
+                return HookResult(1, "", "")
+            return HookResult(0, "In Progress\n", "")
+        if hook == "fake-describe":
+            if hook_env != {}:
+                return HookResult(1, "", "")
+            return HookResult(0, MULTI_EXPEDITE_VIEW, "")
+        if hook == "fake-count":
+            if set(hook_env) != {"WORKPULL_STATE"}:
+                return HookResult(1, "", "")
+            return count_by_state[hook_env["WORKPULL_STATE"]]
+        if hook == "fake-get-lane":
+            if hook_env != {"WORKPULL_TICKET": "ticket-1"}:
+                return HookResult(1, "", "")
+            return HookResult(0, "Expedite\n", "")
+        if hook == "fake-set-lane":
+            return HookResult(0, "ticket-1\n", "")
+        return HookResult(1, "", "")
+
+    # WHEN
+    result = runner.invoke(
+        cli,
+        ["set-lane", "ticket-1", "Bug", "token-1"],
+        env=env,
+        obj={"run_hook": _fake_run_hook},
+    )
+    # THEN
+    assert result.exit_code == 2
+    assert result.output == "set-lane refused: 'In Progress' is at its limit\n"
+    assert "fake-set-lane" not in called_hooks
+
+
+class SetLaneDeescalationCase(NamedTuple):
+    case_name: str
+    get_state_stdout: str
+    count_stdout: str
+    expected_count_calls: int
+
+
+def _set_lane_deescalation_case_id(case: SetLaneDeescalationCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        SetLaneDeescalationCase(
+            case_name="working_state_with_room",
+            get_state_stdout="In Progress\n",
+            count_stdout=expedite_lane_count(1, 1, 0, 1),
+            expected_count_calls=1,
+        ),
+        SetLaneDeescalationCase(
+            case_name="first_state_at_limit",
+            get_state_stdout="Backlog\n",
+            count_stdout=expedite_lane_count(2, 1, 1, 1),
+            expected_count_calls=0,
+        ),
+        SetLaneDeescalationCase(
+            case_name="terminal_state_at_limit",
+            get_state_stdout="Done\n",
+            count_stdout=expedite_lane_count(2, 1, 1, 1),
+            expected_count_calls=0,
+        ),
+    ],
+    ids=_set_lane_deescalation_case_id,
+)
+def test_set_lane_deescalation_allowed(
+    run_set_lane: RunSetLane, case: SetLaneDeescalationCase
+) -> None:
+    # WHEN
+    run = run_set_lane(
+        "ticket-1",
+        "Bug",
+        "token-1",
+        set_lane_env(),
+        HookResult(0, case.get_state_stdout, ""),
+        HookResult(0, EXPEDITE_VIEW, ""),
+        HookResult(0, case.count_stdout, ""),
+        HookResult(0, "Expedite\n", ""),
+        HookResult(0, "ticket-1\n", ""),
+    )
+    # THEN
+    assert run.result.exception is None
+    assert run.result.exit_code == 0
+    assert run.result.output == "ticket-1\n"
+    assert run.called_hooks.count("fake-count") == case.expected_count_calls
+    assert run.called_hooks.count("fake-set-lane") == 1
+
+
+class SetLaneEscalationCase(NamedTuple):
+    case_name: str
+    count_stdout: str
+    expected_exit_code: int
+    expected_output: str
+    expected_set_lane_calls: int
+
+
+def _set_lane_escalation_case_id(case: SetLaneEscalationCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        SetLaneEscalationCase(
+            case_name="state_at_limit_expedite_empty",
+            count_stdout=expedite_lane_count(2, 0, 1, 1),
+            expected_exit_code=0,
+            expected_output="ticket-1\n",
+            expected_set_lane_calls=1,
+        ),
+        SetLaneEscalationCase(
+            case_name="expedite_occupied",
+            count_stdout=expedite_lane_count(1, 1, 1, 0),
+            expected_exit_code=2,
+            expected_output="set-lane refused: lane 'Expedite' is at its limit\n",
+            expected_set_lane_calls=0,
+        ),
+    ],
+    ids=_set_lane_escalation_case_id,
+)
+def test_set_lane_escalation_into_expedite(
+    run_set_lane: RunSetLane, case: SetLaneEscalationCase
+) -> None:
+    # WHEN
+    run = run_set_lane(
+        "ticket-1",
+        "Expedite",
+        "token-1",
+        set_lane_env(),
+        HookResult(0, "In Progress\n", ""),
+        HookResult(0, EXPEDITE_VIEW, ""),
+        HookResult(0, case.count_stdout, ""),
+        HookResult(0, "Bug\n", ""),
+        HookResult(0, "ticket-1\n", ""),
+    )
+    # THEN
+    if case.expected_exit_code == 0:
+        assert run.result.exception is None
+    assert run.result.exit_code == case.expected_exit_code
+    assert run.result.output == case.expected_output
+    assert run.called_hooks.count("fake-set-lane") == case.expected_set_lane_calls
 
 
 def test_set_lane_ticket_with_no_current_lane(run_set_lane: RunSetLane) -> None:
