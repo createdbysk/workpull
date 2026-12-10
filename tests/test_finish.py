@@ -100,6 +100,10 @@ def _run_finish(
     moved_tickets: set[str] = set()
 
     def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+        # Core stamps mutating hooks with
+        # WORKPULL_TIMESTAMP (design 029); the
+        # exact stamp is pinned in test_times.py.
+        hook_env.pop("WORKPULL_TIMESTAMP", None)
         called_hooks.append(hook)
         if hook == env.get("GET_STATE_HOOK"):
             if hook_env != {"WORKPULL_TICKET": ticket}:
@@ -164,9 +168,10 @@ def _run_finish(
 
     result = runner.invoke(
         cli,
-        ["finish", ticket, token],
+        ["finish", ticket, "-"],
         env=env,
         obj={"run_hook": _fake_run_hook},
+        input=token + "\n",
     )
     return FinishRun(result=result, called_hooks=tuple(called_hooks))
 
@@ -837,7 +842,7 @@ def write_mock_system_move_hook(hook_command: HookCommand) -> str:
         "    sys.exit(1)\n"
         "if os.environ.get('WORKPULL_TO_STATE') != 'In Progress':\n"
         "    sys.exit(1)\n"
-        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_TICKET', 'WORKPULL_TO_STATE'}:\n"
+        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_TICKET', 'WORKPULL_TO_STATE', 'WORKPULL_TIMESTAMP'}:\n"
         "    sys.exit(1)\n"
         "Path('moved_ticket_1').write_text('moved')\n"
         "sys.stdout.write('ticket-1\\n')\n"
@@ -853,7 +858,7 @@ def write_mock_finish_hook(ticket_id: str, hook_command: HookCommand) -> str:
         "    sys.exit(1)\n"
         "if os.environ.get('WORKPULL_TOKEN') != 'token-1':\n"
         "    sys.exit(1)\n"
-        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_TICKET', 'WORKPULL_TOKEN'}:\n"
+        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_TICKET', 'WORKPULL_TOKEN', 'WORKPULL_TIMESTAMP'}:\n"
         "    sys.exit(1)\n"
         f"sys.stdout.write('{ticket_id}\\n')\n"
     )
@@ -878,7 +883,9 @@ def test_finish_real_hook(
         env["COUNT_HOOK"] = count_hook
         env["LIST_DONE_HOOK"] = list_done_hook
         env["FINISH_HOOK"] = hook
-        result = runner.invoke(cli, ["finish", "ticket-1", "token-1"], env=env, obj={})
+        result = runner.invoke(
+            cli, ["finish", "ticket-1", "-"], env=env, obj={}, input="token-1\n"
+        )
     # THEN
     assert result.exception is None
     actual: TicketOutcome = finish_outcome(result)
@@ -905,7 +912,9 @@ def test_finish_real_hook_runs_pull_walk(
         env["LIST_DONE_HOOK"] = list_done_hook
         env["FINISH_HOOK"] = hook
         env["SYSTEM_MOVE_HOOK"] = system_move_hook
-        result = runner.invoke(cli, ["finish", "ticket-1", "token-1"], env=env, obj={})
+        result = runner.invoke(
+            cli, ["finish", "ticket-1", "-"], env=env, obj={}, input="token-1\n"
+        )
     # THEN
     assert result.exception is None
     actual: TicketOutcome = finish_outcome(result)
@@ -916,9 +925,12 @@ def test_finish_help(runner: CliRunner, normalize_help: NormalizeHelp) -> None:
     # GIVEN
     expected: HelpOutcome = {
         "exit_code": 0,
-        "help_text": normalize_help("""Usage: cli finish [OPTIONS] TICKET TOKEN
+        "help_text": normalize_help("""Usage: cli finish [OPTIONS] TICKET TOKEN_FILE
 
             Finish work on a ticket.
+
+            TOKEN_FILE holds the claim TOML claim-ticket wrote, or the raw token
+            alone; '-' reads it from stdin. The token never travels in argv.
 
             Options:
               --help  Show this message and exit.

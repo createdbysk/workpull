@@ -1452,9 +1452,10 @@ def run_slice_set_lane(runner: CliRunner) -> RunSliceSetLane:
 
         result = runner.invoke(
             cli,
-            ["set-lane", ticket, lane, token],
+            ["set-lane", ticket, lane, "-"],
             env=env,
             obj={"run_hook": _fake_run_hook},
+            input=token + "\n",
         )
         return SliceSetLaneRun(
             result=result,

@@ -16,7 +16,10 @@ routing. Do not assume them.
 - Work is pulled by a state, not by a worker. Stop starting,
   start finishing.
 - A claim gives exclusive access to an item. It does not
-  move the item.
+  move the item. Its token is a bearer credential while
+  the claim lives: it travels by file, never in stdout,
+  argv, logs, or transcripts. Never print or paste a
+  claim file's contents.
 - Finish marks an item done inside its state, then runs
   pull. Movement between states is by pull only: the
   backend says which finished items may enter a state
@@ -179,6 +182,29 @@ routing. Do not assume them.
    - If you need the times contract, read
      `../../design/029-enter-exit-times.md`, then
      stop and return to this file.
+
+9. Claim an item, work it, then finish it.
+   - `workpull claim-ticket <state> <claim-file>` claims
+     the top ticket in the state. The claim file must not
+     exist yet; Workpull creates it mode 600 and writes
+     the claim TOML, ticket and token, into it. Stdout
+     carries only the ticket id. There is no `-` form:
+     the token never goes to stdout. Use a fresh claim
+     file path for each claim.
+   - Present the claim file to end or change the claim:
+     `workpull finish <ticket> <claim-file>`, and likewise
+     `stop`, `continue`, `discard`, and
+     `set-lane <ticket> <lane> <claim-file>`. The token
+     file argument also accepts a raw token file, or `-`
+     to read the token from stdin; it never takes the
+     token itself as an argument.
+   - A claim file for a different ticket refuses before
+     anything runs. When the claim ends — finish, stop,
+     or discard — delete the claim file; the token in it
+     is dead, and the path is free for the next claim.
+   - If you need the claim-token contract, read
+     `../../design/030-claim-token-by-file.md`, then stop
+     and return to this file.
 
 ## Progressive discovery
 

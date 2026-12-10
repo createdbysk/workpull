@@ -36,7 +36,7 @@ def write_mock_hook(ticket_id: str, token: str, hook_command: HookCommand) -> st
         "    sys.exit(1)\n"
         "if os.environ.get('WORKPULL_TOKEN') != 'token-1':\n"
         "    sys.exit(1)\n"
-        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_TICKET', 'WORKPULL_TOKEN'}:\n"
+        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_TICKET', 'WORKPULL_TOKEN', 'WORKPULL_TIMESTAMP'}:\n"
         "    sys.exit(1)\n"
         f"sys.stdout.write('{ticket_id}\\n')\n"
     )
@@ -58,6 +58,10 @@ def run_discard(runner: CliRunner) -> RunDiscard:
         ticket: str, token: str, env: dict[str, str], hook_result: HookResult
     ) -> Result:
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+            # Core stamps mutating hooks with
+            # WORKPULL_TIMESTAMP (design 029); the
+            # exact stamp is pinned in test_times.py.
+            hook_env.pop("WORKPULL_TIMESTAMP", None)
             if hook != env.get("DISCARD_HOOK"):
                 return HookResult(1, "", "")
             if hook_env != {"WORKPULL_TICKET": ticket, "WORKPULL_TOKEN": token}:
@@ -66,9 +70,10 @@ def run_discard(runner: CliRunner) -> RunDiscard:
 
         return runner.invoke(
             cli,
-            ["discard", ticket, token],
+            ["discard", ticket, "-"],
             env=env,
             obj={"run_hook": _fake_run_hook},
+            input=token + "\n",
         )
 
     return _run
@@ -102,7 +107,9 @@ def test_discard_real_hook(
         hook = write_mock_hook("ticket-1", "token-1", hook_command)
         env = dict(os.environ)
         env["DISCARD_HOOK"] = hook
-        result = runner.invoke(cli, ["discard", "ticket-1", "token-1"], env=env, obj={})
+        result = runner.invoke(
+            cli, ["discard", "ticket-1", "-"], env=env, obj={}, input="token-1\n"
+        )
     # THEN
     assert result.exception is None
     actual: TicketOutcome = discard_outcome(result)
@@ -149,9 +156,12 @@ def test_discard_help(runner: CliRunner, normalize_help: NormalizeHelp) -> None:
     # GIVEN
     expected: HelpOutcome = {
         "exit_code": 0,
-        "help_text": normalize_help("""Usage: cli discard [OPTIONS] TICKET TOKEN
+        "help_text": normalize_help("""Usage: cli discard [OPTIONS] TICKET TOKEN_FILE
 
             Discard a ticket.
+
+            TOKEN_FILE holds the claim TOML claim-ticket wrote, or the raw token
+            alone; '-' reads it from stdin. The token never travels in argv.
 
             Options:
               --help  Show this message and exit.
