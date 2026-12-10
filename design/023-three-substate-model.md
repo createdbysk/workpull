@@ -3,8 +3,10 @@
 Superseded in part by `design/025-expedite.md`:
 when an expedite lane is declared, count
 excludes expedite tickets, the expedite lane
-stands outside the sum equality, and claim and
-list-done take expedite tickets first.
+stands outside the sum equality, claim and
+list-done take expedite tickets first, and
+set-lane de-escalation out of the expedite lane
+is refused in a working state at its limit.
 
 Superseded in part by
 `design/026-backend-decided-routing.md`: the

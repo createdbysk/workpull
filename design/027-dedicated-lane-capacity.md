@@ -199,10 +199,15 @@ are declared, replace the lane-total gate:
   computed on the counts before the
   change. Set-lane into the expedite lane
   needs the expedite total below 1, as
-  today. The same-lane skip and the
-  started-ticket default-lane refusal are
-  unchanged. Set-lane outside the working
-  states is ungated, as today.
+  today. Set-lane out of the expedite lane
+  (de-escalation, design 025) also needs room
+  under the derived hard cap, limit plus
+  slack: the count excludes expedite tickets,
+  so de-escalation raises the counted WIP by
+  one, and slack room is room. The same-lane
+  skip and the started-ticket default-lane
+  refusal are unchanged. Set-lane outside
+  the working states is ungated, as today.
 
 ## Count
 

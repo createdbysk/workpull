@@ -1272,8 +1272,23 @@ def set_lane(ticket: str, lane: str, token: str, run_hook_fn: RunHook) -> None:
             )
             raise click.exceptions.Exit(2)
         if current_state in _working_states(view):
+            counts = _fetch_counts(current_state, view, run_hook_fn)
+            # The state count excludes expedite tickets
+            # (design 025), so de-escalating out of the
+            # expedite lane raises the counted WIP by one
+            # and needs room under the state cap — the
+            # hard cap, limit plus slack, under lane
+            # capacities (design 027) — not only room in
+            # the target lane.
+            if current_lane == view.get("expedite_lane") and not (
+                counts.count < _state_cap(current_state, view)
+            ):
+                click.echo(
+                    f"set-lane refused: {current_state!r} is at its limit",
+                    err=True,
+                )
+                raise click.exceptions.Exit(2)
             if "lane_capacities" in view and lane != view.get("expedite_lane"):
-                counts = _fetch_counts(current_state, view, run_hook_fn)
                 if not _slice_room(current_state, lane, counts, view):
                     click.echo(
                         f"set-lane refused: lane {lane!r} has no room "
@@ -1282,7 +1297,7 @@ def set_lane(ticket: str, lane: str, token: str, run_hook_fn: RunHook) -> None:
                     )
                     raise click.exceptions.Exit(2)
             else:
-                totals = _lane_totals(view, {}, run_hook_fn)
+                totals = _lane_totals(view, {current_state: counts}, run_hook_fn)
                 lane_limit = (
                     1 if "lane_capacities" in view else view["lane_limits"][lane]
                 )

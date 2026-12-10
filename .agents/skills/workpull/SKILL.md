@@ -125,7 +125,11 @@ routing. Do not assume them.
      state need the lane's own slice room or unused
      slack, for a non-expedite lane. The expedite
      lane has no slice: it needs its total below 1.
-     Pull into a working state needs the same,
+     Set-lane out of the expedite lane in a working
+     state also needs room under the hard cap:
+     de-escalation raises the counted WIP by one,
+     and slack room counts as room. Pull into a
+     working state needs the same slice room,
      including a move within the working states.
    - `count` reports `slack_borrowed` for working
      states, zero included: the seats currently

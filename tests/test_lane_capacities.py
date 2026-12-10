@@ -1584,6 +1584,73 @@ def test_set_lane_into_expedite_lane_with_slices(
         assert "fake-set-lane" not in run.called_hooks
 
 
+class SliceSetLaneDeescalationCase(NamedTuple):
+    case_name: str
+    count_stdout: str
+    expected_exit_code: int
+    expected_output: str
+
+
+def _slice_set_lane_deescalation_case_id(
+    case: SliceSetLaneDeescalationCase,
+) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        SliceSetLaneDeescalationCase(
+            case_name="allowed_at_bare_limit_with_slack_room",
+            count_stdout=_expedite_slice_count(1, 1, 1),
+            expected_exit_code=0,
+            expected_output="ticket-1\n",
+        ),
+        SliceSetLaneDeescalationCase(
+            case_name="refused_at_hard_cap",
+            count_stdout=_expedite_slice_count(2, 1, 2),
+            expected_exit_code=2,
+            expected_output="set-lane refused: 'In Progress' is at its limit\n",
+        ),
+    ],
+    ids=_slice_set_lane_deescalation_case_id,
+)
+def test_set_lane_deescalation_with_slices_uses_hard_cap(
+    run_slice_set_lane: RunSliceSetLane,
+    case: SliceSetLaneDeescalationCase,
+) -> None:
+    # GIVEN an expedite ticket in In Progress, whose
+    # dedicated WIP is 1 with slack 1, so the hard cap
+    # is 2 (EXPEDITE_SLICE_VIEW): de-escalation raises
+    # the counted WIP by one (design 025) and needs
+    # room under the hard cap, not the bare limit
+    # WHEN
+    run = run_slice_set_lane(
+        "ticket-1",
+        "Bug",
+        "token-1",
+        slice_set_lane_env(),
+        HookResult(0, "In Progress\n", ""),
+        HookResult(0, EXPEDITE_SLICE_VIEW, ""),
+        HookResult(0, case.count_stdout, ""),
+        HookResult(0, "Expedite\n", ""),
+        HookResult(0, "ticket-1\n", ""),
+    )
+    # THEN
+    assert run.result.exit_code == case.expected_exit_code
+    assert run.result.output == case.expected_output
+    if case.expected_exit_code == 0:
+        assert run.result.exception is None
+        assert run.set_lane_env == {
+            "WORKPULL_TICKET": "ticket-1",
+            "WORKPULL_LANE": "Bug",
+            "WORKPULL_TOKEN": "token-1",
+        }
+    else:
+        assert "fake-set-lane" not in run.called_hooks
+        assert run.set_lane_env == {}
+
+
 RunSliceCount = Callable[[str, dict[str, str], HookResult, HookResult], Result]
 
 

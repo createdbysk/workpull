@@ -82,10 +82,19 @@ excludes expedite.
   expedite membership; with room in the state,
   the first candidate moves and no lane is
   fetched, as in design 023.
-- Set-lane is unchanged: moving a started
-  ticket into the expedite lane needs the
-  expedite total below 1, and moving one out
-  needs the target lane's room.
+- Set-lane into the expedite lane needs the
+  expedite total below 1; the state limit does
+  not bind it, because escalation lowers the
+  counted WIP. Set-lane out of the expedite
+  lane (de-escalation) needs the target lane's
+  room and, in a working state, room under the
+  state limit — the hard cap, limit plus
+  slack, under lane capacities (design 027):
+  the count excludes expedite tickets, so
+  de-escalation raises the counted WIP by one,
+  and a state at its cap refuses it. In a
+  non-working state no capacity check binds
+  de-escalation, as for every set-lane.
 
 ## Count
 
@@ -173,3 +182,7 @@ excludes expedite.
   expedite lane.
 - Design 020: the adapter's count, claim, and
   list-done ordering honor the expedite lane.
+- Designs 022 and 023: set-lane's capacity
+  check gains the de-escalation state-limit
+  refusal above; every other set-lane check is
+  as they state it.
