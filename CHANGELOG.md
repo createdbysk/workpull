@@ -117,6 +117,25 @@ may not have taken.
   the config is read. Action: none unless adopting;
   a board declaring no lower limits is unchanged.
   See `design/037-lower-limits.md`.
+- Work items can carry a type distinct from their
+  route (#53, work item type). A `types` list in
+  `workpull.toml` — `types = ["Bug", "Feature"]` —
+  is passed through describe; `adopt` then takes
+  the type as a third argument, required and
+  checked against the declaration, and the GitHub
+  adapter stores it as a `workpull-type:` label.
+  `workpull get-type <ticket>` reads it back, the
+  board shows it beside the ticket id, and `times`
+  carries it above the intervals, so measurement
+  groups by type. A ticket adopted before types
+  were declared is untyped and renders as before.
+  Action: none unless adopting; a board declaring
+  no types is unchanged, and adopt refuses a type
+  argument there. To adopt types, declare the list,
+  wire `GET_TYPE_HOOK` with the GitHub adapter
+  (`GET_TYPE_HOOK="<python> <path>/get_type.py"`),
+  and pass the type at adopt from then on. See
+  `design/038-work-item-types.md`.
 
 ### Changed
 
