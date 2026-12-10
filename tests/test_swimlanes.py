@@ -232,7 +232,7 @@ _KEYS_MESSAGE = (
     "invalid describe output: describe output must contain states "
     "and wip_limits, and may contain swimlanes, "
     "default_lane, expedite_lane, lane_limits, slack, "
-    "and lane_capacities"
+    "lane_capacities, and features"
 )
 
 

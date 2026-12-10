@@ -61,6 +61,7 @@ RECORD_END = "<!-- workpull:record:end -->"
 TOP_SENTINEL = "WORKPULL_TOP"
 NO_LANE_SENTINEL = "WORKPULL_NO_LANE"
 MAX_KEY_LENGTH = 24
+_FEATURE_NAME = re.compile(r"^[A-Za-z0-9 _-]+$")
 IN_PROGRESS_STATE = "In Progress"
 IN_PROGRESS_STATUS = "In Progress"
 PROJECT_QUERY = (
@@ -618,11 +619,121 @@ def route_of(issue: Issue) -> str | None:
     return None
 
 
+# Every key workpull.toml may declare. A feature is
+# gated by its declaration (design 035): a key outside
+# this set is a typo or a feature this adapter does
+# not know, and either way the configuration is
+# malformed rather than silently dark.
+_CONFIG_KEYS = {
+    "states",
+    "wip_limits",
+    "swimlanes",
+    "default_lane",
+    "expedite_lane",
+    "lane_limits",
+    "slack",
+    "lane_capacities",
+    "features",
+    "github_project",
+    "routes",
+    "default_route",
+}
+
+
+def _validated_routes(view: dict[str, Any]) -> dict[str, tuple[str, ...]]:
+    """The declared routes, refusing any partial declaration.
+
+    Routes are validated whole at config read time
+    (design 035): a route naming an undeclared state,
+    repeating a state, or not running from the first
+    state to the last, and routes declared without a
+    default route naming one of them, are malformed
+    on the first operation, not only where routing
+    happens to be exercised.
+    """
+    raw = view.get("routes")
+    if raw is None:
+        if "default_route" in view:
+            raise AdapterFailure("malformed workpull.toml")
+        return {}
+    if not isinstance(raw, dict) or not raw:
+        raise AdapterFailure("malformed workpull.toml")
+    states = view.get("states")
+    if (
+        not isinstance(states, list)
+        or not states
+        or any(not isinstance(state, str) for state in states)
+    ):
+        raise AdapterFailure("malformed workpull.toml")
+    routes: dict[str, tuple[str, ...]] = {}
+    for name, route in raw.items():
+        if not isinstance(route, list):
+            raise AdapterFailure("malformed workpull.toml")
+        if any(not isinstance(state, str) for state in route):
+            raise AdapterFailure("malformed workpull.toml")
+        if (
+            not route
+            or len(set(route)) != len(route)
+            or any(state not in states for state in route)
+            or route[0] != states[0]
+            or route[-1] != states[-1]
+        ):
+            raise AdapterFailure("malformed workpull.toml")
+        routes[name] = tuple(route)
+    default_route = view.get("default_route")
+    if not isinstance(default_route, str) or default_route not in routes:
+        raise AdapterFailure("malformed workpull.toml")
+    return routes
+
+
+def _validate_config(view: dict[str, Any]) -> None:
+    """Refuse a partial or inconsistent declaration.
+
+    Declaration is the feature gate (design 035), so a
+    declaration that cannot take effect as written --
+    a default route with no routes, a lane named
+    beside no swimlanes, a project that is not a
+    number -- is malformed here, at read time, on
+    every operation, not only where the feature
+    happens to be exercised.
+    """
+    if not set(view) <= _CONFIG_KEYS:
+        raise AdapterFailure("malformed workpull.toml")
+    swimlanes = view.get("swimlanes")
+    for key in ("default_lane", "expedite_lane"):
+        if key in view:
+            if not isinstance(swimlanes, list) or view[key] not in swimlanes:
+                raise AdapterFailure("malformed workpull.toml")
+    if "expedite_lane" in view and view["expedite_lane"] == view.get("default_lane"):
+        raise AdapterFailure("malformed workpull.toml")
+    if "github_project" in view:
+        project = view["github_project"]
+        if isinstance(project, bool) or not isinstance(project, int) or project <= 0:
+            raise AdapterFailure("malformed workpull.toml")
+    _validated_routes(view)
+    if "features" in view:
+        features = view["features"]
+        if (
+            not isinstance(features, dict)
+            or not features
+            or any(
+                not _FEATURE_NAME.match(name)
+                or name != name.strip()
+                or not name.strip()
+                for name in features
+            )
+            or any(not isinstance(value, bool) for value in features.values())
+        ):
+            raise AdapterFailure("malformed workpull.toml")
+
+
 def _config_view(store: GithubStore) -> dict[str, Any]:
     try:
-        return tomllib.loads(store.read_config())
+        view = tomllib.loads(store.read_config())
     except tomllib.TOMLDecodeError as exc:
         raise AdapterFailure("malformed workpull.toml") from exc
+    _validate_config(view)
+    return view
 
 
 def _swimlanes(store: GithubStore) -> tuple[str, ...]:
@@ -679,37 +790,7 @@ def _states(store: GithubStore) -> tuple[str, ...]:
 
 
 def _routes(store: GithubStore) -> dict[str, tuple[str, ...]]:
-    raw = _config_view(store).get("routes")
-    if raw is None:
-        return {}
-    if not isinstance(raw, dict):
-        raise AdapterFailure("malformed workpull.toml")
-    states = _states(store)
-    routes: dict[str, tuple[str, ...]] = {}
-    for name, route in raw.items():
-        if not isinstance(route, list):
-            raise AdapterFailure("malformed workpull.toml")
-        if any(not isinstance(state, str) for state in route):
-            raise AdapterFailure("malformed workpull.toml")
-        if (
-            not route
-            or len(set(route)) != len(route)
-            or any(state not in states for state in route)
-            or route[0] != states[0]
-            or route[-1] != states[-1]
-        ):
-            raise AdapterFailure("malformed workpull.toml")
-        routes[name] = tuple(route)
-    return routes
-
-
-def _default_route(store: GithubStore) -> str | None:
-    default_route = _config_view(store).get("default_route")
-    if default_route is None:
-        return None
-    if not isinstance(default_route, str):
-        raise AdapterFailure("malformed workpull.toml")
-    return default_route
+    return _validated_routes(_config_view(store))
 
 
 def _routing(
@@ -720,13 +801,13 @@ def _routing(
     The default route is required when routes are
     declared and must name one of them; a configuration
     breaking that is malformed, loudly, rather than
-    stranding tickets silently.
+    stranding tickets silently. Both are validated
+    whole at config read time (design 035).
     """
-    routes = _routes(store)
-    default_route = _default_route(store)
-    if routes and default_route not in routes:
-        raise AdapterFailure("malformed workpull.toml")
-    return routes, default_route
+    view = _config_view(store)
+    routes = _validated_routes(view)
+    default_route = view.get("default_route")
+    return routes, default_route if isinstance(default_route, str) else None
 
 
 def _route_for(store: GithubStore, issue: Issue) -> tuple[str, ...] | None:
@@ -894,7 +975,7 @@ def _github_project(store: GithubStore) -> int | None:
     project = _config_view(store).get("github_project")
     if project is None:
         return None
-    if isinstance(project, bool) or not isinstance(project, int):
+    if isinstance(project, bool) or not isinstance(project, int) or project <= 0:
         raise AdapterFailure("malformed workpull.toml")
     return project
 
@@ -932,6 +1013,7 @@ def _render_describe(view: dict[str, Any]) -> str:
         "lane_limits",
         "slack",
         "lane_capacities",
+        "features",
     }
     # Adapter-private keys never reach core.
     private = {"github_project", "routes", "default_route"}
@@ -979,6 +1061,11 @@ def _render_describe(view: dict[str, Any]) -> str:
         lines.append("[slack]")
         for state, quantity in slack.items():
             lines.append(f"{json.dumps(state)} = {_toml_value(quantity)}")
+    if "features" in view:
+        lines.append("")
+        lines.append("[features]")
+        for name in sorted(view["features"]):
+            lines.append(f"{json.dumps(name)} = {_toml_value(view['features'][name])}")
     return "\n".join(lines) + "\n"
 
 

@@ -50,6 +50,22 @@ routing. Do not assume them.
   not recognize, the refusal names it. Fix that key
   in the backend or its config; do not work around
   the refusal.
+- Declaration is the feature gate. A feature is off
+  unless the board declares it in config: lanes,
+  capacities, slack, and routes run only when
+  declared, and the declaration carries the
+  feature's configuration with it. A partial or
+  inconsistent declaration refuses where the config
+  is read; fix the declaration, do not work around
+  the refusal. A temporary toggle for a feature
+  with no config shape is a boolean in one
+  `[features]` table in `workpull.toml`, passed
+  through describe; absent or `false` is dark, and
+  its removal ticket is filed the day the toggle
+  lands. No feature needs a side branch to stay
+  dark. If you need the contract, read
+  `../../design/035-declaration-is-the-feature-gate.md`,
+  then stop and return to this file.
 
 ## Workflow
 

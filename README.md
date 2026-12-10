@@ -108,6 +108,14 @@ see `design/023-three-substate-model.md`,
 `design/025-expedite.md`,
 `design/026-backend-decided-routing.md`, and
 `design/027-dedicated-lane-capacity.md`.
+Declaration is the feature gate: a feature is off
+unless the board declares it, the declaration carries
+its configuration, and a partial or inconsistent
+declaration is refused where the config is read. A
+temporary toggle for a feature with no config shape
+is a boolean in a `[features]` table, passed through
+describe; see
+`design/035-declaration-is-the-feature-gate.md`.
 State names use letters, digits, space, hyphen, or underscore
 only. The first state is intake and the last state is
 the single terminal for all tickets. Routing — which
