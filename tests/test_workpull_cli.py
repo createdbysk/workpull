@@ -48,10 +48,12 @@ def test_top_level_help_lists_commands(
               discard       Discard a ticket.
               finish        Finish work on a ticket.
               get-state     Get a ticket's current state.
+              get-type      Get a ticket's work item type.
               prioritize    Move a ticket to a new priority.
               pull          Pull done tickets into open slots.
               set-lane      Set a ticket's lane.
               stop          Stop work on a ticket.
+              times         Show a ticket's enter and exit times per state and sub-state.
             """),
     }
     # WHEN

@@ -7,8 +7,8 @@ Workpull never assumes them.
 
 ## Current scope
 
-The CLI has fourteen commands: `describe`, `claim-ticket`,
-`adopt`, `prioritize`, `get-state`, `count`, `finish`,
+The CLI has fifteen commands: `describe`, `claim-ticket`,
+`adopt`, `prioritize`, `get-state`, `get-type`, `count`, `finish`,
 `continue`, `stop`, `discard`, `pull`, `set-lane`,
 `board`, and `times`.
 `describe` returns a backend's states and limits as
@@ -107,12 +107,16 @@ any lane past its slice can borrow from, and a
 `[lower_limits]` table naming columns to watch: a
 lower limit is a replenishment signal, never a gate,
 shown by `count` and the board header when a column
-falls below it;
+falls below it, and a `types` list naming the work
+item types: a ticket's type is set at adopt, distinct
+from its route, and read back by `get-type`, the
+board, and `times`;
 see `design/023-three-substate-model.md`,
 `design/025-expedite.md`,
 `design/026-backend-decided-routing.md`,
-`design/027-dedicated-lane-capacity.md`, and
-`design/037-lower-limits.md`.
+`design/027-dedicated-lane-capacity.md`,
+`design/037-lower-limits.md`, and
+`design/038-work-item-types.md`.
 Declaration is the feature gate: a feature is off
 unless the board declares it, the declaration carries
 its configuration, and a partial or inconsistent

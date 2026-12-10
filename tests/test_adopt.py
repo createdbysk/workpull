@@ -726,13 +726,18 @@ def test_adopt_help(runner: CliRunner, normalize_help: NormalizeHelp) -> None:
     # GIVEN
     expected: HelpOutcome = {
         "exit_code": 0,
-        "help_text": normalize_help("""Usage: cli adopt [OPTIONS] TICKET LANE
+        "help_text": normalize_help(
+            """Usage: cli adopt [OPTIONS] TICKET LANE [WORK_TYPE]
 
             Adopt a ticket.
 
+            WORK_TYPE is the ticket's work item type, required when describe declares
+            types and refused when it declares none (design 038).
+
             Options:
               --help  Show this message and exit.
-            """),
+            """
+        ),
     }
     # WHEN
     result = runner.invoke(cli, ["adopt", "--help"])
