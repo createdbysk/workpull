@@ -19,10 +19,14 @@ set, the file is read from the default branch.
 
 Per-ticket data lives on the issue itself: the state
 is the workpull: label, and the priority key, the
-finished flag, and the claim token's SHA-256 hash
-live in the marked TOML block in the issue body. The
-plaintext token is returned once, by the claim hook,
-and is never stored.
+finished flag, the claim token's SHA-256 hash, and
+the enter/exit history live in the marked TOML block
+in the issue body. The plaintext token is returned
+once, by the claim hook, and is never stored. Core
+stamps every mutating hook call with
+WORKPULL_TIMESTAMP (design 029); the history records
+the state and sub-state each transition entered at
+that time, and get-times answers the intervals.
 
 The adapter also maps Workpull states onto GitHub's
 native states (design 024): a ticket reaching a
@@ -35,7 +39,9 @@ core knows none of this.
 """
 
 import base64
+import datetime
 import hashlib
+import re
 import hmac
 import json
 import secrets
@@ -101,10 +107,24 @@ class Issue(NamedTuple):
     state_reason: str | None
 
 
+class HistoryEntry(NamedTuple):
+    state: str
+    substate: str
+    entered: str
+
+
 class Record(NamedTuple):
     key: str
     finished: bool
     token_hash: str | None
+    history: tuple[HistoryEntry, ...] = ()
+
+
+class Interval(NamedTuple):
+    state: str
+    substate: str
+    entered: str
+    exited: str | None
 
 
 class Claim(NamedTuple):
@@ -456,6 +476,56 @@ def store_from_env(env: Mapping[str, str]) -> GithubStore:
     raise AdapterFailure("no GitHub store is configured")
 
 
+_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
+
+
+def _is_timestamp(value: Any) -> bool:
+    # The stamp core sends on every mutating hook call
+    # (design 029): a string in ISO 8601 UTC. The same
+    # shape is stored in the record and answered by
+    # get-times, so one format is validated everywhere.
+    if not isinstance(value, str) or not _TIMESTAMP.match(value):
+        return False
+    try:
+        datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
+def _parse_history(data: dict[str, Any]) -> tuple[HistoryEntry, ...]:
+    # A record written before history existed has no
+    # history key; its times cannot be backfilled, and
+    # recording starts at its next transition.
+    history = data.get("history", [])
+    if not isinstance(history, list):
+        raise AdapterFailure("malformed workpull record")
+    entries: list[HistoryEntry] = []
+    for entry in history:
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"state", "substate", "entered"}
+            or not isinstance(entry["state"], str)
+            or not entry["state"]
+            or entry["substate"] not in ("wait", "in_work", "done")
+            or not _is_timestamp(entry["entered"])
+        ):
+            raise AdapterFailure("malformed workpull record")
+        # The stamp shape is fixed width, so string
+        # order is chronological order; history is in
+        # the order the ticket lived it.
+        if entries and entry["entered"] < entries[-1].entered:
+            raise AdapterFailure("malformed workpull record")
+        entries.append(
+            HistoryEntry(
+                state=entry["state"],
+                substate=entry["substate"],
+                entered=entry["entered"],
+            )
+        )
+    return tuple(entries)
+
+
 def parse_record(body: str) -> Record | None:
     start = body.find(RECORD_START)
     if start < 0:
@@ -481,7 +551,12 @@ def parse_record(body: str) -> Record | None:
     token_hash = data.get("token_hash")
     if token_hash is not None and not isinstance(token_hash, str):
         raise AdapterFailure("malformed workpull record")
-    return Record(key=key, finished=finished, token_hash=token_hash)
+    return Record(
+        key=key,
+        finished=finished,
+        token_hash=token_hash,
+        history=_parse_history(data),
+    )
 
 
 def _record_block(record: Record) -> str:
@@ -490,6 +565,11 @@ def _record_block(record: Record) -> str:
         lines.append("finished = true")
     if record.token_hash is not None:
         lines.append(f'token_hash = "{record.token_hash}"')
+    for entry in record.history:
+        lines.append("[[history]]")
+        lines.append(f'state = "{entry.state}"')
+        lines.append(f'substate = "{entry.substate}"')
+        lines.append(f'entered = "{entry.entered}"')
     return RECORD_START + "\n```toml\n" + "\n".join(lines) + "\n```\n" + RECORD_END
 
 
@@ -791,6 +871,24 @@ def _save_record(store: GithubStore, issue: Issue, record: Record) -> None:
     )
 
 
+def _entered(
+    record: Record, state: str, substate: str, at: str
+) -> tuple[HistoryEntry, ...]:
+    # The history is the entries a ticket lived, in
+    # order; each transition appends the state and
+    # sub-state it enters at the stamped time, and
+    # get-times derives the intervals from the entries
+    # (design 029).
+    return record.history + (HistoryEntry(state=state, substate=substate, entered=at),)
+
+
+def _current_state(issue: Issue, ticket: str) -> str:
+    state = state_of(issue)
+    if state is None:
+        raise AdapterFailure(f"ticket reports no state: {ticket}")
+    return state
+
+
 def _github_project(store: GithubStore) -> int | None:
     project = _config_view(store).get("github_project")
     if project is None:
@@ -920,7 +1018,7 @@ def _adopt_routing(
 
 
 def adopt_ticket(
-    store: GithubStore, ticket: str, to_state: str | None, lane: str
+    store: GithubStore, ticket: str, to_state: str | None, lane: str, at: str
 ) -> str:
     issue = _require_issue(store, ticket)
     if parse_record(issue.body) is not None:
@@ -947,7 +1045,12 @@ def adopt_ticket(
     adopted = _adopted(store)
     keys = [record.key for _, record in _adopted_including_closed(store)]
     key = key_between(max(keys) if keys else None, None)
-    record = Record(key=key, finished=False, token_hash=None)
+    record = Record(
+        key=key,
+        finished=False,
+        token_hash=None,
+        history=(HistoryEntry(state=target_state, substate="wait", entered=at),),
+    )
     target_label = STATE_LABEL_PREFIX + target_state
     labels = (
         issue.labels if target_label in issue.labels else issue.labels + (target_label,)
@@ -972,6 +1075,7 @@ def adopt_ticket(
                 key=spread_key,
                 finished=target_record.finished,
                 token_hash=target_record.token_hash,
+                history=target_record.history,
             )
             if target.number == ticket:
                 store.update_issue(
@@ -1057,6 +1161,7 @@ def prioritize_ticket(store: GithubStore, ticket: str, after: str) -> str:
                     key=spread_key,
                     finished=record.finished,
                     token_hash=record.token_hash,
+                    history=record.history,
                 ),
             )
         return ticket
@@ -1068,12 +1173,13 @@ def prioritize_ticket(store: GithubStore, ticket: str, after: str) -> str:
             key=new_key,
             finished=record.finished,
             token_hash=record.token_hash,
+            history=record.history,
         ),
     )
     return ticket
 
 
-def claim_ticket(store: GithubStore, state: str) -> Claim:
+def claim_ticket(store: GithubStore, state: str, at: str) -> Claim:
     candidates = [
         (issue, record)
         for issue, record in _adopted(store)
@@ -1089,6 +1195,12 @@ def claim_ticket(store: GithubStore, state: str) -> Claim:
     )
     issue, record = candidates[0]
     token = secrets.token_hex(16)
+    # Claiming a finished ticket is a lock on it, not a
+    # sub-state change: it stays done until continue, so
+    # only an unfinished claim enters in work.
+    history = (
+        record.history if record.finished else _entered(record, state, "in_work", at)
+    )
     _save_record(
         store,
         issue,
@@ -1096,12 +1208,13 @@ def claim_ticket(store: GithubStore, state: str) -> Claim:
             key=record.key,
             finished=record.finished,
             token_hash=_token_hash(token),
+            history=history,
         ),
     )
     return Claim(ticket=issue.number, token=token)
 
 
-def stop_ticket(store: GithubStore, ticket: str, token: str) -> str:
+def stop_ticket(store: GithubStore, ticket: str, token: str, at: str) -> str:
     issue = _require_issue(store, ticket)
     record = _validate_token(issue, token)
     if record.finished:
@@ -1109,12 +1222,17 @@ def stop_ticket(store: GithubStore, ticket: str, token: str) -> str:
     _save_record(
         store,
         issue,
-        Record(key=record.key, finished=False, token_hash=None),
+        Record(
+            key=record.key,
+            finished=False,
+            token_hash=None,
+            history=_entered(record, _current_state(issue, ticket), "wait", at),
+        ),
     )
     return ticket
 
 
-def finish_ticket(store: GithubStore, ticket: str, token: str) -> str:
+def finish_ticket(store: GithubStore, ticket: str, token: str, at: str) -> str:
     issue = _require_issue(store, ticket)
     record = _validate_token(issue, token)
     if record.finished:
@@ -1122,12 +1240,17 @@ def finish_ticket(store: GithubStore, ticket: str, token: str) -> str:
     _save_record(
         store,
         issue,
-        Record(key=record.key, finished=True, token_hash=None),
+        Record(
+            key=record.key,
+            finished=True,
+            token_hash=None,
+            history=_entered(record, _current_state(issue, ticket), "done", at),
+        ),
     )
     return ticket
 
 
-def continue_ticket(store: GithubStore, ticket: str, token: str) -> str:
+def continue_ticket(store: GithubStore, ticket: str, token: str, at: str) -> str:
     issue = _require_issue(store, ticket)
     record = _validate_token(issue, token)
     if not record.finished:
@@ -1135,12 +1258,21 @@ def continue_ticket(store: GithubStore, ticket: str, token: str) -> str:
     _save_record(
         store,
         issue,
-        Record(key=record.key, finished=False, token_hash=record.token_hash),
+        Record(
+            key=record.key,
+            finished=False,
+            token_hash=record.token_hash,
+            history=_entered(record, _current_state(issue, ticket), "in_work", at),
+        ),
     )
     return ticket
 
 
-def discard_ticket(store: GithubStore, ticket: str, token: str) -> str:
+def discard_ticket(store: GithubStore, ticket: str, token: str, at: str) -> str:
+    # The stamp is not stored: discard strips the whole
+    # record, history included, so a discarded ticket's
+    # times are not provided. That is this backend's
+    # choice (design 029).
     issue = _require_issue(store, ticket)
     _validate_token(issue, token)
     store.update_issue(
@@ -1224,6 +1356,32 @@ def get_state(store: GithubStore, ticket: str) -> str:
     raise AdapterFailure(f"ticket is not adopted: {ticket}")
 
 
+def get_times(store: GithubStore, ticket: str) -> tuple[Interval, ...]:
+    # The intervals a ticket lived, derived from its
+    # recorded history: each entry exits when the next
+    # one enters, and the last entry is the open
+    # interval the ticket sits in now. A discarded or
+    # unadopted ticket has no record and no times.
+    issue = _require_issue(store, ticket)
+    record = _require_record(issue)
+    intervals: list[Interval] = []
+    for index, entry in enumerate(record.history):
+        exited = (
+            record.history[index + 1].entered
+            if index + 1 < len(record.history)
+            else None
+        )
+        intervals.append(
+            Interval(
+                state=entry.state,
+                substate=entry.substate,
+                entered=entry.entered,
+                exited=exited,
+            )
+        )
+    return tuple(intervals)
+
+
 def list_done(store: GithubStore, state: str) -> tuple[str, ...]:
     # Candidates to pull into the named state: adopted,
     # finished, unclaimed tickets whose route's next
@@ -1298,7 +1456,7 @@ def list_state(store: GithubStore, state: str) -> tuple[StateTicket, ...]:
     return tuple(listed)
 
 
-def system_move(store: GithubStore, ticket: str, to_state: str) -> str:
+def system_move(store: GithubStore, ticket: str, to_state: str, at: str) -> str:
     issue = _require_issue(store, ticket)
     record = _require_record(issue)
     if not record.finished or record.token_hash is not None:
@@ -1323,7 +1481,12 @@ def system_move(store: GithubStore, ticket: str, to_state: str) -> str:
             number=issue.number,
             body=render_body(
                 issue.body,
-                Record(key=record.key, finished=False, token_hash=record.token_hash),
+                Record(
+                    key=record.key,
+                    finished=False,
+                    token_hash=record.token_hash,
+                    history=_entered(record, to_state, "wait", at),
+                ),
             ),
             labels=labels,
             state="closed" if closing else issue.state,
@@ -1340,6 +1503,18 @@ def _require_env(env: Mapping[str, str], name: str) -> str:
     return value
 
 
+def _require_timestamp(env: Mapping[str, str]) -> str:
+    # Core stamps every mutating hook call with
+    # WORKPULL_TIMESTAMP, one clock, core's (design
+    # 029). A missing or malformed stamp means the
+    # operation cannot be recorded, so it does not
+    # happen.
+    timestamp = _require_env(env, "WORKPULL_TIMESTAMP")
+    if not _is_timestamp(timestamp):
+        raise AdapterFailure("WORKPULL_TIMESTAMP is not a timestamp")
+    return timestamp
+
+
 def run_describe(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         return (0, describe_output(store_from_env(env)))
@@ -1352,7 +1527,11 @@ def run_adopt(env: Mapping[str, str]) -> tuple[int, str]:
         ticket = _require_env(env, "WORKPULL_TICKET")
         lane = _require_env(env, "WORKPULL_LANE")
         to_state = env.get("WORKPULL_TO_STATE")
-        return (0, adopt_ticket(store_from_env(env), ticket, to_state, lane) + "\n")
+        at = _require_timestamp(env)
+        return (
+            0,
+            adopt_ticket(store_from_env(env), ticket, to_state, lane, at) + "\n",
+        )
     except AdapterFailure:
         return (1, "")
 
@@ -1369,7 +1548,8 @@ def run_prioritize(env: Mapping[str, str]) -> tuple[int, str]:
 def run_claim_ticket(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         state = _require_env(env, "WORKPULL_STATE")
-        claim = claim_ticket(store_from_env(env), state)
+        at = _require_timestamp(env)
+        claim = claim_ticket(store_from_env(env), state, at)
         return (0, f'ticket = "{claim.ticket}"\ntoken = "{claim.token}"\n')
     except AdapterFailure:
         return (1, "")
@@ -1379,7 +1559,8 @@ def run_stop(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         ticket = _require_env(env, "WORKPULL_TICKET")
         token = _require_env(env, "WORKPULL_TOKEN")
-        return (0, stop_ticket(store_from_env(env), ticket, token) + "\n")
+        at = _require_timestamp(env)
+        return (0, stop_ticket(store_from_env(env), ticket, token, at) + "\n")
     except AdapterFailure:
         return (1, "")
 
@@ -1388,7 +1569,8 @@ def run_finish(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         ticket = _require_env(env, "WORKPULL_TICKET")
         token = _require_env(env, "WORKPULL_TOKEN")
-        return (0, finish_ticket(store_from_env(env), ticket, token) + "\n")
+        at = _require_timestamp(env)
+        return (0, finish_ticket(store_from_env(env), ticket, token, at) + "\n")
     except AdapterFailure:
         return (1, "")
 
@@ -1397,7 +1579,8 @@ def run_continue(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         ticket = _require_env(env, "WORKPULL_TICKET")
         token = _require_env(env, "WORKPULL_TOKEN")
-        return (0, continue_ticket(store_from_env(env), ticket, token) + "\n")
+        at = _require_timestamp(env)
+        return (0, continue_ticket(store_from_env(env), ticket, token, at) + "\n")
     except AdapterFailure:
         return (1, "")
 
@@ -1406,7 +1589,8 @@ def run_discard(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         ticket = _require_env(env, "WORKPULL_TICKET")
         token = _require_env(env, "WORKPULL_TOKEN")
-        return (0, discard_ticket(store_from_env(env), ticket, token) + "\n")
+        at = _require_timestamp(env)
+        return (0, discard_ticket(store_from_env(env), ticket, token, at) + "\n")
     except AdapterFailure:
         return (1, "")
 
@@ -1485,6 +1669,27 @@ def run_system_move(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         ticket = _require_env(env, "WORKPULL_TICKET")
         to_state = _require_env(env, "WORKPULL_TO_STATE")
-        return (0, system_move(store_from_env(env), ticket, to_state) + "\n")
+        at = _require_timestamp(env)
+        return (0, system_move(store_from_env(env), ticket, to_state, at) + "\n")
+    except AdapterFailure:
+        return (1, "")
+
+
+def run_get_times(env: Mapping[str, str]) -> tuple[int, str]:
+    try:
+        ticket = _require_env(env, "WORKPULL_TICKET")
+        intervals = get_times(store_from_env(env), ticket)
+        if not intervals:
+            return (0, "intervals = []\n")
+        lines = []
+        for interval in intervals:
+            lines.append("[[intervals]]")
+            lines.append(f'state = "{interval.state}"')
+            lines.append(f'substate = "{interval.substate}"')
+            lines.append(f'entered = "{interval.entered}"')
+            if interval.exited is not None:
+                lines.append(f'exited = "{interval.exited}"')
+        output = "".join(line + "\n" for line in lines)
+        return (0, output)
     except AdapterFailure:
         return (1, "")

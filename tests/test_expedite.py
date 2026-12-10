@@ -415,6 +415,10 @@ def run_expedite_pull(runner: CliRunner) -> RunExpeditePull:
         states = list(tomllib.loads(describe_result.stdout)["states"])
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+            # Core stamps mutating hooks with
+            # WORKPULL_TIMESTAMP (design 029); the
+            # exact stamp is pinned in test_times.py.
+            hook_env.pop("WORKPULL_TIMESTAMP", None)
             called_hooks.append(hook)
             if hook == env.get("DESCRIBE_HOOK"):
                 if hook_env != {}:
@@ -718,6 +722,10 @@ def run_expedite_finish(runner: CliRunner) -> RunExpediteFinish:
         moved_tickets: set[str] = set()
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+            # Core stamps mutating hooks with
+            # WORKPULL_TIMESTAMP (design 029); the
+            # exact stamp is pinned in test_times.py.
+            hook_env.pop("WORKPULL_TIMESTAMP", None)
             called_hooks.append(hook)
             if hook == env.get("GET_STATE_HOOK"):
                 if hook_env != {"WORKPULL_TICKET": ticket}:
@@ -964,6 +972,10 @@ def run_expedite_adopt(runner: CliRunner) -> RunExpediteAdopt:
         captured_env: dict[str, str] = {}
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+            # Core stamps mutating hooks with
+            # WORKPULL_TIMESTAMP (design 029); the
+            # exact stamp is pinned in test_times.py.
+            hook_env.pop("WORKPULL_TIMESTAMP", None)
             called_hooks.append(hook)
             if hook == env.get("GET_STATE_HOOK"):
                 if hook_env != {"WORKPULL_TICKET": ticket}:
@@ -1207,7 +1219,7 @@ def main():
             sys.exit(1)
         sys.stdout.write(ticket["lane"] + "\n")
     elif hook == "claim-ticket":
-        check_env({"WORKPULL_STATE"})
+        check_env({"WORKPULL_STATE", "WORKPULL_TIMESTAMP"})
         state_name = os.environ["WORKPULL_STATE"]
         candidates = [
             ticket
@@ -1226,7 +1238,7 @@ def main():
             'ticket = "' + ticket_id + '"\ntoken = "token-' + ticket_id + '"\n'
         )
     elif hook == "finish":
-        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN"})
+        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN", "WORKPULL_TIMESTAMP"})
         ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
         if (
             ticket is None
@@ -1239,7 +1251,7 @@ def main():
         save_state(state)
         sys.stdout.write(ticket["ticket"] + "\n")
     elif hook == "continue":
-        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN"})
+        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN", "WORKPULL_TIMESTAMP"})
         ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
         if (
             ticket is None
@@ -1251,7 +1263,7 @@ def main():
         save_state(state)
         sys.stdout.write(ticket["ticket"] + "\n")
     elif hook == "stop":
-        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN"})
+        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN", "WORKPULL_TIMESTAMP"})
         ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
         if (
             ticket is None
@@ -1277,7 +1289,7 @@ def main():
         names = ", ".join('"' + ticket["ticket"] + '"' for ticket in done)
         sys.stdout.write("tickets = [" + names + "]\n")
     elif hook == "system-move":
-        check_env({"WORKPULL_TICKET", "WORKPULL_TO_STATE"})
+        check_env({"WORKPULL_TICKET", "WORKPULL_TO_STATE", "WORKPULL_TIMESTAMP"})
         ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
         to_state = os.environ["WORKPULL_TO_STATE"]
         if (
@@ -1292,7 +1304,7 @@ def main():
         save_state(state)
         sys.stdout.write(ticket["ticket"] + "\n")
     elif hook == "discard":
-        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN"})
+        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN", "WORKPULL_TIMESTAMP"})
         ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
         if ticket is None or ticket["token"] != os.environ["WORKPULL_TOKEN"]:
             sys.exit(1)
@@ -1300,7 +1312,7 @@ def main():
         save_state(state)
         sys.stdout.write(ticket["ticket"] + "\n")
     elif hook == "adopt":
-        check_env({"WORKPULL_TICKET", "WORKPULL_LANE"})
+        check_env({"WORKPULL_TICKET", "WORKPULL_LANE", "WORKPULL_TIMESTAMP"})
         ticket_id = os.environ["WORKPULL_TICKET"]
         if ticket_id not in state["unadopted"]:
             sys.exit(1)

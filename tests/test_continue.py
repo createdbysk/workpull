@@ -36,7 +36,7 @@ def write_mock_hook(ticket_id: str, token: str, hook_command: HookCommand) -> st
         "    sys.exit(1)\n"
         "if os.environ.get('WORKPULL_TOKEN') != 'token-1':\n"
         "    sys.exit(1)\n"
-        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_TICKET', 'WORKPULL_TOKEN'}:\n"
+        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_TICKET', 'WORKPULL_TOKEN', 'WORKPULL_TIMESTAMP'}:\n"
         "    sys.exit(1)\n"
         f"sys.stdout.write('{ticket_id}\\n')\n"
     )
@@ -58,6 +58,10 @@ def run_continue(runner: CliRunner) -> RunContinue:
         ticket: str, token: str, env: dict[str, str], hook_result: HookResult
     ) -> Result:
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+            # Core stamps mutating hooks with
+            # WORKPULL_TIMESTAMP (design 029); the
+            # exact stamp is pinned in test_times.py.
+            hook_env.pop("WORKPULL_TIMESTAMP", None)
             if hook != env.get("CONTINUE_HOOK"):
                 return HookResult(1, "", "")
             if hook_env != {"WORKPULL_TICKET": ticket, "WORKPULL_TOKEN": token}:

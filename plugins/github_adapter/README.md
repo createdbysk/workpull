@@ -71,6 +71,7 @@ and `<path>` with this directory's path:
 - `SYSTEM_MOVE_HOOK="<python> <path>/system_move.py"`
 - `GET_LANE_HOOK="<python> <path>/get_lane.py"`
 - `SET_LANE_HOOK="<python> <path>/set_lane.py"`
+- `GET_TIMES_HOOK="<python> <path>/get_times.py"`
 
 The lane hooks are called only when `workpull.toml`
 declares `swimlanes`; a lane-free configuration never
@@ -160,9 +161,16 @@ sees them.
   and `<!-- workpull:record:end -->`: the priority
   order key (`key`), the finished flag (`finished`,
   only while the ticket is finished in its state),
-  and the claim token's hash (`token_hash`, only
-  while it is claimed). The adapter rewrites only
-  that block; the rest of the body is left as it is.
+  the claim token's hash (`token_hash`, only
+  while it is claimed), and the history
+  (`[[history]]` entries: the state and sub-state
+  each transition entered, at the time core stamped
+  the hook call with `WORKPULL_TIMESTAMP`). The
+  adapter rewrites only that block; the rest of the
+  body is left as it is. `times` answers the
+  intervals derived from the history; discard
+  strips the record whole, so a discarded ticket's
+  times are not provided.
 - Priority keys are fractional order keys: decimal
   digit strings compared as fractions, never floats.
   A prioritize move computes the midpoint after the

@@ -68,7 +68,7 @@ def write_mock_hook(ticket_id: str, hook_command: HookCommand) -> str:
         "    sys.exit(1)\n"
         "if os.environ.get('WORKPULL_LANE') != 'WORKPULL_NO_LANE':\n"
         "    sys.exit(1)\n"
-        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_TICKET', 'WORKPULL_LANE'}:\n"
+        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_TICKET', 'WORKPULL_LANE', 'WORKPULL_TIMESTAMP'}:\n"
         "    sys.exit(1)\n"
         f"sys.stdout.write('{ticket_id}\\n')\n"
     )
@@ -96,6 +96,10 @@ def run_adopt(runner: CliRunner) -> RunAdopt:
         ticket: str, lane: str, env: dict[str, str], hook_result: HookResult
     ) -> Result:
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+            # Core stamps mutating hooks with
+            # WORKPULL_TIMESTAMP (design 029); the
+            # exact stamp is pinned in test_times.py.
+            hook_env.pop("WORKPULL_TIMESTAMP", None)
             if hook == env.get("DESCRIBE_HOOK"):
                 if hook_env != {}:
                     return HookResult(1, "", "")
@@ -226,6 +230,10 @@ def run_adopt_in_progress(runner: CliRunner) -> RunAdoptInProgress:
         calls: list[HookCall] = []
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+            # Core stamps mutating hooks with
+            # WORKPULL_TIMESTAMP (design 029); the
+            # exact stamp is pinned in test_times.py.
+            hook_env.pop("WORKPULL_TIMESTAMP", None)
             calls.append(HookCall(hook=hook, hook_env=dict(hook_env)))
             result = results_by_hook.get(hook)
             if result is None:

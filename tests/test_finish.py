@@ -100,6 +100,10 @@ def _run_finish(
     moved_tickets: set[str] = set()
 
     def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+        # Core stamps mutating hooks with
+        # WORKPULL_TIMESTAMP (design 029); the
+        # exact stamp is pinned in test_times.py.
+        hook_env.pop("WORKPULL_TIMESTAMP", None)
         called_hooks.append(hook)
         if hook == env.get("GET_STATE_HOOK"):
             if hook_env != {"WORKPULL_TICKET": ticket}:
@@ -837,7 +841,7 @@ def write_mock_system_move_hook(hook_command: HookCommand) -> str:
         "    sys.exit(1)\n"
         "if os.environ.get('WORKPULL_TO_STATE') != 'In Progress':\n"
         "    sys.exit(1)\n"
-        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_TICKET', 'WORKPULL_TO_STATE'}:\n"
+        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_TICKET', 'WORKPULL_TO_STATE', 'WORKPULL_TIMESTAMP'}:\n"
         "    sys.exit(1)\n"
         "Path('moved_ticket_1').write_text('moved')\n"
         "sys.stdout.write('ticket-1\\n')\n"
@@ -853,7 +857,7 @@ def write_mock_finish_hook(ticket_id: str, hook_command: HookCommand) -> str:
         "    sys.exit(1)\n"
         "if os.environ.get('WORKPULL_TOKEN') != 'token-1':\n"
         "    sys.exit(1)\n"
-        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_TICKET', 'WORKPULL_TOKEN'}:\n"
+        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_TICKET', 'WORKPULL_TOKEN', 'WORKPULL_TIMESTAMP'}:\n"
         "    sys.exit(1)\n"
         f"sys.stdout.write('{ticket_id}\\n')\n"
     )

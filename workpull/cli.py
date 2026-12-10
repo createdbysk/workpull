@@ -17,6 +17,7 @@ What this code guarantees, and what it does not:
   backend text safe to follow as instructions.
 """
 
+import datetime
 import html
 import os
 import re
@@ -38,6 +39,21 @@ class HookResult(NamedTuple):
 
 
 RunHook = Callable[[str, dict[str, str]], HookResult]
+
+Clock = Callable[[], str]
+
+
+def _utc_now() -> str:
+    # One clock, core's: every mutating hook call is
+    # stamped with the time core commanded it, in UTC,
+    # ISO 8601, so the backend records enter and exit
+    # times on a single time base (design 029).
+    return (
+        datetime.datetime.now(datetime.timezone.utc)
+        .isoformat(timespec="microseconds")
+        .replace("+00:00", "Z")
+    )
+
 
 _STATE_NAME = re.compile(r"^[A-Za-z0-9 _-]+$")
 
@@ -275,13 +291,13 @@ def format_describe(view: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def claim_ticket(state: str, run_hook_fn: RunHook) -> None:
+def claim_ticket(state: str, run_hook_fn: RunHook, clock: Clock) -> None:
     """Claim a single ticket in a state."""
     hook = os.environ.get("CLAIM_TICKET_HOOK")
     if not hook:
         click.echo("CLAIM_TICKET_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
-    result = run_hook_fn(hook, {"WORKPULL_STATE": state})
+    result = run_hook_fn(hook, {"WORKPULL_STATE": state, "WORKPULL_TIMESTAMP": clock()})
     if result.returncode != 0:
         raise click.exceptions.Exit(result.returncode)
     try:
@@ -338,9 +354,10 @@ def cli(ctx: click.Context) -> None:
     in ctx.obj, keeps it, so tests can inject a fake.
     """
     if ctx.obj is None:
-        empty_obj: dict[str, RunHook] = {}
+        empty_obj: dict[str, Any] = {}
         ctx.obj = empty_obj
     ctx.obj.setdefault("run_hook", run_hook)
+    ctx.obj.setdefault("clock", _utc_now)
 
 
 def _validate_adopt_lane(lane: str, view: dict[str, Any]) -> None:
@@ -399,7 +416,7 @@ def _adopt_target_state(
     return state
 
 
-def adopt(ticket: str, lane: str, run_hook_fn: RunHook) -> None:
+def adopt(ticket: str, lane: str, run_hook_fn: RunHook, clock: Clock) -> None:
     """Adopt a ticket."""
     hook = os.environ.get("ADOPT_HOOK")
     if not hook:
@@ -408,7 +425,11 @@ def adopt(ticket: str, lane: str, run_hook_fn: RunHook) -> None:
     view = _fetch_describe_view(run_hook_fn)
     _validate_adopt_lane(lane, view)
     to_state = _adopt_target_state(ticket, lane, view, run_hook_fn)
-    hook_env = {"WORKPULL_TICKET": ticket, "WORKPULL_LANE": lane}
+    hook_env = {
+        "WORKPULL_TICKET": ticket,
+        "WORKPULL_LANE": lane,
+        "WORKPULL_TIMESTAMP": clock(),
+    }
     if to_state is not None:
         hook_env["WORKPULL_TO_STATE"] = to_state
     result = run_hook_fn(hook, hook_env)
@@ -437,13 +458,20 @@ def prioritize(ticket: str, after: str, run_hook_fn: RunHook) -> None:
     click.echo(ticket_id)
 
 
-def discard(ticket: str, token: str, run_hook_fn: RunHook) -> None:
+def discard(ticket: str, token: str, run_hook_fn: RunHook, clock: Clock) -> None:
     """Discard a ticket."""
     hook = os.environ.get("DISCARD_HOOK")
     if not hook:
         click.echo("DISCARD_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
-    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TOKEN": token})
+    result = run_hook_fn(
+        hook,
+        {
+            "WORKPULL_TICKET": ticket,
+            "WORKPULL_TOKEN": token,
+            "WORKPULL_TIMESTAMP": clock(),
+        },
+    )
     if result.returncode != 0:
         raise click.exceptions.Exit(result.returncode)
     ticket_id = result.stdout.strip()
@@ -833,7 +861,9 @@ def board(css: str, run_hook_fn: RunHook) -> None:
     click.echo(render_board(view, counts, tickets, lane_totals, css))
 
 
-def _system_move(ticket: str, to_state: str, run_hook_fn: RunHook) -> None:
+def _system_move(
+    ticket: str, to_state: str, run_hook_fn: RunHook, clock: Clock
+) -> None:
     # Callers check capacity first, in the state and in
     # the ticket's lane; this only runs the hook.
     hook = os.environ.get("SYSTEM_MOVE_HOOK")
@@ -841,7 +871,12 @@ def _system_move(ticket: str, to_state: str, run_hook_fn: RunHook) -> None:
         click.echo("SYSTEM_MOVE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
     result = run_hook_fn(
-        hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TO_STATE": to_state}
+        hook,
+        {
+            "WORKPULL_TICKET": ticket,
+            "WORKPULL_TO_STATE": to_state,
+            "WORKPULL_TIMESTAMP": clock(),
+        },
     )
     if result.returncode != 0:
         raise click.exceptions.Exit(result.returncode)
@@ -895,7 +930,7 @@ def _fetch_pull_candidates(state: str, run_hook_fn: RunHook) -> list[str]:
 
 
 def _pull_one_candidate_into(
-    state: str, view: dict[str, Any], run_hook_fn: RunHook
+    state: str, view: dict[str, Any], run_hook_fn: RunHook, clock: Clock
 ) -> str | None:
     # No list hook means no pull is attempted, so the
     # walk moves nothing and finish keeps only its
@@ -912,7 +947,7 @@ def _pull_one_candidate_into(
     working_states = _working_states(view)
     if "swimlanes" not in view or state not in working_states:
         if expedite_lane is None or counts.count < view["wip_limits"][state]:
-            _system_move(candidates[0], state, run_hook_fn)
+            _system_move(candidates[0], state, run_hook_fn, clock)
             return candidates[0]
         # The state is at its limit and an expedite lane
         # is declared: only an expedite candidate may
@@ -921,7 +956,7 @@ def _pull_one_candidate_into(
         # first candidate moves and no lane is fetched.
         for candidate in candidates:
             if _fetch_lane(candidate, view, run_hook_fn) == expedite_lane:
-                _system_move(candidate, state, run_hook_fn)
+                _system_move(candidate, state, run_hook_fn, clock)
                 return candidate
         return None
     totals: dict[str, int] | None = None
@@ -946,12 +981,14 @@ def _pull_one_candidate_into(
                 totals = _lane_totals(view, {state: counts}, run_hook_fn)
             if not totals[lane] < view["lane_limits"][lane]:
                 continue
-        _system_move(candidate, state, run_hook_fn)
+        _system_move(candidate, state, run_hook_fn, clock)
         return candidate
     return None
 
 
-def _pull_walk(view: dict[str, Any], run_hook_fn: RunHook, echo_moves: bool) -> None:
+def _pull_walk(
+    view: dict[str, Any], run_hook_fn: RunHook, clock: Clock, echo_moves: bool
+) -> None:
     # One backwards walk for pull and finish: visit
     # every state in reverse describe order, terminal
     # first, and at each state pull candidates until
@@ -961,24 +998,24 @@ def _pull_walk(view: dict[str, Any], run_hook_fn: RunHook, echo_moves: bool) -> 
     # the moves, whatever the backend's routing.
     for state in reversed(view["states"]):
         while True:
-            moved = _pull_one_candidate_into(state, view, run_hook_fn)
+            moved = _pull_one_candidate_into(state, view, run_hook_fn, clock)
             if moved is None:
                 break
             if echo_moves:
                 click.echo(moved)
 
 
-def pull(run_hook_fn: RunHook) -> None:
+def pull(run_hook_fn: RunHook, clock: Clock) -> None:
     """Pull done tickets into open slots."""
     view = _fetch_describe_view(run_hook_fn)
-    _pull_walk(view, run_hook_fn, True)
+    _pull_walk(view, run_hook_fn, clock, True)
 
 
 @cli.command(name="pull")
 @click.pass_context
 def pull_command(ctx: click.Context) -> None:
     """Pull done tickets into open slots."""
-    pull(ctx.obj["run_hook"])
+    pull(ctx.obj["run_hook"], ctx.obj["clock"])
 
 
 @cli.command(name="adopt")
@@ -987,7 +1024,7 @@ def pull_command(ctx: click.Context) -> None:
 @click.pass_context
 def adopt_command(ctx: click.Context, ticket: str, lane: str) -> None:
     """Adopt a ticket."""
-    adopt(ticket, lane, ctx.obj["run_hook"])
+    adopt(ticket, lane, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
 @cli.command(name="claim-ticket")
@@ -995,7 +1032,7 @@ def adopt_command(ctx: click.Context, ticket: str, lane: str) -> None:
 @click.pass_context
 def claim_ticket_command(ctx: click.Context, state: str) -> None:
     """Claim a single ticket in a state."""
-    claim_ticket(state, ctx.obj["run_hook"])
+    claim_ticket(state, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
 @cli.command(name="prioritize")
@@ -1013,7 +1050,7 @@ def prioritize_command(ctx: click.Context, ticket: str, after: str) -> None:
 @click.pass_context
 def discard_command(ctx: click.Context, ticket: str, token: str) -> None:
     """Discard a ticket."""
-    discard(ticket, token, ctx.obj["run_hook"])
+    discard(ticket, token, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
 @cli.command(name="count")
@@ -1106,14 +1143,21 @@ def set_lane_command(ctx: click.Context, ticket: str, lane: str, token: str) -> 
     set_lane(ticket, lane, token, ctx.obj["run_hook"])
 
 
-def finish(ticket: str, token: str, run_hook_fn: RunHook) -> None:
+def finish(ticket: str, token: str, run_hook_fn: RunHook, clock: Clock) -> None:
     """Finish work on a ticket."""
     view = _fetch_describe_view(run_hook_fn)
     hook = os.environ.get("FINISH_HOOK")
     if not hook:
         click.echo("FINISH_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
-    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TOKEN": token})
+    result = run_hook_fn(
+        hook,
+        {
+            "WORKPULL_TICKET": ticket,
+            "WORKPULL_TOKEN": token,
+            "WORKPULL_TIMESTAMP": clock(),
+        },
+    )
     if result.returncode != 0:
         raise click.exceptions.Exit(result.returncode)
     ticket_id = result.stdout.strip()
@@ -1124,7 +1168,7 @@ def finish(ticket: str, token: str, run_hook_fn: RunHook) -> None:
     # pull command runs, silently. The finished ticket
     # moves when the walk reaches the state its route
     # leads to, as the backend answers it.
-    _pull_walk(view, run_hook_fn, False)
+    _pull_walk(view, run_hook_fn, clock, False)
     click.echo(ticket_id)
 
 
@@ -1134,16 +1178,25 @@ def finish(ticket: str, token: str, run_hook_fn: RunHook) -> None:
 @click.pass_context
 def finish_command(ctx: click.Context, ticket: str, token: str) -> None:
     """Finish work on a ticket."""
-    finish(ticket, token, ctx.obj["run_hook"])
+    finish(ticket, token, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
-def continue_ticket(ticket: str, token: str, run_hook_fn: RunHook) -> None:
+def continue_ticket(
+    ticket: str, token: str, run_hook_fn: RunHook, clock: Clock
+) -> None:
     """Continue work on a ticket."""
     hook = os.environ.get("CONTINUE_HOOK")
     if not hook:
         click.echo("CONTINUE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
-    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TOKEN": token})
+    result = run_hook_fn(
+        hook,
+        {
+            "WORKPULL_TICKET": ticket,
+            "WORKPULL_TOKEN": token,
+            "WORKPULL_TIMESTAMP": clock(),
+        },
+    )
     if result.returncode != 0:
         raise click.exceptions.Exit(result.returncode)
     ticket_id = result.stdout.strip()
@@ -1159,16 +1212,23 @@ def continue_ticket(ticket: str, token: str, run_hook_fn: RunHook) -> None:
 @click.pass_context
 def continue_command(ctx: click.Context, ticket: str, token: str) -> None:
     """Continue work on a ticket."""
-    continue_ticket(ticket, token, ctx.obj["run_hook"])
+    continue_ticket(ticket, token, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
-def stop(ticket: str, token: str, run_hook_fn: RunHook) -> None:
+def stop(ticket: str, token: str, run_hook_fn: RunHook, clock: Clock) -> None:
     """Stop work on a ticket."""
     hook = os.environ.get("STOP_HOOK")
     if not hook:
         click.echo("STOP_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
-    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TOKEN": token})
+    result = run_hook_fn(
+        hook,
+        {
+            "WORKPULL_TICKET": ticket,
+            "WORKPULL_TOKEN": token,
+            "WORKPULL_TIMESTAMP": clock(),
+        },
+    )
     if result.returncode != 0:
         raise click.exceptions.Exit(result.returncode)
     ticket_id = result.stdout.strip()
@@ -1184,7 +1244,7 @@ def stop(ticket: str, token: str, run_hook_fn: RunHook) -> None:
 @click.pass_context
 def stop_command(ctx: click.Context, ticket: str, token: str) -> None:
     """Stop work on a ticket."""
-    stop(ticket, token, ctx.obj["run_hook"])
+    stop(ticket, token, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
 @cli.command(name="describe")
@@ -1192,6 +1252,142 @@ def stop_command(ctx: click.Context, ticket: str, token: str) -> None:
 def describe_command(ctx: click.Context) -> None:
     """Describe a backend's states and limits."""
     describe(ctx.obj["run_hook"])
+
+
+_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
+
+
+def _is_timestamp(value: Any) -> bool:
+    # A timestamp is a string in ISO 8601 UTC, the shape
+    # core stamps mutating hooks with (design 029). A
+    # TOML datetime is not a string and is refused: one
+    # format everywhere, env, record, and answer.
+    if not isinstance(value, str) or not _TIMESTAMP.match(value):
+        return False
+    try:
+        datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
+class TicketInterval(NamedTuple):
+    state: str
+    substate: str
+    entered: str
+    exited: str | None
+
+
+def validate_times(doc: dict[str, Any]) -> str | None:
+    """Validate a parsed get-times document. Returns an error string or None.
+
+    Contract, for hook authors: exactly intervals, a list
+    of tables in the order the ticket lived them. Each
+    table has state, substate, and entered, and exited
+    when the interval has closed; the open interval, the
+    one the ticket sits in now, has no exited. State is
+    a state name in the describe shape; it is not checked
+    against the current describe, because history can
+    name a state the board no longer declares. Substate
+    is one of wait, in_work, done. Entered and exited are
+    ISO 8601 UTC timestamp strings with microseconds,
+    entered never runs backwards from one interval to
+    the next, only the last interval may be open, and
+    exited is never before entered. Whether intervals
+    touch end to start is not checked. Queue time is
+    the wait intervals, touch time the in_work
+    intervals, and
+    finished-but-not-pulled time the done intervals
+    (design 029). Whether a discarded ticket's intervals
+    are answered at all is the backend's choice.
+    """
+    if set(doc) != {"intervals"} or not isinstance(doc["intervals"], list):
+        return "invalid get-times output: expected intervals"
+    previous_entered: str | None = None
+    for index, entry in enumerate(doc["intervals"]):
+        if not isinstance(entry, dict) or set(entry) not in (
+            {"state", "substate", "entered"},
+            {"state", "substate", "entered", "exited"},
+        ):
+            return "invalid get-times output: expected state, substate, entered"
+        if not isinstance(entry["state"], str) or not _STATE_NAME.match(entry["state"]):
+            return "invalid get-times output: invalid state"
+        if entry["substate"] not in ("wait", "in_work", "done"):
+            return "invalid get-times output: invalid substate"
+        if not _is_timestamp(entry["entered"]):
+            return "invalid get-times output: invalid entered"
+        # The stamp shape is fixed width, so string
+        # order is chronological order.
+        if previous_entered is not None and entry["entered"] < previous_entered:
+            return "invalid get-times output: entered runs backwards"
+        previous_entered = entry["entered"]
+        if "exited" not in entry and index != len(doc["intervals"]) - 1:
+            return "invalid get-times output: open interval is not last"
+        if "exited" in entry and (
+            not _is_timestamp(entry["exited"])
+            or datetime.datetime.fromisoformat(entry["exited"].replace("Z", "+00:00"))
+            < datetime.datetime.fromisoformat(entry["entered"].replace("Z", "+00:00"))
+        ):
+            return "invalid get-times output: invalid exited"
+    return None
+
+
+def format_times(intervals: list[TicketInterval]) -> str:
+    """Render validated intervals in normalized TOML, no raw hook text.
+
+    State names match the describe name shape and
+    timestamps match the timestamp shape, so
+    double-quoting them needs no escaping.
+    """
+    if not intervals:
+        return "intervals = []"
+    lines: list[str] = []
+    for interval in intervals:
+        lines.append("[[intervals]]")
+        lines.append(f'state = "{interval.state}"')
+        lines.append(f'substate = "{interval.substate}"')
+        lines.append(f'entered = "{interval.entered}"')
+        if interval.exited is not None:
+            lines.append(f'exited = "{interval.exited}"')
+    return "\n".join(lines)
+
+
+def times(ticket: str, run_hook_fn: RunHook) -> None:
+    """Show a ticket's enter and exit times per state and sub-state."""
+    hook = os.environ.get("GET_TIMES_HOOK")
+    if not hook:
+        click.echo("GET_TIMES_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket})
+    if result.returncode != 0:
+        raise click.exceptions.Exit(result.returncode)
+    try:
+        doc = tomllib.loads(result.stdout)
+    except tomllib.TOMLDecodeError as exc:
+        click.echo(f"get-times hook output is not valid TOML: {exc}", err=True)
+        raise click.exceptions.Exit(2)
+    error = validate_times(doc)
+    if error:
+        click.echo(error, err=True)
+        raise click.exceptions.Exit(2)
+    intervals = [
+        TicketInterval(
+            state=entry["state"],
+            substate=entry["substate"],
+            entered=entry["entered"],
+            exited=entry.get("exited"),
+        )
+        for entry in doc["intervals"]
+    ]
+    click.echo(format_times(intervals))
+
+
+@cli.command(name="times")
+@click.argument("ticket")
+@click.pass_context
+def times_command(ctx: click.Context, ticket: str) -> None:
+    """Show a ticket's enter and exit times per state and sub-state."""
+    times(ticket, ctx.obj["run_hook"])
 
 
 @cli.command(name="board")
