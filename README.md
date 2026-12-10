@@ -125,6 +125,10 @@ Hooks are operator-trusted code: they run with no shell, their
 output is parsed and schema-validated, never evaluated, and
 printed output must still be treated as untrusted text by the
 consumer.
+When a hook exits non-zero, the refusal names the hook and
+its exit code and carries its stderr, or says the hook wrote
+nothing; a claim token is redacted from that stderr, and the
+claim hook's stderr is withheld whole.
 
 ## Develop
 
