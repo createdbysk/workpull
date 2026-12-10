@@ -66,6 +66,17 @@ routing. Do not assume them.
   dark. If you need the contract, read
   `../../design/035-declaration-is-the-feature-gate.md`,
   then stop and return to this file.
+- Release notes land with the change. Every landing
+  that changes operator-visible behavior — commands,
+  config, hooks, refusals, rendered output — adds its
+  entry to the Unreleased section of `CHANGELOG.md`
+  in the same change, grouped by operator impact
+  (Breaking / Action required, Added, Changed, Fixed),
+  outcome first, ticket reference after, and the exact
+  operator action stated, or explicitly none. An
+  operator pulling a new version reads `CHANGELOG.md`
+  instead of commit history; a landing with no entry
+  meets them as a surprise.
 
 ## Workflow
 
