@@ -135,7 +135,12 @@ python scripts/dev.py type
 python scripts/dev.py coverage
 ```
 
-See `AGENTS.md` for the full workflow.
+See `AGENTS.md` for the full workflow. Every landing
+that changes operator-visible behavior adds its entry
+to the Unreleased section of `CHANGELOG.md` in the
+same change, stating the operator action or explicitly
+none; an operator pulling a new version reads
+`CHANGELOG.md` first.
 
 ## License
 

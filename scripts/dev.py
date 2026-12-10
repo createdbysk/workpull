@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LINT_FILES = [
     "AGENTS.md",
     "README.md",
+    "CHANGELOG.md",
     "CONTRIBUTING.md",
     ".agents/skills/workpull/SKILL.md",
     ".agents/skills/develop-workpull/SKILL.md",
