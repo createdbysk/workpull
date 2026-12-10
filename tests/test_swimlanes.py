@@ -2,6 +2,7 @@
 
 import os
 import tomllib
+from pathlib import Path
 from typing import NamedTuple, TypedDict
 
 import pytest
@@ -933,9 +934,10 @@ def run_lane_finish(runner: CliRunner) -> RunLaneFinish:
 
         result = runner.invoke(
             cli,
-            ["finish", ticket, token],
+            ["finish", ticket, "-"],
             env=env,
             obj={"run_hook": _fake_run_hook},
+            input=token + "\n",
         )
         return LaneFinishRun(result=result, called_hooks=tuple(called_hooks))
 
@@ -1212,7 +1214,7 @@ def test_finish_without_default_lane_pulls_from_first_state(
 
 
 def test_claim_in_default_lane_then_finish_then_set_lane_then_continue_then_finish(
-    runner: CliRunner,
+    runner: CliRunner, tmp_path: Path
 ) -> None:
     # GIVEN
     env = lane_finish_env()
@@ -1292,46 +1294,54 @@ def test_claim_in_default_lane_then_finish_then_set_lane_then_continue_then_fini
         return HookResult(1, "", "")
 
     # WHEN
+    claim_file = str(tmp_path / "claim.toml")
     claim = runner.invoke(
-        cli, ["claim-ticket", "Backlog"], env=env, obj={"run_hook": _fake_run_hook}
-    )
-    finished = runner.invoke(
         cli,
-        ["finish", "ticket-1", "token-1"],
+        ["claim-ticket", "Backlog", claim_file],
         env=env,
         obj={"run_hook": _fake_run_hook},
     )
+    finished = runner.invoke(
+        cli,
+        ["finish", "ticket-1", claim_file],
+        env=env,
+        obj={"run_hook": _fake_run_hook},
+    )
+    reclaim_file = str(tmp_path / "reclaim.toml")
     reclaim = runner.invoke(
-        cli, ["claim-ticket", "Backlog"], env=env, obj={"run_hook": _fake_run_hook}
+        cli,
+        ["claim-ticket", "Backlog", reclaim_file],
+        env=env,
+        obj={"run_hook": _fake_run_hook},
     )
     set_lane = runner.invoke(
         cli,
-        ["set-lane", "ticket-1", "Bug", "token-1"],
+        ["set-lane", "ticket-1", "Bug", reclaim_file],
         env=env,
         obj={"run_hook": _fake_run_hook},
     )
     continued = runner.invoke(
         cli,
-        ["continue", "ticket-1", "token-1"],
+        ["continue", "ticket-1", reclaim_file],
         env=env,
         obj={"run_hook": _fake_run_hook},
     )
     pulled = runner.invoke(
         cli,
-        ["finish", "ticket-1", "token-1"],
+        ["finish", "ticket-1", reclaim_file],
         env=env,
         obj={"run_hook": _fake_run_hook},
     )
     # THEN
     assert claim.exception is None
     assert claim.exit_code == 0
-    assert claim.output == 'ticket = "ticket-1"\ntoken = "token-1"\n'
+    assert claim.output == "ticket-1\n"
     assert finished.exception is None
     assert finished.exit_code == 0
     assert finished.output == "ticket-1\n"
     assert reclaim.exception is None
     assert reclaim.exit_code == 0
-    assert reclaim.output == 'ticket = "ticket-1"\ntoken = "token-1"\n'
+    assert reclaim.output == "ticket-1\n"
     assert set_lane.exception is None
     assert set_lane.exit_code == 0
     assert set_lane.output == "ticket-1\n"
@@ -1767,9 +1777,10 @@ def test_finish_walk_lane_room_in_priority_order(
     # WHEN
     result = runner.invoke(
         cli,
-        ["finish", "ticket-1", "token-1"],
+        ["finish", "ticket-1", "-"],
         env=env,
         obj={"run_hook": _fake_run_hook},
+        input="token-1\n",
     )
     # THEN
     assert result.exception is None
@@ -2167,9 +2178,10 @@ def _run_multi_finish(
 
     result = runner.invoke(
         cli,
-        ["finish", "ticket-1", "token-1"],
+        ["finish", "ticket-1", "-"],
         env=env,
         obj={"run_hook": _fake_run_hook},
+        input="token-1\n",
     )
     return LaneFinishRun(result=result, called_hooks=tuple(called_hooks))
 

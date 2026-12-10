@@ -1,6 +1,7 @@
 """Tests for the expedite class of service (design 025), through Click's runner."""
 
 import contextlib
+import itertools
 import json
 import os
 import tomllib
@@ -13,6 +14,13 @@ from collections.abc import Callable
 from workpull.cli import HookResult, cli
 
 RunDescribe = Callable[[dict[str, str], HookResult], Result]
+
+
+_claim_file_counter = itertools.count(1)
+
+
+def next_claim_file() -> str:
+    return f"claim-{next(_claim_file_counter)}.toml"
 
 
 class DescribeOutcome(TypedDict, total=False):
@@ -775,9 +783,10 @@ def run_expedite_finish(runner: CliRunner) -> RunExpediteFinish:
 
         result = runner.invoke(
             cli,
-            ["finish", ticket, token],
+            ["finish", ticket, "-"],
             env=env,
             obj={"run_hook": _fake_run_hook},
+            input=token + "\n",
         )
         return ExpediteFinishRun(result=result, called_hooks=tuple(called_hooks))
 
@@ -1440,50 +1449,68 @@ def test_component_expedite_flow(
         runner.invoke(cli, ["adopt", "2", "Standard"], env=env, obj={})
         runner.invoke(cli, ["adopt", "3", "Expedite"], env=env, obj={})
         runner.invoke(cli, ["adopt", "4", "Expedite"], env=env, obj={})
-        first_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        first_token = tomllib.loads(first_claim.output)["token"]
-        first_move = runner.invoke(cli, ["finish", "3", first_token], env=env, obj={})
-        second_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        second_token = tomllib.loads(second_claim.output)["token"]
-        second_move = runner.invoke(cli, ["finish", "4", second_token], env=env, obj={})
-        locked_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        locked_token = tomllib.loads(locked_claim.output)["token"]
-        third_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        third_token = tomllib.loads(third_claim.output)["token"]
-        third_move = runner.invoke(cli, ["finish", "1", third_token], env=env, obj={})
-        fourth_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        fourth_token = tomllib.loads(fourth_claim.output)["token"]
-        fourth_move = runner.invoke(cli, ["finish", "2", fourth_token], env=env, obj={})
+        first_claim_file = next_claim_file()
+        first_claim = runner.invoke(
+            cli, ["claim-ticket", "Backlog", first_claim_file], env=env, obj={}
+        )
+        first_move = runner.invoke(
+            cli, ["finish", "3", first_claim_file], env=env, obj={}
+        )
+        second_claim_file = next_claim_file()
+        second_claim = runner.invoke(
+            cli, ["claim-ticket", "Backlog", second_claim_file], env=env, obj={}
+        )
+        second_move = runner.invoke(
+            cli, ["finish", "4", second_claim_file], env=env, obj={}
+        )
+        locked_claim_file = next_claim_file()
+        locked_claim = runner.invoke(
+            cli, ["claim-ticket", "Backlog", locked_claim_file], env=env, obj={}
+        )
+        third_claim_file = next_claim_file()
+        third_claim = runner.invoke(
+            cli, ["claim-ticket", "Backlog", third_claim_file], env=env, obj={}
+        )
+        third_move = runner.invoke(
+            cli, ["finish", "1", third_claim_file], env=env, obj={}
+        )
+        fourth_claim_file = next_claim_file()
+        fourth_claim = runner.invoke(
+            cli, ["claim-ticket", "Backlog", fourth_claim_file], env=env, obj={}
+        )
+        fourth_move = runner.invoke(
+            cli, ["finish", "2", fourth_claim_file], env=env, obj={}
+        )
         full_count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
         locked_pull = runner.invoke(cli, ["pull"], env=env, obj={})
         locked_continue = runner.invoke(
-            cli, ["continue", "4", locked_token], env=env, obj={}
+            cli, ["continue", "4", locked_claim_file], env=env, obj={}
         )
         locked_finish = runner.invoke(
-            cli, ["finish", "4", locked_token], env=env, obj={}
+            cli, ["finish", "4", locked_claim_file], env=env, obj={}
         )
+        started_claim_file = next_claim_file()
         started_claim = runner.invoke(
-            cli, ["claim-ticket", "In Progress"], env=env, obj={}
+            cli, ["claim-ticket", "In Progress", started_claim_file], env=env, obj={}
         )
-        started_token = tomllib.loads(started_claim.output)["token"]
         started_move = runner.invoke(
-            cli, ["finish", "3", started_token], env=env, obj={}
+            cli, ["finish", "3", started_claim_file], env=env, obj={}
         )
         final_state = read_expedite_backend_state()
     # THEN
     assert first_claim.exception is None
-    assert tomllib.loads(first_claim.output)["ticket"] == "3"
+    assert first_claim.output.strip() == "3"
     assert first_move.exception is None
     assert second_claim.exception is None
-    assert tomllib.loads(second_claim.output)["ticket"] == "4"
+    assert second_claim.output.strip() == "4"
     assert second_move.exception is None
     assert locked_claim.exception is None
-    assert tomllib.loads(locked_claim.output)["ticket"] == "4"
+    assert locked_claim.output.strip() == "4"
     assert third_claim.exception is None
-    assert tomllib.loads(third_claim.output)["ticket"] == "1"
+    assert third_claim.output.strip() == "1"
     assert third_move.exception is None
     assert fourth_claim.exception is None
-    assert tomllib.loads(fourth_claim.output)["ticket"] == "2"
+    assert fourth_claim.output.strip() == "2"
     assert fourth_move.exception is None
     # In Progress holds three tickets at a limit of 3
     # with the expedite ticket uncounted: count is 2.
@@ -1499,7 +1526,7 @@ def test_component_expedite_flow(
     assert locked_continue.exception is None
     assert locked_finish.exception is None
     assert started_claim.exception is None
-    assert tomllib.loads(started_claim.output)["ticket"] == "3"
+    assert started_claim.output.strip() == "3"
     assert started_move.exception is None
     assert final_state == ExpediteBackendState(
         tickets=(
@@ -1601,14 +1628,20 @@ def test_component_expedite_moves_through_full_board(
         hooks = write_expedite_backend(hook_command, initial_state)
         env = expedite_backend_env(hooks)
         full_count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
-        backlog_claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
-        backlog_token = tomllib.loads(backlog_claim.output)["token"]
-        into_full = runner.invoke(cli, ["finish", "4", backlog_token], env=env, obj={})
-        started_claim = runner.invoke(
-            cli, ["claim-ticket", "In Progress"], env=env, obj={}
+        backlog_claim_file = next_claim_file()
+        backlog_claim = runner.invoke(
+            cli, ["claim-ticket", "Backlog", backlog_claim_file], env=env, obj={}
         )
-        started_token = tomllib.loads(started_claim.output)["token"]
-        into_done = runner.invoke(cli, ["finish", "4", started_token], env=env, obj={})
+        into_full = runner.invoke(
+            cli, ["finish", "4", backlog_claim_file], env=env, obj={}
+        )
+        started_claim_file = next_claim_file()
+        started_claim = runner.invoke(
+            cli, ["claim-ticket", "In Progress", started_claim_file], env=env, obj={}
+        )
+        into_done = runner.invoke(
+            cli, ["finish", "4", started_claim_file], env=env, obj={}
+        )
         final_count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
         final_state = read_expedite_backend_state()
     # THEN
@@ -1618,11 +1651,11 @@ def test_component_expedite_moves_through_full_board(
         'lanes = {"Bug" = 1, "Standard" = 2, "Expedite" = 0, "Unsorted" = 0}'
     )
     assert backlog_claim.exception is None
-    assert tomllib.loads(backlog_claim.output)["ticket"] == "4"
+    assert backlog_claim.output.strip() == "4"
     assert into_full.exception is None
     assert into_full.output.strip() == "4"
     assert started_claim.exception is None
-    assert tomllib.loads(started_claim.output)["ticket"] == "4"
+    assert started_claim.output.strip() == "4"
     assert into_done.exception is None
     assert into_done.output.strip() == "4"
     assert final_count.exception is None
@@ -1731,22 +1764,22 @@ def test_component_expedite_does_not_consume_last_wip_spot(
         hooks = write_expedite_backend(hook_command, initial_state)
         env = expedite_backend_env(hooks)
         one_spot_count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
+        expedite_claim_file = next_claim_file()
         expedite_claim = runner.invoke(
-            cli, ["claim-ticket", "Backlog"], env=env, obj={}
+            cli, ["claim-ticket", "Backlog", expedite_claim_file], env=env, obj={}
         )
-        expedite_token = tomllib.loads(expedite_claim.output)["token"]
         expedite_move = runner.invoke(
-            cli, ["finish", "3", expedite_token], env=env, obj={}
+            cli, ["finish", "3", expedite_claim_file], env=env, obj={}
         )
         after_expedite_count = runner.invoke(
             cli, ["count", "In Progress"], env=env, obj={}
         )
+        ordinary_claim_file = next_claim_file()
         ordinary_claim = runner.invoke(
-            cli, ["claim-ticket", "Backlog"], env=env, obj={}
+            cli, ["claim-ticket", "Backlog", ordinary_claim_file], env=env, obj={}
         )
-        ordinary_token = tomllib.loads(ordinary_claim.output)["token"]
         ordinary_move = runner.invoke(
-            cli, ["finish", "4", ordinary_token], env=env, obj={}
+            cli, ["finish", "4", ordinary_claim_file], env=env, obj={}
         )
         final_count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
         final_state = read_expedite_backend_state()
@@ -1757,7 +1790,7 @@ def test_component_expedite_does_not_consume_last_wip_spot(
         'lanes = {"Bug" = 1, "Standard" = 1, "Expedite" = 0, "Unsorted" = 0}'
     )
     assert expedite_claim.exception is None
-    assert tomllib.loads(expedite_claim.output)["ticket"] == "3"
+    assert expedite_claim.output.strip() == "3"
     assert expedite_move.exception is None
     assert expedite_move.output.strip() == "3"
     # The expedite ticket is in the state and the
@@ -1768,7 +1801,7 @@ def test_component_expedite_does_not_consume_last_wip_spot(
         'lanes = {"Bug" = 1, "Standard" = 1, "Expedite" = 1, "Unsorted" = 0}'
     )
     assert ordinary_claim.exception is None
-    assert tomllib.loads(ordinary_claim.output)["ticket"] == "4"
+    assert ordinary_claim.output.strip() == "4"
     assert ordinary_move.exception is None
     assert ordinary_move.output.strip() == "4"
     # Four tickets in the state, count at the limit:

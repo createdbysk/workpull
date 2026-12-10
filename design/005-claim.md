@@ -4,6 +4,10 @@ Superseded in part by `design/023-three-substate-model.md`:
 claim now picks among wait and done tickets; the
 lock itself is unchanged.
 
+Superseded in part by `design/030-claim-token-by-file.md`:
+claim-ticket takes a claim file argument and prints only
+the ticket id; the claim TOML goes to the file.
+
 ## Hook interface
 
 - The claim ticket hook is an environment variable, not a

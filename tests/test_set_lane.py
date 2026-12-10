@@ -196,9 +196,10 @@ def run_set_lane(runner: CliRunner) -> RunSetLane:
 
         result = runner.invoke(
             cli,
-            ["set-lane", ticket, lane, token],
+            ["set-lane", ticket, lane, "-"],
             env=env,
             obj={"run_hook": _fake_run_hook},
+            input="token-1\n",
         )
         return SetLaneRun(
             result=result,
@@ -213,13 +214,18 @@ def test_set_lane_help(runner: CliRunner, normalize_help: NormalizeHelp) -> None
     # GIVEN
     expected: HelpOutcome = {
         "exit_code": 0,
-        "help_text": normalize_help("""Usage: cli set-lane [OPTIONS] TICKET LANE TOKEN
+        "help_text": normalize_help(
+            """Usage: cli set-lane [OPTIONS] TICKET LANE TOKEN_FILE
 
             Set a ticket's lane.
 
+            TOKEN_FILE holds the claim TOML claim-ticket wrote, or the raw token
+            alone; '-' reads it from stdin. The token never travels in argv.
+
             Options:
               --help  Show this message and exit.
-            """),
+            """
+        ),
     }
     # WHEN
     result = runner.invoke(cli, ["set-lane", "--help"])
@@ -523,9 +529,10 @@ def test_set_lane_blocked_by_lane_total_from_other_state(
     # WHEN
     result = runner.invoke(
         cli,
-        ["set-lane", "ticket-1", "Bug", "token-1"],
+        ["set-lane", "ticket-1", "Bug", "-"],
         env=env,
         obj={"run_hook": _fake_run_hook},
+        input="token-1\n",
     )
     # THEN
     assert result.exit_code == 2
@@ -573,9 +580,10 @@ def test_set_lane_deescalation_refused_when_state_at_limit(
     # WHEN
     result = runner.invoke(
         cli,
-        ["set-lane", "ticket-1", "Bug", "token-1"],
+        ["set-lane", "ticket-1", "Bug", "-"],
         env=env,
         obj={"run_hook": _fake_run_hook},
+        input="token-1\n",
     )
     # THEN
     assert result.exit_code == 2
@@ -1015,9 +1023,10 @@ def test_set_lane_real_hook(
         env["SET_LANE_HOOK"] = set_lane_hook
         result = runner.invoke(
             cli,
-            ["set-lane", "ticket-1", "Feature", "token-1"],
+            ["set-lane", "ticket-1", "Feature", "-"],
             env=env,
             obj={},
+            input="token-1\n",
         )
     # THEN
     assert result.exception is None

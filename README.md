@@ -70,6 +70,22 @@ The GitHub mock validates the shape of the describe contract.
 GitHub's issue states are schema, not data, so it needs no
 network call and no token, and it is not a live backend adapter.
 
+## Claim a ticket
+
+```bash
+workpull claim-ticket Backlog claim.toml
+workpull finish <ticket> claim.toml
+```
+
+`claim-ticket` writes the claim TOML, ticket and token, to
+the claim file — a new file, created mode 600 — and prints
+only the ticket id. The token is a bearer credential while
+the claim lives, so it never appears in stdout or argv:
+`finish`, `stop`, `continue`, `discard`, and `set-lane`
+read it from the claim file (or a raw token file, or `-`
+for stdin), never from a command-line argument. Delete the
+claim file when the claim ends.
+
 ## Add a backend
 
 Write a hook command and set it in the environment, for example

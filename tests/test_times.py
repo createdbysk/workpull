@@ -7,6 +7,7 @@ with WORKPULL_TIMESTAMP, one clock, core's.
 """
 
 import os
+from pathlib import Path
 from typing import NamedTuple, TypedDict
 
 import pytest
@@ -352,6 +353,7 @@ def test_times_invalid_output(run_times: RunTimes, case: InvalidTimesCase) -> No
 class StampCase(NamedTuple):
     case_name: str
     args: list[str]
+    stdin: str
     env: dict[str, str]
     hook_results: dict[str, HookResult]
     expected_envs: dict[str, dict[str, str]]
@@ -388,6 +390,7 @@ def _stamp_env(hooks: dict[str, str]) -> dict[str, str]:
         StampCase(
             "adopt_is_stamped",
             ["adopt", "ticket-1", "WORKPULL_NO_LANE"],
+            "",
             _stamp_env({"DESCRIBE_HOOK": "fake-describe", "ADOPT_HOOK": "fake-adopt"}),
             {
                 "fake-describe": HookResult(0, DESCRIBE_VIEW, ""),
@@ -404,7 +407,8 @@ def _stamp_env(hooks: dict[str, str]) -> dict[str, str]:
         ),
         StampCase(
             "claim_ticket_is_stamped",
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", "{claim_file}"],
+            "",
             _stamp_env({"CLAIM_TICKET_HOOK": "fake-claim"}),
             {
                 "fake-claim": HookResult(
@@ -420,7 +424,8 @@ def _stamp_env(hooks: dict[str, str]) -> dict[str, str]:
         ),
         StampCase(
             "finish_is_stamped",
-            ["finish", "ticket-1", "token-1"],
+            ["finish", "ticket-1", "-"],
+            "token-1\n",
             _stamp_env(
                 {"DESCRIBE_HOOK": "fake-describe", "FINISH_HOOK": "fake-finish"}
             ),
@@ -439,7 +444,8 @@ def _stamp_env(hooks: dict[str, str]) -> dict[str, str]:
         ),
         StampCase(
             "stop_is_stamped",
-            ["stop", "ticket-1", "token-1"],
+            ["stop", "ticket-1", "-"],
+            "token-1\n",
             _stamp_env({"STOP_HOOK": "fake-stop"}),
             {"fake-stop": HookResult(0, "ticket-1\n", "")},
             {
@@ -452,7 +458,8 @@ def _stamp_env(hooks: dict[str, str]) -> dict[str, str]:
         ),
         StampCase(
             "continue_is_stamped",
-            ["continue", "ticket-1", "token-1"],
+            ["continue", "ticket-1", "-"],
+            "token-1\n",
             _stamp_env({"CONTINUE_HOOK": "fake-continue"}),
             {"fake-continue": HookResult(0, "ticket-1\n", "")},
             {
@@ -465,7 +472,8 @@ def _stamp_env(hooks: dict[str, str]) -> dict[str, str]:
         ),
         StampCase(
             "discard_is_stamped",
-            ["discard", "ticket-1", "token-1"],
+            ["discard", "ticket-1", "-"],
+            "token-1\n",
             _stamp_env({"DISCARD_HOOK": "fake-discard"}),
             {"fake-discard": HookResult(0, "ticket-1\n", "")},
             {
@@ -479,6 +487,7 @@ def _stamp_env(hooks: dict[str, str]) -> dict[str, str]:
         StampCase(
             "prioritize_is_not_stamped",
             ["prioritize", "ticket-1", "WORKPULL_TOP"],
+            "",
             _stamp_env({"PRIORITIZE_HOOK": "fake-prioritize"}),
             {"fake-prioritize": HookResult(0, "ticket-1\n", "")},
             {
@@ -491,6 +500,7 @@ def _stamp_env(hooks: dict[str, str]) -> dict[str, str]:
         StampCase(
             "get_state_is_not_stamped",
             ["get-state", "ticket-1"],
+            "",
             _stamp_env({"GET_STATE_HOOK": "fake-get-state"}),
             {"fake-get-state": HookResult(0, "Backlog\n", "")},
             {"fake-get-state": {"WORKPULL_TICKET": "ticket-1"}},
@@ -498,7 +508,9 @@ def _stamp_env(hooks: dict[str, str]) -> dict[str, str]:
     ],
     ids=lambda case: case.case_name,
 )
-def test_mutating_hooks_are_stamped(runner: CliRunner, case: StampCase) -> None:
+def test_mutating_hooks_are_stamped(
+    runner: CliRunner, tmp_path: Path, case: StampCase
+) -> None:
     # GIVEN
     seen_envs: dict[str, dict[str, str]] = {}
 
@@ -507,11 +519,16 @@ def test_mutating_hooks_are_stamped(runner: CliRunner, case: StampCase) -> None:
         return case.hook_results.get(hook, HookResult(1, "", ""))
 
     # WHEN
+    args = [
+        str(tmp_path / "claim.toml") if arg == "{claim_file}" else arg
+        for arg in case.args
+    ]
     result = runner.invoke(
         cli,
-        case.args,
+        args,
         env=case.env,
         obj={"run_hook": _fake_run_hook, "clock": lambda: FIXED_TIMESTAMP},
+        input=case.stdin,
     )
     # THEN
     assert result.exception is None
@@ -620,9 +637,10 @@ def test_finish_cascade_stamps_each_move_with_its_own_time(
     # WHEN
     result = runner.invoke(
         cli,
-        ["finish", "ticket-1", "token-1"],
+        ["finish", "ticket-1", "-"],
         env=env,
         obj={"run_hook": _fake_run_hook, "clock": lambda: next(stamps)},
+        input="token-1\n",
     )
     # THEN the finish and each move carry successive
     # stamps, one clock read per mutating call

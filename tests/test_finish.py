@@ -168,9 +168,10 @@ def _run_finish(
 
     result = runner.invoke(
         cli,
-        ["finish", ticket, token],
+        ["finish", ticket, "-"],
         env=env,
         obj={"run_hook": _fake_run_hook},
+        input=token + "\n",
     )
     return FinishRun(result=result, called_hooks=tuple(called_hooks))
 
@@ -882,7 +883,9 @@ def test_finish_real_hook(
         env["COUNT_HOOK"] = count_hook
         env["LIST_DONE_HOOK"] = list_done_hook
         env["FINISH_HOOK"] = hook
-        result = runner.invoke(cli, ["finish", "ticket-1", "token-1"], env=env, obj={})
+        result = runner.invoke(
+            cli, ["finish", "ticket-1", "-"], env=env, obj={}, input="token-1\n"
+        )
     # THEN
     assert result.exception is None
     actual: TicketOutcome = finish_outcome(result)
@@ -909,7 +912,9 @@ def test_finish_real_hook_runs_pull_walk(
         env["LIST_DONE_HOOK"] = list_done_hook
         env["FINISH_HOOK"] = hook
         env["SYSTEM_MOVE_HOOK"] = system_move_hook
-        result = runner.invoke(cli, ["finish", "ticket-1", "token-1"], env=env, obj={})
+        result = runner.invoke(
+            cli, ["finish", "ticket-1", "-"], env=env, obj={}, input="token-1\n"
+        )
     # THEN
     assert result.exception is None
     actual: TicketOutcome = finish_outcome(result)
@@ -920,9 +925,12 @@ def test_finish_help(runner: CliRunner, normalize_help: NormalizeHelp) -> None:
     # GIVEN
     expected: HelpOutcome = {
         "exit_code": 0,
-        "help_text": normalize_help("""Usage: cli finish [OPTIONS] TICKET TOKEN
+        "help_text": normalize_help("""Usage: cli finish [OPTIONS] TICKET TOKEN_FILE
 
             Finish work on a ticket.
+
+            TOKEN_FILE holds the claim TOML claim-ticket wrote, or the raw token
+            alone; '-' reads it from stdin. The token never travels in argv.
 
             Options:
               --help  Show this message and exit.

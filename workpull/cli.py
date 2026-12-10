@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO, override
 
 import click
 from typing import Callable, NamedTuple
@@ -53,6 +53,122 @@ def _utc_now() -> str:
         .isoformat(timespec="microseconds")
         .replace("+00:00", "Z")
     )
+
+
+class ClaimFile(NamedTuple):
+    path: Path
+    stream: TextIO
+
+
+class ClaimFileType(click.ParamType[ClaimFile, str]):
+    """A new claim file, created mode 600 and never stdout.
+
+    Plain click.File("w") would truncate an existing claim
+    file, create the new one at the umask default, and treat
+    "-" as stdout -- the leak this argument exists to close.
+    """
+
+    name = "claim_file"
+
+    @override
+    def convert(
+        self,
+        value: Any,
+        param: click.Parameter | None,
+        ctx: click.Context | None,
+    ) -> ClaimFile:
+        if value == "-":
+            self.fail(
+                "claim file must be a file path, not '-' (stdout)",
+                param,
+                ctx,
+            )
+        path = Path(value)
+        try:
+            descriptor = os.open(
+                path,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                0o600,
+            )
+        except FileExistsError:
+            self.fail(f"claim file {value!r} already exists", param, ctx)
+        except OSError as exc:
+            self.fail(
+                f"cannot create claim file {value!r}: {exc.strerror or exc}",
+                param,
+                ctx,
+            )
+        if hasattr(os, "fchmod"):
+            os.fchmod(descriptor, 0o600)
+        return ClaimFile(
+            path=path,
+            stream=os.fdopen(descriptor, "w", encoding="utf-8", newline="\n"),
+        )
+
+
+_CLAIM_TABLE = re.compile(
+    r"(?m)^[ \t]*\[\[?[ \t]*(?:claim|\"claim\"|'claim')"
+    r"(?:[ \t]*\.[^]\n]*)?[ \t]*\]\]?"
+)
+_CLAIM_ASSIGNMENT = re.compile(
+    r"(?m)^[ \t]*((?:[A-Za-z0-9_-]+|\"[^\"]+\"|'[^']+')"
+    r"(?:[ \t]*\.[ \t]*(?:[A-Za-z0-9_-]+|\"[^\"]+\"|'[^']+'))*)[ \t]*="
+)
+
+
+def _looks_like_claim_file(text: str) -> bool:
+    if _CLAIM_TABLE.search(text):
+        return True
+    return any(
+        segment.strip(" \t\"'") in {"claim", "ticket", "token"}
+        for match in _CLAIM_ASSIGNMENT.finditer(text)
+        for segment in match.group(1).split(".")
+    )
+
+
+def read_token(ticket: str, token_file: TextIO) -> str:
+    """Read a claim token from a token file or stdin.
+
+    The file holds either the claim TOML claim-ticket wrote
+    (ticket and token; the ticket must match) or the raw
+    token alone. The token itself never travels in argv.
+    """
+    try:
+        text = token_file.read().strip()
+    except (UnicodeDecodeError, OSError):
+        click.echo("token file could not be read as UTF-8 text", err=True)
+        raise click.exceptions.Exit(2)
+    if not text:
+        click.echo("token file is empty", err=True)
+        raise click.exceptions.Exit(2)
+    try:
+        claim = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        if not _looks_like_claim_file(text):
+            return text
+        click.echo("invalid claim file: expected ticket and token", err=True)
+        raise click.exceptions.Exit(2)
+    if not ({"ticket", "token"} & set(claim)):
+        if not _looks_like_claim_file(text):
+            return text
+        click.echo("invalid claim file: expected ticket and token", err=True)
+        raise click.exceptions.Exit(2)
+    if (
+        set(claim) != {"ticket", "token"}
+        or not isinstance(claim["ticket"], str)
+        or not claim["ticket"]
+        or not isinstance(claim["token"], str)
+        or not claim["token"]
+    ):
+        click.echo("invalid claim file: expected ticket and token", err=True)
+        raise click.exceptions.Exit(2)
+    if claim["ticket"] != ticket:
+        click.echo(
+            f"claim file is for ticket {claim['ticket']!r}, not {ticket!r}",
+            err=True,
+        )
+        raise click.exceptions.Exit(2)
+    return claim["token"]
 
 
 _STATE_NAME = re.compile(r"^[A-Za-z0-9 _-]+$")
@@ -422,31 +538,68 @@ def format_describe(view: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def claim_ticket(state: str, run_hook_fn: RunHook, clock: Clock) -> None:
-    """Claim a single ticket in a state."""
-    hook = os.environ.get("CLAIM_TICKET_HOOK")
-    if not hook:
-        click.echo("CLAIM_TICKET_HOOK is not set", err=True)
-        raise click.exceptions.Exit(2)
-    result = run_hook_fn(hook, {"WORKPULL_STATE": state, "WORKPULL_TIMESTAMP": clock()})
-    if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+def _close_claim_file_quietly(claim_file: ClaimFile) -> None:
     try:
-        claim = tomllib.loads(result.stdout)
-    except tomllib.TOMLDecodeError as exc:
-        click.echo(f"claim-ticket hook output is not valid TOML: {exc}", err=True)
+        claim_file.stream.close()
+    except OSError:
+        pass
+
+
+def claim_ticket(
+    state: str, claim_file: ClaimFile, run_hook_fn: RunHook, clock: Clock
+) -> None:
+    """Claim a single ticket in a state.
+
+    The claim TOML (ticket and token) goes to the claim
+    file; stdout carries only the ticket id. The token is a
+    bearer credential while the claim lives, so it never
+    appears in stdout, argv, logs, or transcripts.
+    """
+    try:
+        hook = os.environ.get("CLAIM_TICKET_HOOK")
+        if not hook:
+            click.echo("CLAIM_TICKET_HOOK is not set", err=True)
+            raise click.exceptions.Exit(2)
+        result = run_hook_fn(
+            hook, {"WORKPULL_STATE": state, "WORKPULL_TIMESTAMP": clock()}
+        )
+        if result.returncode != 0:
+            raise click.exceptions.Exit(result.returncode)
+        try:
+            claim = tomllib.loads(result.stdout)
+        except tomllib.TOMLDecodeError as exc:
+            click.echo(f"claim-ticket hook output is not valid TOML: {exc}", err=True)
+            raise click.exceptions.Exit(2)
+        if (
+            not isinstance(claim, dict)
+            or set(claim) != {"ticket", "token"}
+            or not isinstance(claim["ticket"], str)
+            or not claim["ticket"]
+            or not isinstance(claim["token"], str)
+            or not claim["token"]
+        ):
+            click.echo(
+                "invalid claim-ticket output: expected ticket and token",
+                err=True,
+            )
+            raise click.exceptions.Exit(2)
+    except click.exceptions.Exit:
+        _close_claim_file_quietly(claim_file)
+        claim_file.path.unlink(missing_ok=True)
+        raise
+    try:
+        claim_file.stream.write(result.stdout.strip() + "\n")
+        claim_file.stream.flush()
+        claim_file.stream.close()
+    except OSError as exc:
+        _close_claim_file_quietly(claim_file)
+        click.echo(
+            f"claim succeeded for ticket {claim['ticket']!r} but writing "
+            f"the claim file failed: {exc.strerror or exc}",
+            err=True,
+        )
         raise click.exceptions.Exit(2)
-    if (
-        not isinstance(claim, dict)
-        or set(claim) != {"ticket", "token"}
-        or not isinstance(claim["ticket"], str)
-        or not claim["ticket"]
-        or not isinstance(claim["token"], str)
-        or not claim["token"]
-    ):
-        click.echo("invalid claim-ticket output: expected ticket and token", err=True)
-        raise click.exceptions.Exit(2)
-    click.echo(result.stdout.strip())
+    click.echo(claim["ticket"])
 
 
 def describe(run_hook_fn: RunHook) -> None:
@@ -595,8 +748,11 @@ def prioritize(ticket: str, after: str, run_hook_fn: RunHook) -> None:
     click.echo(ticket_id)
 
 
-def discard(ticket: str, token: str, run_hook_fn: RunHook, clock: Clock) -> None:
+def discard(
+    ticket: str, token_file: TextIO, run_hook_fn: RunHook, clock: Clock
+) -> None:
     """Discard a ticket."""
+    token = read_token(ticket, token_file)
     hook = os.environ.get("DISCARD_HOOK")
     if not hook:
         click.echo("DISCARD_HOOK is not set", err=True)
@@ -1247,10 +1403,17 @@ def adopt_command(ctx: click.Context, ticket: str, lane: str) -> None:
 
 @cli.command(name="claim-ticket")
 @click.argument("state")
+@click.argument("claim_file", type=ClaimFileType())
 @click.pass_context
-def claim_ticket_command(ctx: click.Context, state: str) -> None:
-    """Claim a single ticket in a state."""
-    claim_ticket(state, ctx.obj["run_hook"], ctx.obj["clock"])
+def claim_ticket_command(ctx: click.Context, state: str, claim_file: ClaimFile) -> None:
+    """Claim a single ticket in a state.
+
+    The claim TOML, ticket and token, is written to
+    CLAIM_FILE, a new file created mode 600; only the
+    ticket id is printed. CLAIM_FILE must not exist yet
+    and must not be '-': the token never goes to stdout.
+    """
+    claim_ticket(state, claim_file, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
 @cli.command(name="prioritize")
@@ -1264,11 +1427,16 @@ def prioritize_command(ctx: click.Context, ticket: str, after: str) -> None:
 
 @cli.command(name="discard")
 @click.argument("ticket")
-@click.argument("token")
+@click.argument("token_file", type=click.File("r", encoding="utf-8"))
 @click.pass_context
-def discard_command(ctx: click.Context, ticket: str, token: str) -> None:
-    """Discard a ticket."""
-    discard(ticket, token, ctx.obj["run_hook"], ctx.obj["clock"])
+def discard_command(ctx: click.Context, ticket: str, token_file: TextIO) -> None:
+    """Discard a ticket.
+
+    TOKEN_FILE holds the claim TOML claim-ticket wrote,
+    or the raw token alone; '-' reads it from stdin. The
+    token never travels in argv.
+    """
+    discard(ticket, token_file, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
 @cli.command(name="count")
@@ -1287,8 +1455,9 @@ def get_state_command(ctx: click.Context, ticket: str) -> None:
     get_state(ticket, ctx.obj["run_hook"])
 
 
-def set_lane(ticket: str, lane: str, token: str, run_hook_fn: RunHook) -> None:
+def set_lane(ticket: str, lane: str, token_file: TextIO, run_hook_fn: RunHook) -> None:
     """Set a ticket's lane."""
+    token = read_token(ticket, token_file)
     current_state = _fetch_current_state(ticket, run_hook_fn)
     view = _fetch_describe_view(run_hook_fn)
     if lane not in view.get("swimlanes", []):
@@ -1368,15 +1537,23 @@ def set_lane(ticket: str, lane: str, token: str, run_hook_fn: RunHook) -> None:
 @cli.command(name="set-lane")
 @click.argument("ticket")
 @click.argument("lane")
-@click.argument("token")
+@click.argument("token_file", type=click.File("r", encoding="utf-8"))
 @click.pass_context
-def set_lane_command(ctx: click.Context, ticket: str, lane: str, token: str) -> None:
-    """Set a ticket's lane."""
-    set_lane(ticket, lane, token, ctx.obj["run_hook"])
+def set_lane_command(
+    ctx: click.Context, ticket: str, lane: str, token_file: TextIO
+) -> None:
+    """Set a ticket's lane.
+
+    TOKEN_FILE holds the claim TOML claim-ticket wrote,
+    or the raw token alone; '-' reads it from stdin. The
+    token never travels in argv.
+    """
+    set_lane(ticket, lane, token_file, ctx.obj["run_hook"])
 
 
-def finish(ticket: str, token: str, run_hook_fn: RunHook, clock: Clock) -> None:
+def finish(ticket: str, token_file: TextIO, run_hook_fn: RunHook, clock: Clock) -> None:
     """Finish work on a ticket."""
+    token = read_token(ticket, token_file)
     view = _fetch_describe_view(run_hook_fn)
     hook = os.environ.get("FINISH_HOOK")
     if not hook:
@@ -1406,17 +1583,23 @@ def finish(ticket: str, token: str, run_hook_fn: RunHook, clock: Clock) -> None:
 
 @cli.command(name="finish")
 @click.argument("ticket")
-@click.argument("token")
+@click.argument("token_file", type=click.File("r", encoding="utf-8"))
 @click.pass_context
-def finish_command(ctx: click.Context, ticket: str, token: str) -> None:
-    """Finish work on a ticket."""
-    finish(ticket, token, ctx.obj["run_hook"], ctx.obj["clock"])
+def finish_command(ctx: click.Context, ticket: str, token_file: TextIO) -> None:
+    """Finish work on a ticket.
+
+    TOKEN_FILE holds the claim TOML claim-ticket wrote,
+    or the raw token alone; '-' reads it from stdin. The
+    token never travels in argv.
+    """
+    finish(ticket, token_file, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
 def continue_ticket(
-    ticket: str, token: str, run_hook_fn: RunHook, clock: Clock
+    ticket: str, token_file: TextIO, run_hook_fn: RunHook, clock: Clock
 ) -> None:
     """Continue work on a ticket."""
+    token = read_token(ticket, token_file)
     hook = os.environ.get("CONTINUE_HOOK")
     if not hook:
         click.echo("CONTINUE_HOOK is not set", err=True)
@@ -1440,15 +1623,21 @@ def continue_ticket(
 
 @cli.command(name="continue")
 @click.argument("ticket")
-@click.argument("token")
+@click.argument("token_file", type=click.File("r", encoding="utf-8"))
 @click.pass_context
-def continue_command(ctx: click.Context, ticket: str, token: str) -> None:
-    """Continue work on a ticket."""
-    continue_ticket(ticket, token, ctx.obj["run_hook"], ctx.obj["clock"])
+def continue_command(ctx: click.Context, ticket: str, token_file: TextIO) -> None:
+    """Continue work on a ticket.
+
+    TOKEN_FILE holds the claim TOML claim-ticket wrote,
+    or the raw token alone; '-' reads it from stdin. The
+    token never travels in argv.
+    """
+    continue_ticket(ticket, token_file, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
-def stop(ticket: str, token: str, run_hook_fn: RunHook, clock: Clock) -> None:
+def stop(ticket: str, token_file: TextIO, run_hook_fn: RunHook, clock: Clock) -> None:
     """Stop work on a ticket."""
+    token = read_token(ticket, token_file)
     hook = os.environ.get("STOP_HOOK")
     if not hook:
         click.echo("STOP_HOOK is not set", err=True)
@@ -1472,11 +1661,16 @@ def stop(ticket: str, token: str, run_hook_fn: RunHook, clock: Clock) -> None:
 
 @cli.command(name="stop")
 @click.argument("ticket")
-@click.argument("token")
+@click.argument("token_file", type=click.File("r", encoding="utf-8"))
 @click.pass_context
-def stop_command(ctx: click.Context, ticket: str, token: str) -> None:
-    """Stop work on a ticket."""
-    stop(ticket, token, ctx.obj["run_hook"], ctx.obj["clock"])
+def stop_command(ctx: click.Context, ticket: str, token_file: TextIO) -> None:
+    """Stop work on a ticket.
+
+    TOKEN_FILE holds the claim TOML claim-ticket wrote,
+    or the raw token alone; '-' reads it from stdin. The
+    token never travels in argv.
+    """
+    stop(ticket, token_file, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
 @cli.command(name="describe")
