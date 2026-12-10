@@ -70,9 +70,10 @@ def run_continue(runner: CliRunner) -> RunContinue:
 
         return runner.invoke(
             cli,
-            ["continue", ticket, token],
+            ["continue", ticket, "-"],
             env=env,
             obj={"run_hook": _fake_run_hook},
+            input=token + "\n",
         )
 
     return _run
@@ -107,7 +108,7 @@ def test_continue_real_hook(
         env = dict(os.environ)
         env["CONTINUE_HOOK"] = hook
         result = runner.invoke(
-            cli, ["continue", "ticket-1", "token-1"], env=env, obj={}
+            cli, ["continue", "ticket-1", "-"], env=env, obj={}, input="token-1\n"
         )
     # THEN
     assert result.exception is None
@@ -155,9 +156,12 @@ def test_continue_help(runner: CliRunner, normalize_help: NormalizeHelp) -> None
     # GIVEN
     expected: HelpOutcome = {
         "exit_code": 0,
-        "help_text": normalize_help("""Usage: cli continue [OPTIONS] TICKET TOKEN
+        "help_text": normalize_help("""Usage: cli continue [OPTIONS] TICKET TOKEN_FILE
 
             Continue work on a ticket.
+
+            TOKEN_FILE holds the claim TOML claim-ticket wrote, or the raw token
+            alone; '-' reads it from stdin. The token never travels in argv.
 
             Options:
               --help  Show this message and exit.

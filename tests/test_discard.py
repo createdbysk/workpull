@@ -70,9 +70,10 @@ def run_discard(runner: CliRunner) -> RunDiscard:
 
         return runner.invoke(
             cli,
-            ["discard", ticket, token],
+            ["discard", ticket, "-"],
             env=env,
             obj={"run_hook": _fake_run_hook},
+            input=token + "\n",
         )
 
     return _run
@@ -106,7 +107,9 @@ def test_discard_real_hook(
         hook = write_mock_hook("ticket-1", "token-1", hook_command)
         env = dict(os.environ)
         env["DISCARD_HOOK"] = hook
-        result = runner.invoke(cli, ["discard", "ticket-1", "token-1"], env=env, obj={})
+        result = runner.invoke(
+            cli, ["discard", "ticket-1", "-"], env=env, obj={}, input="token-1\n"
+        )
     # THEN
     assert result.exception is None
     actual: TicketOutcome = discard_outcome(result)
@@ -153,9 +156,12 @@ def test_discard_help(runner: CliRunner, normalize_help: NormalizeHelp) -> None:
     # GIVEN
     expected: HelpOutcome = {
         "exit_code": 0,
-        "help_text": normalize_help("""Usage: cli discard [OPTIONS] TICKET TOKEN
+        "help_text": normalize_help("""Usage: cli discard [OPTIONS] TICKET TOKEN_FILE
 
             Discard a ticket.
+
+            TOKEN_FILE holds the claim TOML claim-ticket wrote, or the raw token
+            alone; '-' reads it from stdin. The token never travels in argv.
 
             Options:
               --help  Show this message and exit.

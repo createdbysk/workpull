@@ -1,5 +1,10 @@
 # Design 015 — Claim token
 
+Superseded in part by `design/030-claim-token-by-file.md`:
+the claim TOML is written to a claim file instead of
+printed, and the token is read from a file or stdin
+instead of a CLI argument.
+
 ## Claim
 
 - Claim is a backend lock, distributed. Actors run on

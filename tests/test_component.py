@@ -1,6 +1,7 @@
 """Component tests for workpull, against a mock backend that holds state."""
 
 import contextlib
+import itertools
 
 import pytest
 import json
@@ -17,6 +18,13 @@ from workpull.cli import cli
 
 IsolatedFilesystem = Callable[[], contextlib.AbstractContextManager[str]]
 HookCommand = Callable[[str], str]
+
+
+_claim_file_counter = itertools.count(1)
+
+
+def next_claim_file() -> str:
+    return f"claim-{next(_claim_file_counter)}.toml"
 
 
 class MockBackendTicket(NamedTuple):
@@ -1038,21 +1046,22 @@ def test_component_finish_capacity(
         # WHEN the worker claims the top ticket from Backlog
         claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
             },
         )
 
-        # THEN the claim returns ticket-1 and its token
+        # THEN the claim prints ticket-1, token in the claim file
         assert claim_result.exception is None
-        assert claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        assert claim_result.output == "ticket-1\n"
 
         # WHEN the worker finishes ticket-1
         finish_result = CliRunner().invoke(
             cli,
-            ["finish", "ticket-1", "token-ticket-1"],
+            ["finish", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "DESCRIBE_HOOK": hooks.describe,
@@ -1138,7 +1147,7 @@ def test_component_finish_with_another_ticket_token_does_not_move(
         # WHEN the worker claims the top ticket from Backlog twice
         first_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -1146,29 +1155,24 @@ def test_component_finish_with_another_ticket_token_does_not_move(
         )
         second_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
             },
         )
 
-        # THEN the claims return ticket-1 and ticket-2 with their tokens
+        # THEN the claims print ticket-1 and ticket-2, tokens in claim files
         assert first_claim_result.exception is None
-        assert (
-            first_claim_result.output
-            == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
-        )
+        assert first_claim_result.output == "ticket-1\n"
         assert second_claim_result.exception is None
-        assert (
-            second_claim_result.output
-            == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
-        )
+        assert second_claim_result.output == "ticket-2\n"
 
         # WHEN the worker finishes ticket-2 with ticket-1's token
         finish_result = CliRunner().invoke(
             cli,
-            ["finish", "ticket-2", "token-ticket-1"],
+            ["finish", "ticket-2", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "DESCRIBE_HOOK": hooks.describe,
@@ -1415,7 +1419,7 @@ def test_component_finish_pull(
         # WHEN the worker claims the top ticket from In Progress
         claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "In Progress"],
+            ["claim-ticket", "In Progress", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -1424,7 +1428,7 @@ def test_component_finish_pull(
 
         # THEN the claim returns ticket-2 and its token
         assert claim_result.exception is None
-        assert claim_result.output == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
+        assert claim_result.output == "ticket-2\n"
 
         # WHEN the worker finishes ticket-2
         finish_env = {
@@ -1440,7 +1444,8 @@ def test_component_finish_pull(
             finish_env["LIST_DONE_HOOK"] = hooks.list_done
         finish_result = CliRunner().invoke(
             cli,
-            ["finish", "ticket-2", "token-ticket-2"],
+            ["finish", "ticket-2", "-"],
+            input="token-ticket-2\n",
             env=finish_env,
         )
 
@@ -1618,7 +1623,7 @@ def test_component_finish_walk_pulls_backwards(
         # WHEN the worker claims the top ticket from In Work
         claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "In Work"],
+            ["claim-ticket", "In Work", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -1627,12 +1632,13 @@ def test_component_finish_walk_pulls_backwards(
 
         # THEN the claim returns ticket-2 and its token
         assert claim_result.exception is None
-        assert claim_result.output == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
+        assert claim_result.output == "ticket-2\n"
 
         # WHEN the worker finishes ticket-2
         finish_result = CliRunner().invoke(
             cli,
-            ["finish", "ticket-2", "token-ticket-2"],
+            ["finish", "ticket-2", "-"],
+            input="token-ticket-2\n",
             env={
                 **os.environ,
                 "DESCRIBE_HOOK": hooks.describe,
@@ -1830,7 +1836,7 @@ def test_component_finish_walk_at_limit_leaves_earlier_moves_applied(
         # WHEN the worker claims the top ticket from In Work
         claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "In Work"],
+            ["claim-ticket", "In Work", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -1839,12 +1845,13 @@ def test_component_finish_walk_at_limit_leaves_earlier_moves_applied(
 
         # THEN the claim returns ticket-2 and its token
         assert claim_result.exception is None
-        assert claim_result.output == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
+        assert claim_result.output == "ticket-2\n"
 
         # WHEN the worker finishes ticket-2
         finish_result = CliRunner().invoke(
             cli,
-            ["finish", "ticket-2", "token-ticket-2"],
+            ["finish", "ticket-2", "-"],
+            input="token-ticket-2\n",
             env={
                 **os.environ,
                 "DESCRIBE_HOOK": hooks.describe,
@@ -2023,21 +2030,22 @@ def test_component_discard_removes_claimed_ticket_and_its_wip(
         # WHEN the worker claims the top ticket from Backlog
         claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
             },
         )
 
-        # THEN the claim returns ticket-1 and its token
+        # THEN the claim prints ticket-1, token in the claim file
         assert claim_result.exception is None
-        assert claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        assert claim_result.output == "ticket-1\n"
 
         # WHEN the worker discards ticket-1
         discard_result = CliRunner().invoke(
             cli,
-            ["discard", "ticket-1", "token-ticket-1"],
+            ["discard", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "DISCARD_HOOK": hooks.discard,
@@ -2139,7 +2147,7 @@ def test_component_discard_makes_token_invalid(
         # WHEN the worker claims and discards ticket-1
         claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -2147,7 +2155,8 @@ def test_component_discard_makes_token_invalid(
         )
         discard_result = CliRunner().invoke(
             cli,
-            ["discard", "ticket-1", "token-ticket-1"],
+            ["discard", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "DISCARD_HOOK": hooks.discard,
@@ -2156,14 +2165,15 @@ def test_component_discard_makes_token_invalid(
 
         # THEN the claim and the discard succeed
         assert claim_result.exception is None
-        assert claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        assert claim_result.output == "ticket-1\n"
         assert discard_result.exception is None
         assert discard_result.output == "ticket-1\n"
 
         # WHEN the worker stops, finishes, and discards again with the same token
         stop_result = CliRunner().invoke(
             cli,
-            ["stop", "ticket-1", "token-ticket-1"],
+            ["stop", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "STOP_HOOK": hooks.stop,
@@ -2171,7 +2181,8 @@ def test_component_discard_makes_token_invalid(
         )
         finish_result = CliRunner().invoke(
             cli,
-            ["finish", "ticket-1", "token-ticket-1"],
+            ["finish", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "DESCRIBE_HOOK": hooks.describe,
@@ -2183,7 +2194,8 @@ def test_component_discard_makes_token_invalid(
         )
         second_discard_result = CliRunner().invoke(
             cli,
-            ["discard", "ticket-1", "token-ticket-1"],
+            ["discard", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "DISCARD_HOOK": hooks.discard,
@@ -2253,7 +2265,7 @@ def test_component_discard_with_another_tickets_token_keeps_claim(
         # WHEN the worker claims the top ticket from Backlog twice
         first_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -2261,29 +2273,24 @@ def test_component_discard_with_another_tickets_token_keeps_claim(
         )
         second_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
             },
         )
 
-        # THEN the claims return ticket-1 and ticket-2 with their tokens
+        # THEN the claims print ticket-1 and ticket-2, tokens in claim files
         assert first_claim_result.exception is None
-        assert (
-            first_claim_result.output
-            == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
-        )
+        assert first_claim_result.output == "ticket-1\n"
         assert second_claim_result.exception is None
-        assert (
-            second_claim_result.output
-            == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
-        )
+        assert second_claim_result.output == "ticket-2\n"
 
         # WHEN the worker discards ticket-1 with ticket-2's token
         discard_result = CliRunner().invoke(
             cli,
-            ["discard", "ticket-1", "token-ticket-2"],
+            ["discard", "ticket-1", "-"],
+            input="token-ticket-2\n",
             env={
                 **os.environ,
                 "DISCARD_HOOK": hooks.discard,
@@ -2347,7 +2354,8 @@ def test_component_discard_without_claim_fails(
         # WHEN the worker discards ticket-1 with a token
         discard_result = CliRunner().invoke(
             cli,
-            ["discard", "ticket-1", "token-ticket-1"],
+            ["discard", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "DISCARD_HOOK": hooks.discard,
@@ -2420,7 +2428,8 @@ def test_component_discard_opens_slot_without_triggering_pull(
         # pull would need configured
         discard_result = CliRunner().invoke(
             cli,
-            ["discard", "ticket-1", "token-ticket-1"],
+            ["discard", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "DESCRIBE_HOOK": hooks.describe,
@@ -2523,21 +2532,22 @@ def test_component_stop_ends_claim_and_ticket_can_be_claimed_again(
         # WHEN the worker claims the top ticket from Backlog
         claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
             },
         )
 
-        # THEN the claim returns ticket-1 and its token
+        # THEN the claim prints ticket-1, token in the claim file
         assert claim_result.exception is None
-        assert claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        assert claim_result.output == "ticket-1\n"
 
         # WHEN the worker stops ticket-1
         stop_result = CliRunner().invoke(
             cli,
-            ["stop", "ticket-1", "token-ticket-1"],
+            ["stop", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "STOP_HOOK": hooks.stop,
@@ -2551,7 +2561,8 @@ def test_component_stop_ends_claim_and_ticket_can_be_claimed_again(
         # WHEN the worker finishes ticket-1 with the stopped claim's token
         finish_result = CliRunner().invoke(
             cli,
-            ["finish", "ticket-1", "token-ticket-1"],
+            ["finish", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "DESCRIBE_HOOK": hooks.describe,
@@ -2570,19 +2581,16 @@ def test_component_stop_ends_claim_and_ticket_can_be_claimed_again(
         # WHEN the worker claims the top ticket from Backlog again
         second_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
             },
         )
 
-        # THEN the claim returns ticket-1 with a token
+        # THEN the claim prints ticket-1, token in the claim file
         assert second_claim_result.exception is None
-        assert (
-            second_claim_result.output
-            == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
-        )
+        assert second_claim_result.output == "ticket-1\n"
 
         # WHEN the operator reads the state of ticket-1
         state_result = CliRunner().invoke(
@@ -2658,7 +2666,7 @@ def test_component_stop_with_another_tickets_token_keeps_claim(
         # WHEN the worker claims the top ticket from Backlog twice
         first_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -2666,29 +2674,24 @@ def test_component_stop_with_another_tickets_token_keeps_claim(
         )
         second_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
             },
         )
 
-        # THEN the claims return ticket-1 and ticket-2 with their tokens
+        # THEN the claims print ticket-1 and ticket-2, tokens in claim files
         assert first_claim_result.exception is None
-        assert (
-            first_claim_result.output
-            == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
-        )
+        assert first_claim_result.output == "ticket-1\n"
         assert second_claim_result.exception is None
-        assert (
-            second_claim_result.output
-            == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
-        )
+        assert second_claim_result.output == "ticket-2\n"
 
         # WHEN the worker stops ticket-1 with ticket-2's token
         stop_result = CliRunner().invoke(
             cli,
-            ["stop", "ticket-1", "token-ticket-2"],
+            ["stop", "ticket-1", "-"],
+            input="token-ticket-2\n",
             env={
                 **os.environ,
                 "STOP_HOOK": hooks.stop,
@@ -2753,7 +2756,8 @@ def test_component_stop_without_claim_fails(
         # WHEN the worker stops ticket-1 with a token
         stop_result = CliRunner().invoke(
             cli,
-            ["stop", "ticket-1", "token-ticket-1"],
+            ["stop", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "STOP_HOOK": hooks.stop,
@@ -2826,7 +2830,7 @@ def test_component_adopt_assigns_first_state_and_lowest_priority(
         # WHEN the worker claims the top ticket from Backlog three times
         first_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -2834,7 +2838,7 @@ def test_component_adopt_assigns_first_state_and_lowest_priority(
         )
         second_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -2842,7 +2846,7 @@ def test_component_adopt_assigns_first_state_and_lowest_priority(
         )
         third_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -2851,20 +2855,11 @@ def test_component_adopt_assigns_first_state_and_lowest_priority(
 
         # THEN the claims return ticket-1, ticket-2, and ticket-3 in order
         assert first_claim_result.exception is None
-        assert (
-            first_claim_result.output
-            == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
-        )
+        assert first_claim_result.output == "ticket-1\n"
         assert second_claim_result.exception is None
-        assert (
-            second_claim_result.output
-            == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
-        )
+        assert second_claim_result.output == "ticket-2\n"
         assert third_claim_result.exception is None
-        assert (
-            third_claim_result.output
-            == 'ticket = "ticket-3"\ntoken = "token-ticket-3"\n'
-        )
+        assert third_claim_result.output == "ticket-3\n"
 
         # AND the mock backend holds ticket-3 last in Backlog
         assert read_mock_backend_state() == MockBackendState(
@@ -2979,7 +2974,7 @@ class ComponentPrioritizeCase(NamedTuple):
             case_name="move_first_after_last",
             ticket="ticket-1",
             after="ticket-3",
-            expected_claim_output='ticket = "ticket-2"\ntoken = "token-ticket-2"\n',
+            expected_claim_output="ticket-2\n",
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -3011,7 +3006,7 @@ class ComponentPrioritizeCase(NamedTuple):
             case_name="move_last_to_top",
             ticket="ticket-3",
             after="WORKPULL_TOP",
-            expected_claim_output='ticket = "ticket-3"\ntoken = "token-ticket-3"\n',
+            expected_claim_output="ticket-3\n",
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -3096,7 +3091,7 @@ def test_component_prioritize_reorders_tickets(
         # WHEN the worker claims the top ticket from Backlog
         claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -3250,7 +3245,7 @@ def test_component_adopt_with_many_tickets_claims_adopted_ticket_last(
         for number in range(1, 13):
             claim_result = CliRunner().invoke(
                 cli,
-                ["claim-ticket", "Backlog"],
+                ["claim-ticket", "Backlog", next_claim_file()],
                 env={
                     **os.environ,
                     "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -3259,9 +3254,7 @@ def test_component_adopt_with_many_tickets_claims_adopted_ticket_last(
 
             # THEN each claim returns the next ticket in priority order
             assert claim_result.exception is None
-            assert claim_result.output == (
-                f'ticket = "ticket-{number}"\ntoken = "token-ticket-{number}"\n'
-            )
+            assert claim_result.output == (f"ticket-{number}\n")
 
         # AND the mock backend holds ticket-12 last at priority b11
         assert read_mock_backend_state() == MockBackendState(
@@ -3329,7 +3322,7 @@ def test_component_adopt_two_tickets_keys_increase_in_adoption_order(
         # WHEN the worker claims the top ticket from Backlog three times
         first_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -3337,7 +3330,7 @@ def test_component_adopt_two_tickets_keys_increase_in_adoption_order(
         )
         second_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -3345,7 +3338,7 @@ def test_component_adopt_two_tickets_keys_increase_in_adoption_order(
         )
         third_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -3354,20 +3347,11 @@ def test_component_adopt_two_tickets_keys_increase_in_adoption_order(
 
         # THEN the claims return ticket-1, ticket-2, and ticket-3 in order
         assert first_claim_result.exception is None
-        assert (
-            first_claim_result.output
-            == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
-        )
+        assert first_claim_result.output == "ticket-1\n"
         assert second_claim_result.exception is None
-        assert (
-            second_claim_result.output
-            == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
-        )
+        assert second_claim_result.output == "ticket-2\n"
         assert third_claim_result.exception is None
-        assert (
-            third_claim_result.output
-            == 'ticket = "ticket-3"\ntoken = "token-ticket-3"\n'
-        )
+        assert third_claim_result.output == "ticket-3\n"
 
         # AND the mock backend holds the adopted keys in adoption order
         assert read_mock_backend_state() == MockBackendState(
@@ -3429,7 +3413,7 @@ def test_component_adopt_after_discard_of_highest_key_comes_after_every_issued_k
         # WHEN the worker claims the top ticket from Backlog twice
         first_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -3437,29 +3421,24 @@ def test_component_adopt_after_discard_of_highest_key_comes_after_every_issued_k
         )
         second_claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
             },
         )
 
-        # THEN the claims return ticket-1 and ticket-2 with their tokens
+        # THEN the claims print ticket-1 and ticket-2, tokens in claim files
         assert first_claim_result.exception is None
-        assert (
-            first_claim_result.output
-            == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
-        )
+        assert first_claim_result.output == "ticket-1\n"
         assert second_claim_result.exception is None
-        assert (
-            second_claim_result.output
-            == 'ticket = "ticket-2"\ntoken = "token-ticket-2"\n'
-        )
+        assert second_claim_result.output == "ticket-2\n"
 
         # WHEN the worker discards ticket-2 and the operator adopts ticket-3
         discard_result = CliRunner().invoke(
             cli,
-            ["discard", "ticket-2", "token-ticket-2"],
+            ["discard", "ticket-2", "-"],
+            input="token-ticket-2\n",
             env={
                 **os.environ,
                 "DISCARD_HOOK": hooks.discard,
@@ -3484,7 +3463,7 @@ def test_component_adopt_after_discard_of_highest_key_comes_after_every_issued_k
         # WHEN the worker claims the top ticket from Backlog
         claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Backlog"],
+            ["claim-ticket", "Backlog", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -3493,7 +3472,7 @@ def test_component_adopt_after_discard_of_highest_key_comes_after_every_issued_k
 
         # THEN the claim returns ticket-3
         assert claim_result.exception is None
-        assert claim_result.output == 'ticket = "ticket-3"\ntoken = "token-ticket-3"\n'
+        assert claim_result.output == "ticket-3\n"
 
         # AND the mock backend holds ticket-3 after the discarded key a1
         assert read_mock_backend_state() == MockBackendState(
@@ -3521,6 +3500,7 @@ class ComponentFabricatedTokenCase(NamedTuple):
     case_name: str
     claim_first: bool
     closing_args: tuple[str, ...]
+    closing_input: str
     closing_env_var: str
     expected_closing_output: str
     expected_final_state: MockBackendState
@@ -3532,7 +3512,8 @@ class ComponentFabricatedTokenCase(NamedTuple):
         ComponentFabricatedTokenCase(
             case_name="ticket_claimed",
             claim_first=True,
-            closing_args=("stop", "ticket-1", "token-ticket-1"),
+            closing_args=("stop", "ticket-1", "-"),
+            closing_input="token-ticket-1\n",
             closing_env_var="STOP_HOOK",
             expected_closing_output="ticket-1\n",
             expected_final_state=MockBackendState(
@@ -3558,9 +3539,10 @@ class ComponentFabricatedTokenCase(NamedTuple):
         ComponentFabricatedTokenCase(
             case_name="ticket_unclaimed",
             claim_first=False,
-            closing_args=("claim-ticket", "Backlog"),
+            closing_args=("claim-ticket", "Backlog", "closing-claim.toml"),
+            closing_input="",
             closing_env_var="CLAIM_TICKET_HOOK",
-            expected_closing_output='ticket = "ticket-1"\ntoken = "token-ticket-1"\n',
+            expected_closing_output="ticket-1\n",
             expected_final_state=MockBackendState(
                 tickets=(
                     MockBackendTicket(
@@ -3618,23 +3600,22 @@ def test_component_fabricated_token_cannot_act_on_ticket(
         if case.claim_first:
             claim_result = CliRunner().invoke(
                 cli,
-                ["claim-ticket", "Backlog"],
+                ["claim-ticket", "Backlog", next_claim_file()],
                 env={
                     **os.environ,
                     "CLAIM_TICKET_HOOK": hooks.claim_ticket,
                 },
             )
 
-            # THEN the claim returns ticket-1 and its token
+            # THEN the claim prints ticket-1, token in the claim file
             assert claim_result.exception is None
-            assert (
-                claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
-            )
+            assert claim_result.output == "ticket-1\n"
 
         # WHEN the worker finishes, stops, and discards with a fabricated token
         finish_result = CliRunner().invoke(
             cli,
-            ["finish", "ticket-1", "forged-token"],
+            ["finish", "ticket-1", "-"],
+            input="forged-token\n",
             env={
                 **os.environ,
                 "DESCRIBE_HOOK": hooks.describe,
@@ -3646,7 +3627,8 @@ def test_component_fabricated_token_cannot_act_on_ticket(
         )
         stop_result = CliRunner().invoke(
             cli,
-            ["stop", "ticket-1", "forged-token"],
+            ["stop", "ticket-1", "-"],
+            input="forged-token\n",
             env={
                 **os.environ,
                 "STOP_HOOK": hooks.stop,
@@ -3654,7 +3636,8 @@ def test_component_fabricated_token_cannot_act_on_ticket(
         )
         discard_result = CliRunner().invoke(
             cli,
-            ["discard", "ticket-1", "forged-token"],
+            ["discard", "ticket-1", "-"],
+            input="forged-token\n",
             env={
                 **os.environ,
                 "DISCARD_HOOK": hooks.discard,
@@ -3678,6 +3661,7 @@ def test_component_fabricated_token_cannot_act_on_ticket(
         closing_result = CliRunner().invoke(
             cli,
             list(case.closing_args),
+            input=case.closing_input,
             env={
                 **os.environ,
                 case.closing_env_var: closing_hook,
@@ -4034,7 +4018,7 @@ def test_component_continue_returns_done_ticket_to_work(
         # WHEN the worker claims the top ticket from In Progress
         claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "In Progress"],
+            ["claim-ticket", "In Progress", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -4043,12 +4027,13 @@ def test_component_continue_returns_done_ticket_to_work(
 
         # THEN the claim returns the done ticket-1 and its token
         assert claim_result.exception is None
-        assert claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        assert claim_result.output == "ticket-1\n"
 
         # WHEN the worker continues ticket-1
         continue_result = CliRunner().invoke(
             cli,
-            ["continue", "ticket-1", "token-ticket-1"],
+            ["continue", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "CONTINUE_HOOK": hooks.continue_ticket,
@@ -4062,7 +4047,8 @@ def test_component_continue_returns_done_ticket_to_work(
         # WHEN the worker finishes ticket-1 with the same token
         finish_result = CliRunner().invoke(
             cli,
-            ["finish", "ticket-1", "token-ticket-1"],
+            ["finish", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "DESCRIBE_HOOK": hooks.describe,
@@ -4152,7 +4138,7 @@ def test_component_claim_picks_higher_priority_wait_ticket_over_done_ticket(
         # WHEN the worker claims the top ticket from In Progress
         claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "In Progress"],
+            ["claim-ticket", "In Progress", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
@@ -4161,7 +4147,7 @@ def test_component_claim_picks_higher_priority_wait_ticket_over_done_ticket(
 
         # THEN the claim returns the higher-priority wait ticket
         assert claim_result.exception is None
-        assert claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        assert claim_result.output == "ticket-1\n"
 
         # AND the mock backend holds the done ticket still unclaimed
         assert read_mock_backend_state() == MockBackendState(
@@ -4209,7 +4195,8 @@ def test_component_continue_without_claim_fails(
         # WHEN the worker continues ticket-1 with a token
         continue_result = CliRunner().invoke(
             cli,
-            ["continue", "ticket-1", "token-ticket-1"],
+            ["continue", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "CONTINUE_HOOK": hooks.continue_ticket,
@@ -4260,21 +4247,22 @@ def test_component_finish_in_terminal_state_stays_done(
         # WHEN the worker claims the top ticket from Done
         claim_result = CliRunner().invoke(
             cli,
-            ["claim-ticket", "Done"],
+            ["claim-ticket", "Done", next_claim_file()],
             env={
                 **os.environ,
                 "CLAIM_TICKET_HOOK": hooks.claim_ticket,
             },
         )
 
-        # THEN the claim returns ticket-1 and its token
+        # THEN the claim prints ticket-1, token in the claim file
         assert claim_result.exception is None
-        assert claim_result.output == 'ticket = "ticket-1"\ntoken = "token-ticket-1"\n'
+        assert claim_result.output == "ticket-1\n"
 
         # WHEN the worker finishes ticket-1
         finish_result = CliRunner().invoke(
             cli,
-            ["finish", "ticket-1", "token-ticket-1"],
+            ["finish", "ticket-1", "-"],
+            input="token-ticket-1\n",
             env={
                 **os.environ,
                 "DESCRIBE_HOOK": hooks.describe,
@@ -4361,19 +4349,18 @@ DIFFERENT_SEQUENCES_ROUTING = MockRouting(
 def _claim_and_finish(hooks: MockBackendHooks, state: str, ticket_id: str) -> None:
     claim_result = CliRunner().invoke(
         cli,
-        ["claim-ticket", state],
+        ["claim-ticket", state, next_claim_file()],
         env={
             **os.environ,
             "CLAIM_TICKET_HOOK": hooks.claim_ticket,
         },
     )
     assert claim_result.exception is None
-    assert claim_result.output == (
-        f'ticket = "{ticket_id}"\ntoken = "token-{ticket_id}"\n'
-    )
+    assert claim_result.output == (f"{ticket_id}\n")
     finish_result = CliRunner().invoke(
         cli,
-        ["finish", ticket_id, f"token-{ticket_id}"],
+        ["finish", ticket_id, "-"],
+        input=f"token-{ticket_id}\n",
         env={
             **os.environ,
             "DESCRIBE_HOOK": hooks.describe,
