@@ -35,12 +35,15 @@ hook:
   id = "42"
   substate = "done"
   lane = "Standard"
+  entered = "2026-12-08T09:00:00.000000Z"
   ```
 
 - `tickets` is a list of tables, possibly empty. Each
-  table has exactly `id`, `substate`, and `lane` when
-  describe declares swimlanes, or exactly `id` and
-  `substate` when it does not.
+  table has `id`, `substate`, and `lane` when
+  describe declares swimlanes, or `id` and
+  `substate` when it does not, and may carry
+  `entered`, the timestamp the ticket entered the
+  state (design 034).
 - `id` is a non-empty string. `substate` is one of
   `wait`, `in_work`, `done`. `lane`, when present,
   names a declared swimlane.
@@ -94,6 +97,9 @@ hook:
   header and expands again in the browser, choice
   remembered across generated pages; finite columns
   render as above. Design 032 carries the contract.
+- A ticket whose entry carries `entered` shows its
+  age in the column beside its id. Design 034
+  carries the contract.
 
 ## Adapter
 

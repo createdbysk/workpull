@@ -152,7 +152,13 @@ routing. Do not assume them.
    - It prints a standalone page to stdout: states as
      columns, swimlanes as rows, tickets grouped by
      sub-state in each cell, WIP limits beside the
-     counts, at-limit columns and rows marked.
+     counts, at-limit columns and rows marked. Each
+     ticket with a recorded entry into its column
+     shows its age there beside its id — `5m`, `3h`,
+     `2d`, `3w` — with the exact entry time on hover;
+     a ticket with no recorded entry shows no age.
+     Claiming and finishing inside the column do not
+     restart the age.
    - A column with an infinite WIP limit — intake,
      terminal — has a `-` button in its header.
      Clicking it collapses the column to its header,
@@ -165,13 +171,16 @@ routing. Do not assume them.
    - `--css FILE` replaces the default styling with
      the file's contents. Collapse rides on the
      `collapsible`, `collapse-toggle`, and `collapsed`
-     classes, which the file may restyle.
+     classes, and the age on the `age` class, which
+     the file may restyle.
    - It reads describe, count, and the list-state hook
      (`LIST_STATE_HOOK`), which lists the tickets in a
-     state with their sub-state and lane.
+     state with their sub-state, lane, and entry time
+     into the state when the backend records one.
    - If you need the board contract, read
-     `../../design/028-static-html-board-view.md` and
+     `../../design/028-static-html-board-view.md`,
      `../../design/032-collapse-infinite-columns.md`,
+     and `../../design/034-board-age-in-column.md`,
      then stop and return to this file.
 8. To measure how long a ticket sat in each state
    and sub-state, run `times <ticket>`.
