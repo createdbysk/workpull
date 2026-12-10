@@ -223,7 +223,7 @@ def test_transitions_key_is_rejected(
     expected_output = (
         "invalid describe output: describe output must contain states "
         "and wip_limits, and may contain swimlanes, default_lane, "
-        "expedite_lane, and lane_limits\n"
+        "expedite_lane, lane_limits, slack, and lane_capacities\n"
     )
     # WHEN
     env = dict(os.environ)

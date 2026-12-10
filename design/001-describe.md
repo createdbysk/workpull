@@ -9,6 +9,12 @@ Superseded in part by
 describe contract loses `transitions` — the keys,
 the validation, and the rendering.
 
+Superseded in part by
+`design/027-dedicated-lane-capacity.md`: the
+describe contract gains `slack` and
+`lane_capacities` as allowed keys, with their
+validation and rendering.
+
 ## Hook interface
 
 - The describe hook is an environment variable, not a CLI parameter:

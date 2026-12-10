@@ -18,6 +18,14 @@ walk asking candidates per state; working states
 are all but the first and last state, and the
 last state is the single terminal.
 
+Superseded in part by
+`design/027-dedicated-lane-capacity.md`: when a
+board declares `lane_capacities`, the lane total
+as the lane gate and the sum equality over
+`lane_limits` are replaced by per-state slices
+and their per-state sums. Without slices this
+design is untouched.
+
 ## The model
 
 - Each state holds tickets in three sub-states:

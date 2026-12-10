@@ -68,14 +68,20 @@ hook:
   rows in describe order. A board with no swimlanes
   renders one row and no row-header column.
 - A state header shows the state's WIP count and limit
-  as `count/limit`, `inf` for unlimited. A lane header
-  shows the lane's total across the working states and
-  its limit as `total/limit`.
+  as `count/limit`, `inf` for unlimited. Under lane
+  capacities (design 027) the limit shown is the
+  state's hard cap, its WIP limit plus its slack. A
+  lane header shows the lane's total across the working
+  states and its limit as `total/limit`; under lane
+  capacities the lane's limit is the sum of its slices
+  over the working states, and the expedite lane,
+  which has no slice, counts against 1.
 - A column is at its limit when the state's count is
-  not below its finite limit, the same rule the
-  capacity gates use. A row is at its limit when the
-  lane's working-state total is not below its limit.
-  At-limit headers carry the `at-limit` class.
+  not below its finite limit (its hard cap under lane
+  capacities), the same rule the capacity gates use. A
+  row is at its limit when the lane's working-state
+  total is not below its limit. At-limit headers carry
+  the `at-limit` class.
 - Within a cell, tickets are grouped by sub-state in
   `wait`, `in_work`, `done` order; a sub-state with no
   tickets in the cell is omitted. Ticket ids render

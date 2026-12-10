@@ -81,10 +81,17 @@ order, and a `[wip_limits]` table with one entry per state:
 a positive integer for a finite limit, or `inf` for unlimited.
 It may also carry a `swimlanes` list, a `default_lane`,
 an `expedite_lane`, and
-a `[lane_limits]` table with one limit per lane;
+a `[lane_limits]` table with one limit per lane —
+or, in place of `[lane_limits]`, `[lane_capacities]`
+tables giving each lane a dedicated slice of every
+working state — the slices in a state summing to
+its limit — plus a `[slack]` table of excess
+capacity on top of each working state's limit that
+any lane past its slice can borrow from;
 see `design/023-three-substate-model.md`,
-`design/025-expedite.md`, and
-`design/026-backend-decided-routing.md`.
+`design/025-expedite.md`,
+`design/026-backend-decided-routing.md`, and
+`design/027-dedicated-lane-capacity.md`.
 State names use letters, digits, space, hyphen, or underscore
 only. The first state is intake and the last state is
 the single terminal for all tickets. Routing — which
