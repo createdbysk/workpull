@@ -71,18 +71,56 @@ table.board th, table.board td { border: 1px solid #888; padding: 4px; vertical-
 th.at-limit { background: #f8d7da; }
 .substate-name { font-weight: bold; }
 .substate ul { margin: 0; padding-left: 16px; }
+.collapse-toggle { margin-right: 4px; }
+th.collapsed, td.collapsed { width: 1%; }
+td.collapsed .substate { display: none; }
 </style>
 </head>
 <body>
 <table class="board">
 <thead>
-<tr><th class="corner"></th><th class="state">Options <span class="wip">1/inf</span></th><th class="state at-limit">Backlog <span class="wip">2/2</span></th><th class="state at-limit">In Progress <span class="wip">1/1</span></th><th class="state">Done <span class="wip">0/inf</span></th></tr>
+<tr><th class="corner"></th><th class="state collapsible" data-state="Options"><button type="button" class="collapse-toggle" aria-expanded="true" aria-label="Collapse or expand the Options column">-</button>Options <span class="wip">1/inf</span></th><th class="state at-limit">Backlog <span class="wip">2/2</span></th><th class="state at-limit">In Progress <span class="wip">1/1</span></th><th class="state collapsible" data-state="Done"><button type="button" class="collapse-toggle" aria-expanded="true" aria-label="Collapse or expand the Done column">-</button>Done <span class="wip">0/inf</span></th></tr>
 </thead>
 <tbody>
-<tr><th class="lane at-limit">Standard <span class="wip">3/3</span></th><td><div class="substate wait"><span class="substate-name">wait</span><ul><li>10</li></ul></div></td><td><div class="substate wait"><span class="substate-name">wait</span><ul><li>20</li></ul></div><div class="substate done"><span class="substate-name">done</span><ul><li>21</li></ul></div></td><td><div class="substate in-work"><span class="substate-name">in work</span><ul><li>30</li></ul></div></td><td><div class="substate done"><span class="substate-name">done</span><ul><li>41</li></ul></div></td></tr>
-<tr><th class="lane at-limit">Expedite <span class="wip">1/1</span></th><td></td><td></td><td><div class="substate done"><span class="substate-name">done</span><ul><li>31</li></ul></div></td><td></td></tr>
+<tr><th class="lane at-limit">Standard <span class="wip">3/3</span></th><td class="collapsible" data-state="Options"><div class="substate wait"><span class="substate-name">wait</span><ul><li>10</li></ul></div></td><td><div class="substate wait"><span class="substate-name">wait</span><ul><li>20</li></ul></div><div class="substate done"><span class="substate-name">done</span><ul><li>21</li></ul></div></td><td><div class="substate in-work"><span class="substate-name">in work</span><ul><li>30</li></ul></div></td><td class="collapsible" data-state="Done"><div class="substate done"><span class="substate-name">done</span><ul><li>41</li></ul></div></td></tr>
+<tr><th class="lane at-limit">Expedite <span class="wip">1/1</span></th><td class="collapsible" data-state="Options"></td><td></td><td><div class="substate done"><span class="substate-name">done</span><ul><li>31</li></ul></div></td><td class="collapsible" data-state="Done"></td></tr>
 </tbody>
 </table>
+<script>
+(function () {
+  var buttons = document.querySelectorAll(".collapse-toggle");
+  function setCollapsed(state, collapsed) {
+    document.querySelectorAll("[data-state]").forEach(function (cell) {
+      if (cell.dataset.state === state) {
+        cell.classList.toggle("collapsed", collapsed);
+      }
+    });
+  }
+  buttons.forEach(function (button) {
+    var state = button.closest("th").dataset.state;
+    var key = "workpull-board-collapsed:" + state;
+    function apply(collapsed) {
+      setCollapsed(state, collapsed);
+      button.setAttribute("aria-expanded", String(!collapsed));
+      button.textContent = collapsed ? "+" : "-";
+    }
+    var stored = null;
+    try {
+      stored = window.localStorage.getItem(key);
+    } catch (error) {
+      stored = null;
+    }
+    apply(stored === "collapsed");
+    button.addEventListener("click", function () {
+      var collapsed = button.getAttribute("aria-expanded") === "true";
+      apply(collapsed);
+      try {
+        window.localStorage.setItem(key, collapsed ? "collapsed" : "expanded");
+      } catch (error) {}
+    });
+  });
+})();
+</script>
 </body>
 </html>"""
 
@@ -205,17 +243,55 @@ table.board th, table.board td { border: 1px solid #888; padding: 4px; vertical-
 th.at-limit { background: #f8d7da; }
 .substate-name { font-weight: bold; }
 .substate ul { margin: 0; padding-left: 16px; }
+.collapse-toggle { margin-right: 4px; }
+th.collapsed, td.collapsed { width: 1%; }
+td.collapsed .substate { display: none; }
 </style>
 </head>
 <body>
 <table class="board">
 <thead>
-<tr><th class="state">Backlog <span class="wip">1/2</span></th><th class="state">Done <span class="wip">0/inf</span></th></tr>
+<tr><th class="state">Backlog <span class="wip">1/2</span></th><th class="state collapsible" data-state="Done"><button type="button" class="collapse-toggle" aria-expanded="true" aria-label="Collapse or expand the Done column">-</button>Done <span class="wip">0/inf</span></th></tr>
 </thead>
 <tbody>
-<tr><td><div class="substate wait"><span class="substate-name">wait</span><ul><li>7</li></ul></div></td><td></td></tr>
+<tr><td><div class="substate wait"><span class="substate-name">wait</span><ul><li>7</li></ul></div></td><td class="collapsible" data-state="Done"></td></tr>
 </tbody>
 </table>
+<script>
+(function () {
+  var buttons = document.querySelectorAll(".collapse-toggle");
+  function setCollapsed(state, collapsed) {
+    document.querySelectorAll("[data-state]").forEach(function (cell) {
+      if (cell.dataset.state === state) {
+        cell.classList.toggle("collapsed", collapsed);
+      }
+    });
+  }
+  buttons.forEach(function (button) {
+    var state = button.closest("th").dataset.state;
+    var key = "workpull-board-collapsed:" + state;
+    function apply(collapsed) {
+      setCollapsed(state, collapsed);
+      button.setAttribute("aria-expanded", String(!collapsed));
+      button.textContent = collapsed ? "+" : "-";
+    }
+    var stored = null;
+    try {
+      stored = window.localStorage.getItem(key);
+    } catch (error) {
+      stored = null;
+    }
+    apply(stored === "collapsed");
+    button.addEventListener("click", function () {
+      var collapsed = button.getAttribute("aria-expanded") === "true";
+      apply(collapsed);
+      try {
+        window.localStorage.setItem(key, collapsed ? "collapsed" : "expanded");
+      } catch (error) {}
+    });
+  });
+})();
+</script>
 </body>
 </html>""",
     }
@@ -432,18 +508,56 @@ table.board th, table.board td { border: 1px solid #888; padding: 4px; vertical-
 th.at-limit { background: #f8d7da; }
 .substate-name { font-weight: bold; }
 .substate ul { margin: 0; padding-left: 16px; }
+.collapse-toggle { margin-right: 4px; }
+th.collapsed, td.collapsed { width: 1%; }
+td.collapsed .substate { display: none; }
 </style>
 </head>
 <body>
 <table class="board">
 <thead>
-<tr><th class="corner"></th><th class="state">Options <span class="wip">1/inf</span></th><th class="state at-limit">Backlog <span class="wip">2/2</span></th><th class="state at-limit">In Progress <span class="wip">1/1</span></th><th class="state">Done <span class="wip">0/inf</span></th></tr>
+<tr><th class="corner"></th><th class="state collapsible" data-state="Options"><button type="button" class="collapse-toggle" aria-expanded="true" aria-label="Collapse or expand the Options column">-</button>Options <span class="wip">1/inf</span></th><th class="state at-limit">Backlog <span class="wip">2/2</span></th><th class="state at-limit">In Progress <span class="wip">1/1</span></th><th class="state collapsible" data-state="Done"><button type="button" class="collapse-toggle" aria-expanded="true" aria-label="Collapse or expand the Done column">-</button>Done <span class="wip">0/inf</span></th></tr>
 </thead>
 <tbody>
-<tr><th class="lane at-limit">Standard <span class="wip">3/3</span></th><td><div class="substate wait"><span class="substate-name">wait</span><ul><li>10</li></ul></div></td><td><div class="substate wait"><span class="substate-name">wait</span><ul><li>&lt;script&gt;alert(1)&lt;/script&gt;</li></ul></div><div class="substate done"><span class="substate-name">done</span><ul><li>21</li></ul></div></td><td><div class="substate in-work"><span class="substate-name">in work</span><ul><li>30</li></ul></div></td><td><div class="substate done"><span class="substate-name">done</span><ul><li>41</li></ul></div></td></tr>
-<tr><th class="lane at-limit">Expedite <span class="wip">1/1</span></th><td></td><td></td><td><div class="substate done"><span class="substate-name">done</span><ul><li>31</li></ul></div></td><td></td></tr>
+<tr><th class="lane at-limit">Standard <span class="wip">3/3</span></th><td class="collapsible" data-state="Options"><div class="substate wait"><span class="substate-name">wait</span><ul><li>10</li></ul></div></td><td><div class="substate wait"><span class="substate-name">wait</span><ul><li>&lt;script&gt;alert(1)&lt;/script&gt;</li></ul></div><div class="substate done"><span class="substate-name">done</span><ul><li>21</li></ul></div></td><td><div class="substate in-work"><span class="substate-name">in work</span><ul><li>30</li></ul></div></td><td class="collapsible" data-state="Done"><div class="substate done"><span class="substate-name">done</span><ul><li>41</li></ul></div></td></tr>
+<tr><th class="lane at-limit">Expedite <span class="wip">1/1</span></th><td class="collapsible" data-state="Options"></td><td></td><td><div class="substate done"><span class="substate-name">done</span><ul><li>31</li></ul></div></td><td class="collapsible" data-state="Done"></td></tr>
 </tbody>
 </table>
+<script>
+(function () {
+  var buttons = document.querySelectorAll(".collapse-toggle");
+  function setCollapsed(state, collapsed) {
+    document.querySelectorAll("[data-state]").forEach(function (cell) {
+      if (cell.dataset.state === state) {
+        cell.classList.toggle("collapsed", collapsed);
+      }
+    });
+  }
+  buttons.forEach(function (button) {
+    var state = button.closest("th").dataset.state;
+    var key = "workpull-board-collapsed:" + state;
+    function apply(collapsed) {
+      setCollapsed(state, collapsed);
+      button.setAttribute("aria-expanded", String(!collapsed));
+      button.textContent = collapsed ? "+" : "-";
+    }
+    var stored = null;
+    try {
+      stored = window.localStorage.getItem(key);
+    } catch (error) {
+      stored = null;
+    }
+    apply(stored === "collapsed");
+    button.addEventListener("click", function () {
+      var collapsed = button.getAttribute("aria-expanded") === "true";
+      apply(collapsed);
+      try {
+        window.localStorage.setItem(key, collapsed ? "collapsed" : "expanded");
+      } catch (error) {}
+    });
+  });
+})();
+</script>
 </body>
 </html>""",
     }
@@ -478,7 +592,10 @@ def test_board_custom_css(
 table.board th, table.board td { border: 1px solid #888; padding: 4px; vertical-align: top; }
 th.at-limit { background: #f8d7da; }
 .substate-name { font-weight: bold; }
-.substate ul { margin: 0; padding-left: 16px; }""",
+.substate ul { margin: 0; padding-left: 16px; }
+.collapse-toggle { margin-right: 4px; }
+th.collapsed, td.collapsed { width: 1%; }
+td.collapsed .substate { display: none; }""",
             custom_style,
         ),
     }
@@ -586,19 +703,57 @@ table.board th, table.board td { border: 1px solid #888; padding: 4px; vertical-
 th.at-limit { background: #f8d7da; }
 .substate-name { font-weight: bold; }
 .substate ul { margin: 0; padding-left: 16px; }
+.collapse-toggle { margin-right: 4px; }
+th.collapsed, td.collapsed { width: 1%; }
+td.collapsed .substate { display: none; }
 </style>
 </head>
 <body>
 <table class="board">
 <thead>
-<tr><th class="corner"></th><th class="state">Options <span class="wip">0/inf</span></th><th class="state">Backlog <span class="wip">2/3</span></th><th class="state at-limit">In Progress <span class="wip">2/2</span></th><th class="state">Done <span class="wip">0/inf</span></th></tr>
+<tr><th class="corner"></th><th class="state collapsible" data-state="Options"><button type="button" class="collapse-toggle" aria-expanded="true" aria-label="Collapse or expand the Options column">-</button>Options <span class="wip">0/inf</span></th><th class="state">Backlog <span class="wip">2/3</span></th><th class="state at-limit">In Progress <span class="wip">2/2</span></th><th class="state collapsible" data-state="Done"><button type="button" class="collapse-toggle" aria-expanded="true" aria-label="Collapse or expand the Done column">-</button>Done <span class="wip">0/inf</span></th></tr>
 </thead>
 <tbody>
-<tr><th class="lane at-limit">Bug <span class="wip">3/2</span></th><td></td><td></td><td></td><td></td></tr>
-<tr><th class="lane">Feature <span class="wip">1/2</span></th><td></td><td></td><td></td><td></td></tr>
-<tr><th class="lane at-limit">Expedite <span class="wip">1/1</span></th><td></td><td></td><td></td><td></td></tr>
+<tr><th class="lane at-limit">Bug <span class="wip">3/2</span></th><td class="collapsible" data-state="Options"></td><td></td><td></td><td class="collapsible" data-state="Done"></td></tr>
+<tr><th class="lane">Feature <span class="wip">1/2</span></th><td class="collapsible" data-state="Options"></td><td></td><td></td><td class="collapsible" data-state="Done"></td></tr>
+<tr><th class="lane at-limit">Expedite <span class="wip">1/1</span></th><td class="collapsible" data-state="Options"></td><td></td><td></td><td class="collapsible" data-state="Done"></td></tr>
 </tbody>
 </table>
+<script>
+(function () {
+  var buttons = document.querySelectorAll(".collapse-toggle");
+  function setCollapsed(state, collapsed) {
+    document.querySelectorAll("[data-state]").forEach(function (cell) {
+      if (cell.dataset.state === state) {
+        cell.classList.toggle("collapsed", collapsed);
+      }
+    });
+  }
+  buttons.forEach(function (button) {
+    var state = button.closest("th").dataset.state;
+    var key = "workpull-board-collapsed:" + state;
+    function apply(collapsed) {
+      setCollapsed(state, collapsed);
+      button.setAttribute("aria-expanded", String(!collapsed));
+      button.textContent = collapsed ? "+" : "-";
+    }
+    var stored = null;
+    try {
+      stored = window.localStorage.getItem(key);
+    } catch (error) {
+      stored = null;
+    }
+    apply(stored === "collapsed");
+    button.addEventListener("click", function () {
+      var collapsed = button.getAttribute("aria-expanded") === "true";
+      apply(collapsed);
+      try {
+        window.localStorage.setItem(key, collapsed ? "collapsed" : "expanded");
+      } catch (error) {}
+    });
+  });
+})();
+</script>
 </body>
 </html>"""
     expected: BoardOutcome = {"exit_code": 0, "output": expected_page}
@@ -611,4 +766,59 @@ th.at-limit { background: #f8d7da; }
     # THEN
     actual: BoardOutcome = board_outcome(result)
     assert result.exception is None
+    assert expected == actual
+
+
+def test_board_all_finite_limits_have_no_collapse(run_board: RunBoard) -> None:
+    # GIVEN every column has a finite WIP limit: no
+    # collapse button, no collapsible cells, no script
+    describe_text = """states = ["Backlog", "Done"]
+[wip_limits]
+Backlog = 2
+Done = 5
+"""
+    counts_text = {"Backlog": "count = 1\n", "Done": "count = 0\n"}
+    lists_text = {
+        "Backlog": '[[tickets]]\nid = "7"\nsubstate = "wait"\n',
+        "Done": "tickets = []\n",
+    }
+    expected: BoardOutcome = {
+        "exit_code": 0,
+        "output": """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workpull board</title>
+<style>
+table.board { border-collapse: collapse; }
+table.board th, table.board td { border: 1px solid #888; padding: 4px; vertical-align: top; }
+th.at-limit { background: #f8d7da; }
+.substate-name { font-weight: bold; }
+.substate ul { margin: 0; padding-left: 16px; }
+.collapse-toggle { margin-right: 4px; }
+th.collapsed, td.collapsed { width: 1%; }
+td.collapsed .substate { display: none; }
+</style>
+</head>
+<body>
+<table class="board">
+<thead>
+<tr><th class="state">Backlog <span class="wip">1/2</span></th><th class="state">Done <span class="wip">0/5</span></th></tr>
+</thead>
+<tbody>
+<tr><td><div class="substate wait"><span class="substate-name">wait</span><ul><li>7</li></ul></div></td><td></td></tr>
+</tbody>
+</table>
+</body>
+</html>""",
+    }
+    # WHEN
+    result = run_board(
+        board_env(),
+        board_hook_results(describe_text, counts_text, lists_text),
+        ["board"],
+    )
+    # THEN
+    assert result.exception is None
+    actual: BoardOutcome = board_outcome(result)
     assert expected == actual
