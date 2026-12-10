@@ -476,6 +476,17 @@ def _pull_failure_case_id(case: PullFailureCase) -> str:
             expected_output="system move hook returned no ticket id\n",
         ),
         PullFailureCase(
+            case_name="list_done_extra_key",
+            unset_hooks=(),
+            overrides={
+                "list-done:In Work": HookResult(0, "tickets = []\nextra = 1\n", "")
+            },
+            expected_exit_code=2,
+            expected_output=(
+                "invalid list-done output: expected tickets; " "unknown key: 'extra'\n"
+            ),
+        ),
+        PullFailureCase(
             case_name="list_done_wrong_shape",
             unset_hooks=(),
             overrides={

@@ -220,6 +220,15 @@ def _limit_error(name: str, limit: Any, minimum: int, allow_inf: bool) -> str | 
     return None
 
 
+def _unknown_keys_suffix(keys: set[str], allowed: set[str]) -> str:
+    unknown = sorted(keys - allowed)
+    if not unknown:
+        return ""
+    named = ", ".join(repr(key) for key in unknown)
+    noun = "key" if len(unknown) == 1 else "keys"
+    return f"; unknown {noun}: {named}"
+
+
 def validate_describe(view: dict[str, Any]) -> str | None:
     """Validate a parsed describe document. Returns an error string or None.
 
@@ -284,7 +293,7 @@ def validate_describe(view: dict[str, Any]) -> str | None:
       cap is its wip limit plus its slack (design 027).
       Strict dedication is slack of zero.
     """
-    if not {"states", "wip_limits"} <= set(view) or not set(view) <= {
+    allowed_keys = {
         "states",
         "wip_limits",
         "swimlanes",
@@ -293,13 +302,14 @@ def validate_describe(view: dict[str, Any]) -> str | None:
         "lane_limits",
         "slack",
         "lane_capacities",
-    }:
+    }
+    if not {"states", "wip_limits"} <= set(view) or not set(view) <= allowed_keys:
         return (
             "describe output must contain states and wip_limits, "
             "and may contain swimlanes, default_lane, "
             "expedite_lane, lane_limits, slack, and "
             "lane_capacities"
-        )
+        ) + _unknown_keys_suffix(set(view), allowed_keys)
     states = view["states"]
     if not isinstance(states, list) or not states:
         return "states must be a non-empty list"
@@ -363,7 +373,9 @@ def validate_describe(view: dict[str, Any]) -> str | None:
     if not isinstance(wip_limits, dict):
         return "wip_limits must be a table"
     if set(wip_limits) != set(states):
-        return "wip_limits must contain exactly one entry per state"
+        return "wip_limits must contain exactly one entry per state" + (
+            _unknown_keys_suffix(set(wip_limits), set(states))
+        )
     for state, limit in wip_limits.items():
         error = _limit_error(state, limit, 1, True)
         if error is not None:
@@ -385,12 +397,14 @@ def validate_describe(view: dict[str, Any]) -> str | None:
                 return (
                     "lane_capacities must contain exactly one "
                     "entry per working state"
-                )
+                ) + _unknown_keys_suffix(set(capacities), set(working_states))
             slack = view["slack"]
             if not isinstance(slack, dict):
                 return "slack must be a table"
             if set(slack) != set(working_states):
-                return "slack must contain exactly one entry per working state"
+                return "slack must contain exactly one entry per working state" + (
+                    _unknown_keys_suffix(set(slack), set(working_states))
+                )
             sliced_lanes = [lane for lane in swimlanes if lane != expedite_lane]
             for state in working_states:
                 slices = capacities[state]
@@ -400,7 +414,7 @@ def validate_describe(view: dict[str, Any]) -> str | None:
                     return (
                         f"lane capacities for {state!r} must contain "
                         "exactly one entry per swimlane"
-                    )
+                    ) + _unknown_keys_suffix(set(slices), set(sliced_lanes))
                 for lane in sliced_lanes:
                     entry = slices[lane]
                     if entry == float("inf"):
@@ -437,7 +451,9 @@ def validate_describe(view: dict[str, Any]) -> str | None:
         if not isinstance(lane_limits, dict):
             return "lane_limits must be a table"
         if set(lane_limits) != set(swimlanes):
-            return "lane_limits must contain exactly one entry per swimlane"
+            return "lane_limits must contain exactly one entry per swimlane" + (
+                _unknown_keys_suffix(set(lane_limits), set(swimlanes))
+            )
         for lane in swimlanes:
             entry = lane_limits[lane]
             if entry == float("inf"):
@@ -579,7 +595,8 @@ def claim_ticket(
             or not claim["token"]
         ):
             click.echo(
-                "invalid claim-ticket output: expected ticket and token",
+                "invalid claim-ticket output: expected ticket and token"
+                + _unknown_keys_suffix(set(claim), {"ticket", "token"}),
                 err=True,
             )
             raise click.exceptions.Exit(2)
@@ -805,19 +822,34 @@ def validate_count(counts: dict[str, Any], view: dict[str, Any]) -> str | None:
     if set(counts) not in ({"count"}, {"count", "lanes"}) or not _is_count_value(
         counts["count"]
     ):
-        return "invalid count output: expected count"
+        return "invalid count output: expected count" + _unknown_keys_suffix(
+            set(counts), {"count", "lanes"}
+        )
+    breakdown_suffix = ""
+    if view and "lanes" in counts:
+        if "swimlanes" in view:
+            if isinstance(counts["lanes"], dict):
+                breakdown_suffix = _unknown_keys_suffix(
+                    set(counts["lanes"]), set(view["swimlanes"])
+                )
+        else:
+            breakdown_suffix = _unknown_keys_suffix({"lanes"}, set())
     if "lanes" in counts:
         lanes = counts["lanes"]
         if not isinstance(lanes, dict) or any(
             not _is_count_value(entry) for entry in lanes.values()
         ):
-            return "invalid count output: invalid lanes breakdown"
+            return "invalid count output: invalid lanes breakdown" + breakdown_suffix
     if view:
         if "swimlanes" in view:
-            if "lanes" not in counts or set(counts["lanes"]) != set(view["swimlanes"]):
+            if "lanes" not in counts:
                 return "invalid count output: invalid lanes breakdown"
+            if set(counts["lanes"]) != set(view["swimlanes"]):
+                return (
+                    "invalid count output: invalid lanes breakdown" + breakdown_suffix
+                )
         elif "lanes" in counts:
-            return "invalid count output: invalid lanes breakdown"
+            return "invalid count output: invalid lanes breakdown" + breakdown_suffix
     return None
 
 
@@ -1037,16 +1069,23 @@ def validate_list_state(doc: dict[str, Any], view: dict[str, Any]) -> str | None
     expedite-lane tickets, the list includes them.
     """
     if set(doc) != {"tickets"} or not isinstance(doc["tickets"], list):
-        return "invalid list-state output: expected tickets"
+        return "invalid list-state output: expected tickets" + (
+            _unknown_keys_suffix(set(doc), {"tickets"})
+        )
     seen: set[str] = set()
     for entry in doc["tickets"]:
         if not isinstance(entry, dict):
             return "invalid list-state output: expected tickets"
         if "swimlanes" in view:
-            if set(entry) != {"id", "substate", "lane"}:
-                return "invalid list-state output: expected id, substate, lane"
-        elif set(entry) != {"id", "substate"}:
-            return "invalid list-state output: expected id, substate"
+            allowed_entry_keys = {"id", "substate", "lane"}
+            expected_entry_keys = "id, substate, lane"
+        else:
+            allowed_entry_keys = {"id", "substate"}
+            expected_entry_keys = "id, substate"
+        if set(entry) != allowed_entry_keys:
+            return (
+                f"invalid list-state output: expected {expected_entry_keys}"
+            ) + _unknown_keys_suffix(set(entry), allowed_entry_keys)
         if not isinstance(entry["id"], str) or not entry["id"]:
             return "invalid list-state output: invalid ticket id"
         if entry["substate"] not in ("wait", "in_work", "done"):
@@ -1264,7 +1303,9 @@ def validate_list_done(done: dict[str, Any]) -> str | None:
         or not isinstance(done["tickets"], list)
         or any(not isinstance(ticket, str) or not ticket for ticket in done["tickets"])
     ):
-        return "invalid list-done output: expected tickets"
+        return "invalid list-done output: expected tickets" + (
+            _unknown_keys_suffix(set(done), {"tickets"})
+        )
     return None
 
 
@@ -1728,14 +1769,23 @@ def validate_times(doc: dict[str, Any]) -> str | None:
     are answered at all is the backend's choice.
     """
     if set(doc) != {"intervals"} or not isinstance(doc["intervals"], list):
-        return "invalid get-times output: expected intervals"
+        return "invalid get-times output: expected intervals" + (
+            _unknown_keys_suffix(set(doc), {"intervals"})
+        )
     previous_entered: str | None = None
     for index, entry in enumerate(doc["intervals"]):
         if not isinstance(entry, dict) or set(entry) not in (
             {"state", "substate", "entered"},
             {"state", "substate", "entered", "exited"},
         ):
-            return "invalid get-times output: expected state, substate, entered"
+            suffix = ""
+            if isinstance(entry, dict):
+                suffix = _unknown_keys_suffix(
+                    set(entry), {"state", "substate", "entered", "exited"}
+                )
+            return (
+                "invalid get-times output: expected state, substate, entered" + suffix
+            )
         if not isinstance(entry["state"], str) or not _STATE_NAME.match(entry["state"]):
             return "invalid get-times output: invalid state"
         if entry["substate"] not in ("wait", "in_work", "done"):

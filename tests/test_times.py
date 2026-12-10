@@ -350,6 +350,59 @@ def test_times_invalid_output(run_times: RunTimes, case: InvalidTimesCase) -> No
     assert expected == actual
 
 
+class TimesUnknownKeyCase(NamedTuple):
+    case_name: str
+    hook_output: str
+    expected_output: str
+
+
+def _unknown_key_case_id(case: TimesUnknownKeyCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        TimesUnknownKeyCase(
+            case_name="extra_top_level_key",
+            hook_output="intervals = []\nextra = 1\n",
+            expected_output=(
+                "invalid get-times output: expected intervals; "
+                "unknown key: 'extra'\n"
+            ),
+        ),
+        TimesUnknownKeyCase(
+            case_name="extra_interval_key",
+            hook_output=(
+                "[[intervals]]\n"
+                'state = "Backlog"\n'
+                'substate = "wait"\n'
+                'entered = "2026-12-09T18:00:00.000000Z"\n'
+                'lane = "Bug"\n'
+            ),
+            expected_output=(
+                "invalid get-times output: expected state, substate, "
+                "entered; unknown key: 'lane'\n"
+            ),
+        ),
+    ],
+    ids=_unknown_key_case_id,
+)
+def test_times_unknown_keys_are_named(
+    run_times: RunTimes, case: TimesUnknownKeyCase
+) -> None:
+    # GIVEN
+    expected: TimesOutcome = {"exit_code": 2, "output": None}
+    # WHEN
+    env = dict(os.environ)
+    env["GET_TIMES_HOOK"] = "fake-hook"
+    result = run_times("ticket-1", env, HookResult(0, case.hook_output, ""))
+    # THEN
+    actual: TimesOutcome = times_outcome(result)
+    assert expected == actual
+    assert result.output == case.expected_output
+
+
 class StampCase(NamedTuple):
     case_name: str
     args: list[str]

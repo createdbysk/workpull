@@ -232,7 +232,7 @@ _KEYS_MESSAGE = (
     "invalid describe output: describe output must contain states "
     "and wip_limits, and may contain swimlanes, "
     "default_lane, expedite_lane, lane_limits, slack, "
-    "and lane_capacities\n"
+    "and lane_capacities"
 )
 
 
@@ -245,14 +245,14 @@ _KEYS_MESSAGE = (
                 'states = ["Backlog", "Done"]',
                 'states = ["Backlog", "Done"]\nextra = 1',
             ),
-            expected_output=_KEYS_MESSAGE,
+            expected_output=_KEYS_MESSAGE + "; unknown key: 'extra'\n",
         ),
         DescribeInvalidCase(
             case_name="missing_states_key",
             body="""transitions = {}
 wip_limits = {}
 """,
-            expected_output=_KEYS_MESSAGE,
+            expected_output=_KEYS_MESSAGE + "; unknown key: 'transitions'\n",
         ),
         DescribeInvalidCase(
             case_name="swimlanes_not_a_list",
@@ -401,7 +401,7 @@ Bug = 1
             ),
             expected_output=(
                 "invalid describe output: lane_limits must contain "
-                "exactly one entry per swimlane\n"
+                "exactly one entry per swimlane; unknown key: 'Other'\n"
             ),
         ),
         DescribeInvalidCase(
@@ -688,6 +688,88 @@ def test_count_lane_breakdown_conditional_on_describe(
     else:
         assert result.stdout.strip() == ""
     assert result.exit_code == expected_exit_code
+
+
+def test_count_breakdown_extra_lane_is_named(run_count: RunCount) -> None:
+    # WHEN
+    result = run_count(
+        "In Progress",
+        count_env(),
+        HookResult(0, LANE_VIEW, ""),
+        HookResult(
+            0,
+            "count = 3\n" 'lanes = {"Bug" = 1, "Feature" = 2, "Other" = 0}\n',
+            "",
+        ),
+    )
+    # THEN
+    assert result.exit_code == 2
+    assert result.output == (
+        "invalid count output: invalid lanes breakdown; " "unknown key: 'Other'\n"
+    )
+
+
+class CountBreakdownUnknownKeyCase(NamedTuple):
+    case_name: str
+    describe_stdout: str
+    count_stdout: str
+    expected_output: str
+
+
+def _count_breakdown_unknown_key_case_id(
+    case: CountBreakdownUnknownKeyCase,
+) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        CountBreakdownUnknownKeyCase(
+            case_name="unknown_lane_with_invalid_value_is_named",
+            describe_stdout=LANE_VIEW,
+            count_stdout=(
+                "count = 3\n" 'lanes = {"Bug" = 1, "Feature" = 2, "Other" = -1}\n'
+            ),
+            expected_output=(
+                "invalid count output: invalid lanes breakdown; "
+                "unknown key: 'Other'\n"
+            ),
+        ),
+        CountBreakdownUnknownKeyCase(
+            case_name="breakdown_on_laneless_board_names_lanes",
+            describe_stdout=LANE_FREE_VIEW,
+            count_stdout='count = 3\nlanes = {"Bug" = 3}\n',
+            expected_output=(
+                "invalid count output: invalid lanes breakdown; "
+                "unknown key: 'lanes'\n"
+            ),
+        ),
+        CountBreakdownUnknownKeyCase(
+            case_name="breakdown_with_invalid_value_on_laneless_board_names_lanes",
+            describe_stdout=LANE_FREE_VIEW,
+            count_stdout='count = 3\nlanes = {"Bug" = -1}\n',
+            expected_output=(
+                "invalid count output: invalid lanes breakdown; "
+                "unknown key: 'lanes'\n"
+            ),
+        ),
+    ],
+    ids=_count_breakdown_unknown_key_case_id,
+)
+def test_count_breakdown_unknown_keys_named_regardless_of_values(
+    run_count: RunCount, case: CountBreakdownUnknownKeyCase
+) -> None:
+    # WHEN
+    result = run_count(
+        "In Progress",
+        count_env(),
+        HookResult(0, case.describe_stdout, ""),
+        HookResult(0, case.count_stdout, ""),
+    )
+    # THEN
+    assert result.exit_code == 2
+    assert result.output == case.expected_output
 
 
 class CountShapeCase(NamedTuple):
