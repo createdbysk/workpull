@@ -223,7 +223,8 @@ def test_transitions_key_is_rejected(
     expected_output = (
         "invalid describe output: describe output must contain states "
         "and wip_limits, and may contain swimlanes, default_lane, "
-        "expedite_lane, lane_limits, slack, and lane_capacities; "
+        "expedite_lane, lane_limits, slack, lane_capacities, "
+        "and features; "
         "unknown key: 'transitions'\n"
     )
     # WHEN
@@ -519,7 +520,8 @@ def test_multiple_unknown_keys_are_named_sorted(
     expected_output = (
         "invalid describe output: describe output must contain states "
         "and wip_limits, and may contain swimlanes, default_lane, "
-        "expedite_lane, lane_limits, slack, and lane_capacities; "
+        "expedite_lane, lane_limits, slack, lane_capacities, "
+        "and features; "
         "unknown keys: 'alpha', 'zeta'\n"
     )
     body = """states = ["Backlog", "Done"]
@@ -779,3 +781,192 @@ def test_version(runner: CliRunner) -> None:
         "output_contains": "0.1.0" in result.output,
     }
     assert expected == actual
+
+
+class FeaturesCase(NamedTuple):
+    case_name: str
+    body: str
+    expected_output: str
+
+
+def _features_case_id(case: FeaturesCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        FeaturesCase(
+            case_name="declared_features_render_sorted",
+            body=(
+                'states = ["Backlog", "Done"]\n'
+                "\n"
+                "[wip_limits]\n"
+                "Backlog = inf\n"
+                "Done = inf\n"
+                "\n"
+                "[features]\n"
+                "zeta = false\n"
+                "alpha = true\n"
+            ),
+            expected_output=(
+                'states = ["Backlog", "Done"]\n'
+                "\n"
+                "[wip_limits]\n"
+                '"Backlog" = inf\n'
+                '"Done" = inf\n'
+                "\n"
+                "[features]\n"
+                '"alpha" = true\n'
+                '"zeta" = false\n'
+            ),
+        ),
+        FeaturesCase(
+            case_name="features_not_a_table",
+            body=(
+                'states = ["Backlog", "Done"]\n'
+                "features = true\n"
+                "\n"
+                "[wip_limits]\n"
+                "Backlog = inf\n"
+                "Done = inf\n"
+            ),
+            expected_output=("invalid describe output: features must be a table\n"),
+        ),
+        FeaturesCase(
+            case_name="empty_features_table",
+            body=(
+                'states = ["Backlog", "Done"]\n'
+                "\n"
+                "[wip_limits]\n"
+                "Backlog = inf\n"
+                "Done = inf\n"
+                "\n"
+                "[features]\n"
+            ),
+            expected_output=(
+                "invalid describe output: features must declare "
+                "at least one feature\n"
+            ),
+        ),
+        FeaturesCase(
+            case_name="feature_value_not_boolean",
+            body=(
+                'states = ["Backlog", "Done"]\n'
+                "\n"
+                "[wip_limits]\n"
+                "Backlog = inf\n"
+                "Done = inf\n"
+                "\n"
+                "[features]\n"
+                "alpha = 1\n"
+            ),
+            expected_output=(
+                "invalid describe output: invalid feature: " "'alpha' -> 1\n"
+            ),
+        ),
+        FeaturesCase(
+            case_name="feature_name_with_quote",
+            body=(
+                'states = ["Backlog", "Done"]\n'
+                "\n"
+                "[wip_limits]\n"
+                "Backlog = inf\n"
+                "Done = inf\n"
+                "\n"
+                "[features]\n"
+                '"a\\"b" = true\n'
+            ),
+            expected_output=(
+                "invalid describe output: invalid feature name: " "'a\"b'\n"
+            ),
+        ),
+        FeaturesCase(
+            case_name="feature_name_with_newline",
+            body=(
+                'states = ["Backlog", "Done"]\n'
+                "\n"
+                "[wip_limits]\n"
+                "Backlog = inf\n"
+                "Done = inf\n"
+                "\n"
+                "[features]\n"
+                '"a\\nb" = true\n'
+            ),
+            expected_output=(
+                "invalid describe output: invalid feature name: " "'a\\nb'\n"
+            ),
+        ),
+        FeaturesCase(
+            case_name="feature_name_with_dot",
+            body=(
+                'states = ["Backlog", "Done"]\n'
+                "\n"
+                "[wip_limits]\n"
+                "Backlog = inf\n"
+                "Done = inf\n"
+                "\n"
+                "[features]\n"
+                '"alpha.beta" = true\n'
+            ),
+            expected_output=(
+                "invalid describe output: invalid feature name: " "'alpha.beta'\n"
+            ),
+        ),
+        FeaturesCase(
+            case_name="feature_name_with_leading_space",
+            body=(
+                'states = ["Backlog", "Done"]\n'
+                "\n"
+                "[wip_limits]\n"
+                "Backlog = inf\n"
+                "Done = inf\n"
+                "\n"
+                "[features]\n"
+                '" alpha" = true\n'
+            ),
+            expected_output=(
+                "invalid describe output: invalid feature name: " "' alpha'\n"
+            ),
+        ),
+        FeaturesCase(
+            case_name="feature_name_with_trailing_space",
+            body=(
+                'states = ["Backlog", "Done"]\n'
+                "\n"
+                "[wip_limits]\n"
+                "Backlog = inf\n"
+                "Done = inf\n"
+                "\n"
+                "[features]\n"
+                '"alpha " = true\n'
+            ),
+            expected_output=(
+                "invalid describe output: invalid feature name: " "'alpha '\n"
+            ),
+        ),
+        FeaturesCase(
+            case_name="feature_name_empty",
+            body=(
+                'states = ["Backlog", "Done"]\n'
+                "\n"
+                "[wip_limits]\n"
+                "Backlog = inf\n"
+                "Done = inf\n"
+                "\n"
+                "[features]\n"
+                '"" = true\n'
+            ),
+            expected_output=("invalid describe output: invalid feature name: ''\n"),
+        ),
+    ],
+    ids=_features_case_id,
+)
+def test_features_declaration(case: FeaturesCase, run_describe: RunDescribe) -> None:
+    # GIVEN
+    env = dict(os.environ)
+    env["DESCRIBE_HOOK"] = "fake-hook"
+    # WHEN
+    result = run_describe(env, HookResult(0, case.body, ""))
+    # THEN
+    assert result.output == case.expected_output

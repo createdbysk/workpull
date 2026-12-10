@@ -292,6 +292,14 @@ def validate_describe(view: dict[str, Any]) -> str | None:
       own slice borrows from it, and the state's hard
       cap is its wip limit plus its slack (design 027).
       Strict dedication is slack of zero.
+    - features (optional, design 035): a table of
+      temporary toggles for features with no config
+      shape of their own, each value a boolean.
+      Feature names follow the same name rules as
+      states. A feature not declared here, or
+      declared false, is dark. An empty table
+      declares nothing and is refused: omit the key
+      instead.
     """
     allowed_keys = {
         "states",
@@ -302,13 +310,14 @@ def validate_describe(view: dict[str, Any]) -> str | None:
         "lane_limits",
         "slack",
         "lane_capacities",
+        "features",
     }
     if not {"states", "wip_limits"} <= set(view) or not set(view) <= allowed_keys:
         return (
             "describe output must contain states and wip_limits, "
             "and may contain swimlanes, default_lane, "
-            "expedite_lane, lane_limits, slack, and "
-            "lane_capacities"
+            "expedite_lane, lane_limits, slack, "
+            "lane_capacities, and features"
         ) + _unknown_keys_suffix(set(view), allowed_keys)
     states = view["states"]
     if not isinstance(states, list) or not states:
@@ -321,6 +330,17 @@ def validate_describe(view: dict[str, Any]) -> str | None:
     for state in states:
         if not _STATE_NAME.match(state) or state != state.strip() or not state.strip():
             return f"invalid state name: {state!r}"
+    if "features" in view:
+        features = view["features"]
+        if not isinstance(features, dict):
+            return "features must be a table"
+        if not features:
+            return "features must declare at least one feature"
+        for name in sorted(features):
+            if not _STATE_NAME.match(name) or name != name.strip() or not name.strip():
+                return f"invalid feature name: {name!r}"
+            if not isinstance(features[name], bool):
+                return f"invalid feature: {name!r} -> {features[name]!r}"
     swimlanes = view.get("swimlanes", [])
     if "swimlanes" in view:
         if not isinstance(swimlanes, list) or not swimlanes:
@@ -513,8 +533,9 @@ def _state_cap(state: str, view: dict[str, Any]) -> float:
 def format_describe(view: dict[str, Any]) -> str:
     """Render a validated view in normalized TOML, no raw hook text.
 
-    State names are validated to letters, digits, space, hyphen,
-    and underscore only, so double-quoting them needs no escaping.
+    State, lane, and feature names are validated to letters,
+    digits, space, hyphen, and underscore only, so
+    double-quoting them needs no escaping.
     """
     quoted = ", ".join(f'"{state}"' for state in view["states"])
     lines = [f"states = [{quoted}]"]
@@ -551,6 +572,12 @@ def format_describe(view: dict[str, Any]) -> str:
         lines.append("[lane_limits]")
         for lane in view["swimlanes"]:
             lines.append(f'"{lane}" = {view["lane_limits"][lane]}')
+    if "features" in view:
+        lines.append("")
+        lines.append("[features]")
+        for name in sorted(view["features"]):
+            rendered = "true" if view["features"][name] else "false"
+            lines.append(f'"{name}" = {rendered}')
     return "\n".join(lines)
 
 
