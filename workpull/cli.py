@@ -340,6 +340,13 @@ def validate_describe(view: dict[str, Any]) -> str | None:
       a gate: nothing refuses because a state is
       below it. States absent from the table, and a
       lower limit of zero, carry no signal.
+    - types (optional, design 038): non-empty list of
+      unique work item type names under the same name
+      rules as states. A type is its own dimension,
+      distinct from the route a ticket follows: two
+      types can share one route, and measurement
+      groups by type. No types key means tickets
+      carry no type.
     - features (optional, design 035): a table of
       temporary toggles for features with no config
       shape of their own, each value a boolean.
@@ -360,13 +367,14 @@ def validate_describe(view: dict[str, Any]) -> str | None:
         "lane_capacities",
         "features",
         "lower_limits",
+        "types",
     }
     if not {"states", "wip_limits"} <= set(view) or not set(view) <= allowed_keys:
         return (
             "describe output must contain states and wip_limits, "
             "and may contain swimlanes, default_lane, "
             "expedite_lane, lane_limits, slack, "
-            "lane_capacities, features, and lower_limits"
+            "lane_capacities, features, lower_limits, and types"
         ) + _unknown_keys_suffix(set(view), allowed_keys)
     states = view["states"]
     if not isinstance(states, list) or not states:
@@ -390,6 +398,22 @@ def validate_describe(view: dict[str, Any]) -> str | None:
                 return f"invalid feature name: {name!r}"
             if not isinstance(features[name], bool):
                 return f"invalid feature: {name!r} -> {features[name]!r}"
+    if "types" in view:
+        types = view["types"]
+        if not isinstance(types, list) or not types:
+            return "types must be a non-empty list"
+        for work_type in types:
+            if not isinstance(work_type, str):
+                return f"invalid type name: {work_type!r}"
+        if len(types) != len(set(types)):
+            return "types must be unique"
+        for work_type in types:
+            if (
+                not _STATE_NAME.match(work_type)
+                or work_type != work_type.strip()
+                or not work_type.strip()
+            ):
+                return f"invalid type name: {work_type!r}"
     swimlanes = view.get("swimlanes", [])
     if "swimlanes" in view:
         if not isinstance(swimlanes, list) or not swimlanes:
@@ -623,6 +647,9 @@ def format_describe(view: dict[str, Any]) -> str:
     """
     quoted = ", ".join(f'"{state}"' for state in view["states"])
     lines = [f"states = [{quoted}]"]
+    if "types" in view:
+        quoted_types = ", ".join(f'"{work_type}"' for work_type in view["types"])
+        lines.append(f"types = [{quoted_types}]")
     if "swimlanes" in view:
         quoted_lanes = ", ".join(f'"{lane}"' for lane in view["swimlanes"])
         lines.append(f"swimlanes = [{quoted_lanes}]")
@@ -774,6 +801,33 @@ def cli(ctx: click.Context) -> None:
     ctx.obj.setdefault("clock", _utc_now)
 
 
+def _validate_adopt_type(work_type: str | None, view: dict[str, Any]) -> None:
+    # Type is set at adopt, and only there (design
+    # 038): declared types make the argument required
+    # and checked against the declaration; no declared
+    # types make it refused, so a type is never carried
+    # by a board that does not declare the dimension.
+    if "types" in view:
+        if work_type is None:
+            click.echo(
+                "adopt refused: a type is required when describe " "declares types",
+                err=True,
+            )
+            raise click.exceptions.Exit(2)
+        if work_type not in view["types"]:
+            click.echo(
+                f"adopt refused: {work_type!r} is not a declared type",
+                err=True,
+            )
+            raise click.exceptions.Exit(2)
+    elif work_type is not None:
+        click.echo(
+            "adopt refused: type must be omitted when describe " "declares no types",
+            err=True,
+        )
+        raise click.exceptions.Exit(2)
+
+
 def _validate_adopt_lane(lane: str, view: dict[str, Any]) -> None:
     if "swimlanes" in view:
         if lane not in view["swimlanes"]:
@@ -836,7 +890,13 @@ def _adopt_target_state(
     return state
 
 
-def adopt(ticket: str, lane: str, run_hook_fn: RunHook, clock: Clock) -> None:
+def adopt(
+    ticket: str,
+    lane: str,
+    work_type: str | None,
+    run_hook_fn: RunHook,
+    clock: Clock,
+) -> None:
     """Adopt a ticket."""
     hook = os.environ.get("ADOPT_HOOK")
     if not hook:
@@ -844,12 +904,15 @@ def adopt(ticket: str, lane: str, run_hook_fn: RunHook, clock: Clock) -> None:
         raise click.exceptions.Exit(2)
     view = _fetch_describe_view(run_hook_fn)
     _validate_adopt_lane(lane, view)
+    _validate_adopt_type(work_type, view)
     to_state = _adopt_target_state(ticket, lane, view, run_hook_fn)
     hook_env = {
         "WORKPULL_TICKET": ticket,
         "WORKPULL_LANE": lane,
         "WORKPULL_TIMESTAMP": clock(),
     }
+    if work_type is not None:
+        hook_env["WORKPULL_TYPE"] = work_type
     if to_state is not None:
         hook_env["WORKPULL_TO_STATE"] = to_state
     result = run_hook_fn(hook, hook_env)
@@ -1041,6 +1104,32 @@ def get_state(ticket: str, run_hook_fn: RunHook) -> None:
     click.echo(state)
 
 
+def get_type(ticket: str, run_hook_fn: RunHook) -> None:
+    """Get a ticket's work item type."""
+    view = _fetch_describe_view(run_hook_fn)
+    if "types" not in view:
+        click.echo("get-type refused: describe declares no types", err=True)
+        raise click.exceptions.Exit(2)
+    hook = os.environ.get("GET_TYPE_HOOK")
+    if not hook:
+        click.echo("GET_TYPE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket})
+    if result.returncode != 0:
+        _raise_hook_failure("GET_TYPE_HOOK", result)
+    work_type = result.stdout.strip()
+    if not work_type:
+        click.echo("get-type hook returned no type", err=True)
+        raise click.exceptions.Exit(2)
+    if work_type not in view["types"]:
+        click.echo(
+            f"get-type hook returned a type not in describe: {work_type!r}",
+            err=True,
+        )
+        raise click.exceptions.Exit(2)
+    click.echo(work_type)
+
+
 def _fetch_current_state(ticket: str, run_hook_fn: RunHook) -> str:
     hook = os.environ.get("GET_STATE_HOOK")
     if not hook:
@@ -1086,6 +1175,7 @@ class StateTicket(NamedTuple):
     substate: str
     lane: str
     entered: str | None = None
+    work_type: str | None = None
 
 
 def _fetch_lane(ticket: str, view: dict[str, Any], run_hook_fn: RunHook) -> str | None:
@@ -1193,7 +1283,12 @@ def validate_list_state(doc: dict[str, Any], view: dict[str, Any]) -> str | None
     carry entered, the timestamp the ticket entered
     this state, in the stamp shape of design 029; a
     backend with no recorded entry omits it and the
-    ticket renders without an age (design 034). No
+    ticket renders without an age (design 034). When
+    describe declares types, an entry may carry type,
+    naming a declared type; a ticket adopted before
+    types were declared carries none and renders
+    without one. A board with no types takes no type
+    key (design 038). No
     ticket id appears
     twice in one state's answer. Within a sub-state the
     tickets are in priority order, highest first; core
@@ -1216,6 +1311,8 @@ def validate_list_state(doc: dict[str, Any], view: dict[str, Any]) -> str | None
             required_entry_keys = {"id", "substate"}
             expected_entry_keys = "id, substate"
         allowed_entry_keys = required_entry_keys | {"entered"}
+        if "types" in view:
+            allowed_entry_keys = allowed_entry_keys | {"type"}
         if not required_entry_keys <= set(entry) <= allowed_entry_keys:
             return (
                 f"invalid list-state output: expected {expected_entry_keys}"
@@ -1228,6 +1325,8 @@ def validate_list_state(doc: dict[str, Any], view: dict[str, Any]) -> str | None
             return "invalid list-state output: invalid lane"
         if "entered" in entry and not _is_timestamp(entry["entered"]):
             return "invalid list-state output: invalid entered"
+        if "type" in entry and entry["type"] not in view.get("types", []):
+            return "invalid list-state output: invalid type"
         if entry["id"] in seen:
             return "invalid list-state output: duplicate ticket id"
         seen.add(entry["id"])
@@ -1261,6 +1360,7 @@ def _fetch_list_state(
                 substate=entry["substate"],
                 lane=entry.get("lane", NO_LANE),
                 entered=entry.get("entered"),
+                work_type=entry.get("type"),
             )
         )
     return tickets
@@ -1417,14 +1517,21 @@ def _format_age(entered: str, now: str) -> str:
 
 
 def _board_ticket(ticket: StateTicket, now: str) -> str:
-    if ticket.entered is None:
-        return f"<li>{html.escape(ticket.ticket)}</li>"
-    age = _format_age(ticket.entered, now)
-    return (
-        f"<li>{html.escape(ticket.ticket)} "
-        f'<span class="age" title="entered {html.escape(ticket.entered, quote=True)}">'
-        f"{html.escape(age)}</span></li>"
-    )
+    # The type rides beside the id (design 038), so
+    # the board reads by type as well as by column;
+    # the age follows it. A ticket with neither
+    # renders as its id alone, as before.
+    parts = [html.escape(ticket.ticket)]
+    if ticket.work_type is not None:
+        parts.append(f'<span class="type">{html.escape(ticket.work_type)}</span>')
+    if ticket.entered is not None:
+        age = _format_age(ticket.entered, now)
+        parts.append(
+            f'<span class="age" '
+            f'title="entered {html.escape(ticket.entered, quote=True)}">'
+            f"{html.escape(age)}</span>"
+        )
+    return "<li>" + " ".join(parts) + "</li>"
 
 
 def _board_cell(
@@ -1501,6 +1608,8 @@ def render_board(
     style = css if css else DEFAULT_STYLE
     if not css and "lower_limits" in view:
         style += "\nth.below-lower-limit { background: #fff3cd; }"
+    if not css and "types" in view:
+        style += "\n.type { color: #555; }"
     lines = [
         "<!DOCTYPE html>",
         '<html lang="en">',
@@ -1717,10 +1826,18 @@ def pull_command(ctx: click.Context) -> None:
 @cli.command(name="adopt")
 @click.argument("ticket")
 @click.argument("lane")
+@click.argument("work_type", required=False, default=None)
 @click.pass_context
-def adopt_command(ctx: click.Context, ticket: str, lane: str) -> None:
-    """Adopt a ticket."""
-    adopt(ticket, lane, ctx.obj["run_hook"], ctx.obj["clock"])
+def adopt_command(
+    ctx: click.Context, ticket: str, lane: str, work_type: str | None
+) -> None:
+    """Adopt a ticket.
+
+    WORK_TYPE is the ticket's work item type, required
+    when describe declares types and refused when it
+    declares none (design 038).
+    """
+    adopt(ticket, lane, work_type, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
 @cli.command(name="claim-ticket")
@@ -1775,6 +1892,14 @@ def count_command(ctx: click.Context, state: str) -> None:
 def get_state_command(ctx: click.Context, ticket: str) -> None:
     """Get a ticket's current state."""
     get_state(ticket, ctx.obj["run_hook"])
+
+
+@cli.command(name="get-type")
+@click.argument("ticket")
+@click.pass_context
+def get_type_command(ctx: click.Context, ticket: str) -> None:
+    """Get a ticket's work item type."""
+    get_type(ticket, ctx.obj["run_hook"])
 
 
 def set_lane(ticket: str, lane: str, token_file: TextIO, run_hook_fn: RunHook) -> None:
@@ -2026,7 +2151,7 @@ class TicketInterval(NamedTuple):
     exited: str | None
 
 
-def validate_times(doc: dict[str, Any]) -> str | None:
+def validate_times(doc: dict[str, Any], view: dict[str, Any]) -> str | None:
     """Validate a parsed get-times document. Returns an error string or None.
 
     Contract, for hook authors: exactly intervals, a list
@@ -2047,12 +2172,30 @@ def validate_times(doc: dict[str, Any]) -> str | None:
     intervals, and
     finished-but-not-pulled time the done intervals
     (design 029). Whether a discarded ticket's intervals
-    are answered at all is the backend's choice.
+    are answered at all is the backend's choice. When
+    describe declares types, the document may carry
+    type, naming a declared type, so measurement can
+    group intervals by type; a ticket adopted before
+    types were declared carries none. A board with no
+    types takes no type key (design 038). An empty
+    view means no describe was fetched, and only the
+    shape is validated, as count does.
     """
-    if set(doc) != {"intervals"} or not isinstance(doc["intervals"], list):
+    allowed_keys = {"intervals"}
+    if not view or "types" in view:
+        allowed_keys = {"intervals", "type"}
+    if not {"intervals"} <= set(doc) <= allowed_keys or not isinstance(
+        doc["intervals"], list
+    ):
         return "invalid get-times output: expected intervals" + (
-            _unknown_keys_suffix(set(doc), {"intervals"})
+            _unknown_keys_suffix(set(doc), allowed_keys)
         )
+    if "type" in doc:
+        work_type = doc["type"]
+        if not isinstance(work_type, str) or (
+            view and work_type not in view.get("types", [])
+        ):
+            return "invalid get-times output: invalid type"
     previous_entered: str | None = None
     for index, entry in enumerate(doc["intervals"]):
         if not isinstance(entry, dict) or set(entry) not in (
@@ -2089,16 +2232,20 @@ def validate_times(doc: dict[str, Any]) -> str | None:
     return None
 
 
-def format_times(intervals: list[TicketInterval]) -> str:
+def format_times(intervals: list[TicketInterval], work_type: str | None) -> str:
     """Render validated intervals in normalized TOML, no raw hook text.
 
     State names match the describe name shape and
     timestamps match the timestamp shape, so
     double-quoting them needs no escaping.
     """
-    if not intervals:
-        return "intervals = []"
     lines: list[str] = []
+    if work_type is not None:
+        lines.append(f'type = "{work_type}"')
+        lines.append("")
+    if not intervals:
+        lines.append("intervals = []")
+        return "\n".join(lines)
     for interval in intervals:
         lines.append("[[intervals]]")
         lines.append(f'state = "{interval.state}"')
@@ -2111,6 +2258,10 @@ def format_times(intervals: list[TicketInterval]) -> str:
 
 def times(ticket: str, run_hook_fn: RunHook) -> None:
     """Show a ticket's enter and exit times per state and sub-state."""
+    # Describe is fetched only when its hook is set, as
+    # count does: the type key is checked against the
+    # declared types wherever describe is available.
+    view = _fetch_describe_view(run_hook_fn) if os.environ.get("DESCRIBE_HOOK") else {}
     hook = os.environ.get("GET_TIMES_HOOK")
     if not hook:
         click.echo("GET_TIMES_HOOK is not set", err=True)
@@ -2123,7 +2274,7 @@ def times(ticket: str, run_hook_fn: RunHook) -> None:
     except tomllib.TOMLDecodeError as exc:
         click.echo(f"get-times hook output is not valid TOML: {exc}", err=True)
         raise click.exceptions.Exit(2)
-    error = validate_times(doc)
+    error = validate_times(doc, view)
     if error:
         click.echo(error, err=True)
         raise click.exceptions.Exit(2)
@@ -2136,7 +2287,7 @@ def times(ticket: str, run_hook_fn: RunHook) -> None:
         )
         for entry in doc["intervals"]
     ]
-    click.echo(format_times(intervals))
+    click.echo(format_times(intervals, doc.get("type")))
 
 
 @cli.command(name="times")

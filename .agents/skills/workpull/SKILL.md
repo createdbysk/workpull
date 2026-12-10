@@ -52,7 +52,7 @@ routing. Do not assume them.
   the refusal.
 - Declaration is the feature gate. A feature is off
   unless the board declares it in config: lanes,
-  capacities, slack, routes, and lower limits run
+  capacities, slack, routes, lower limits, and types run
   only when declared, and the declaration carries the
   feature's configuration with it. A partial or
   inconsistent declaration refuses where the config
@@ -212,7 +212,41 @@ routing. Do not assume them.
    - If you need the lower-limits contract, read
      `../../design/037-lower-limits.md`, then stop and
      return to this file.
-8. To see the board as a static HTML page, run `board`.
+8. If work items need a type distinct from their
+   route, declare the types.
+   - In `workpull.toml`, add a `types` list naming
+     every work item type:
+
+     ```toml
+     types = ["Bug", "Feature"]
+     ```
+
+   - Two types can share one route; the type is its
+     own dimension, for measurement. The list is
+     non-empty and unique, names under the
+     state-name rules; an empty list, a duplicate,
+     or a bad name refuses where the config is read.
+   - Adopt sets the type, and only adopt:
+     `workpull adopt <ticket> <lane> <type>`. When
+     types are declared the type argument is
+     required and must name a declared type; when
+     none are declared, passing one refuses. There
+     is no set-type command.
+   - Read the type back with `get-type <ticket>`;
+     the board shows it beside the ticket id, and
+     `times <ticket>` carries it above the
+     intervals. A ticket adopted before types were
+     declared is untyped: it renders as before, and
+     `get-type` on it fails. Never guess a legacy
+     ticket's type from its route or lane.
+   - On the GitHub adapter the type is the
+     `workpull-type:<name>` label; wire
+     `GET_TYPE_HOOK` to `get_type.py` beside the
+     other adapter hooks.
+   - If you need the types contract, read
+     `../../design/038-work-item-types.md`, then stop
+     and return to this file.
+9. To see the board as a static HTML page, run `board`.
    - It prints a standalone page to stdout: states as
      columns, swimlanes as rows, tickets grouped by
      sub-state in each cell, WIP limits beside the
@@ -246,32 +280,32 @@ routing. Do not assume them.
      `../../design/032-collapse-infinite-columns.md`,
      and `../../design/034-board-age-in-column.md`,
      then stop and return to this file.
-9. To measure how long a ticket sat in each state
-   and sub-state, run `times <ticket>`.
-   - It prints the ticket's intervals as TOML, in
-     the order it lived them: state, sub-state
-     (wait, in work, done), entered, and exited
-     when the interval has closed. The interval it
-     sits in now has no exited yet.
-   - Queue time is the wait intervals, touch time
-     the in-work intervals, and
-     finished-but-not-pulled time the done
-     intervals. Lead time and the flow charts
-     derive from these intervals; they are not
-     computed here.
-   - Core stamps every mutating hook call with
-     `WORKPULL_TIMESTAMP`, one clock in UTC, and
-     the backend records the history. A ticket
-     adopted before recording began answers only
-     the intervals recorded since; an empty answer
-     is `intervals = []`.
-   - It reads the get-times hook
-     (`GET_TIMES_HOOK`), which answers one ticket's
-     intervals.
-   - If you need the times contract, read
-     `../../design/029-enter-exit-times.md`, then
-     stop and return to this file.
-10. Claim an item, work it, then finish it.
+10. To measure how long a ticket sat in each state
+    and sub-state, run `times <ticket>`.
+    - It prints the ticket's intervals as TOML, in
+      the order it lived them: state, sub-state
+      (wait, in work, done), entered, and exited
+      when the interval has closed. The interval it
+      sits in now has no exited yet.
+    - Queue time is the wait intervals, touch time
+      the in-work intervals, and
+      finished-but-not-pulled time the done
+      intervals. Lead time and the flow charts
+      derive from these intervals; they are not
+      computed here.
+    - Core stamps every mutating hook call with
+      `WORKPULL_TIMESTAMP`, one clock in UTC, and
+      the backend records the history. A ticket
+      adopted before recording began answers only
+      the intervals recorded since; an empty answer
+      is `intervals = []`.
+    - It reads the get-times hook
+      (`GET_TIMES_HOOK`), which answers one ticket's
+      intervals.
+    - If you need the times contract, read
+      `../../design/029-enter-exit-times.md`, then
+      stop and return to this file.
+11. Claim an item, work it, then finish it.
     - `workpull claim-ticket <state> <claim-file>` claims
       the top ticket in the state. The claim file must not
       exist yet; Workpull creates it mode 600 and writes
@@ -303,7 +337,7 @@ not load a document for a later step while you are on an earlier one.
 ## Current scope
 
 The available commands are describe, claim-ticket, adopt,
-prioritize, get-state, count, finish, continue, stop,
+prioritize, get-state, get-type, count, finish, continue, stop,
 discard, pull, set-lane, board, and times. Do not use ready,
 and do not invent its command, until its requirement,
 design, and implementation documents exist.

@@ -56,6 +56,7 @@ from typing import Any, NamedTuple, override
 STATE_LABEL_PREFIX = "workpull:"
 LANE_LABEL_PREFIX = "workpull-lane:"
 ROUTE_LABEL_PREFIX = "workpull-route:"
+TYPE_LABEL_PREFIX = "workpull-type:"
 RECORD_START = "<!-- workpull:record:start -->"
 RECORD_END = "<!-- workpull:record:end -->"
 TOP_SENTINEL = "WORKPULL_TOP"
@@ -148,6 +149,7 @@ class StateTicket(NamedTuple):
     substate: str
     lane: str | None
     entered: str | None = None
+    work_type: str | None = None
 
 
 class GithubStore:
@@ -619,6 +621,13 @@ def route_of(issue: Issue) -> str | None:
     return None
 
 
+def type_of(issue: Issue) -> str | None:
+    for label in issue.labels:
+        if label.startswith(TYPE_LABEL_PREFIX):
+            return label[len(TYPE_LABEL_PREFIX) :]
+    return None
+
+
 # Every key workpull.toml may declare. A feature is
 # gated by its declaration (design 035): a key outside
 # this set is a typo or a feature this adapter does
@@ -635,6 +644,7 @@ _CONFIG_KEYS = {
     "lane_capacities",
     "features",
     "lower_limits",
+    "types",
     "github_project",
     "routes",
     "default_route",
@@ -735,6 +745,21 @@ def _validate_config(view: dict[str, Any]) -> None:
             )
         ):
             raise AdapterFailure("malformed workpull.toml")
+    if "types" in view:
+        types = view["types"]
+        if (
+            not isinstance(types, list)
+            or not types
+            or any(not isinstance(work_type, str) for work_type in types)
+            or len(set(types)) != len(types)
+            or any(
+                not _FEATURE_NAME.match(work_type)
+                or work_type != work_type.strip()
+                or not work_type.strip()
+                for work_type in types
+            )
+        ):
+            raise AdapterFailure("malformed workpull.toml")
     if "features" in view:
         features = view["features"]
         if (
@@ -758,6 +783,17 @@ def _config_view(store: GithubStore) -> dict[str, Any]:
         raise AdapterFailure("malformed workpull.toml") from exc
     _validate_config(view)
     return view
+
+
+def _types(store: GithubStore) -> tuple[str, ...]:
+    types = _config_view(store).get("types")
+    if types is None:
+        return ()
+    if not isinstance(types, list) or any(
+        not isinstance(work_type, str) for work_type in types
+    ):
+        raise AdapterFailure("malformed workpull.toml")
+    return tuple(types)
 
 
 def _swimlanes(store: GithubStore) -> tuple[str, ...]:
@@ -1039,6 +1075,7 @@ def _render_describe(view: dict[str, Any]) -> str:
         "lane_capacities",
         "features",
         "lower_limits",
+        "types",
     }
     # Adapter-private keys never reach core.
     private = {"github_project", "routes", "default_route"}
@@ -1049,6 +1086,8 @@ def _render_describe(view: dict[str, Any]) -> str:
     if not isinstance(states, list) or not isinstance(wip_limits, dict):
         raise AdapterFailure("malformed workpull.toml")
     lines = [f"states = {_toml_value(states)}"]
+    if "types" in view:
+        lines.append(f"types = {_toml_value(view['types'])}")
     if "swimlanes" in view:
         lines.append(f"swimlanes = {_toml_value(view['swimlanes'])}")
     if "default_lane" in view:
@@ -1159,8 +1198,43 @@ def _adopt_routing(
     return ROUTE_LABEL_PREFIX + default_route, routes[default_route]
 
 
+def _adopt_type_label(
+    store: GithubStore, issue: Issue, work_type: str | None
+) -> str | None:
+    """The type label adopt applies, or None when no types are declared.
+
+    The named type and the issue's type label must
+    agree, as lane and route labels must: a
+    disagreement is refused, never guessed at. Types
+    declared make the type required and checked
+    against the declaration; no types declared refuse
+    a named type and an issue already carrying a type
+    label (design 038).
+    """
+    types = _types(store)
+    label_type = type_of(issue)
+    if not types:
+        if work_type is not None:
+            raise AdapterFailure(f"type is not declared: {work_type}")
+        if label_type is not None:
+            raise AdapterFailure(f"ticket already carries a type: {issue.number}")
+        return None
+    if work_type is None:
+        raise AdapterFailure(f"type is required: {issue.number}")
+    if work_type not in types:
+        raise AdapterFailure(f"type is not declared: {work_type}")
+    if label_type is not None and label_type != work_type:
+        raise AdapterFailure(f"ticket is another type: {issue.number}")
+    return TYPE_LABEL_PREFIX + work_type
+
+
 def adopt_ticket(
-    store: GithubStore, ticket: str, to_state: str | None, lane: str, at: str
+    store: GithubStore,
+    ticket: str,
+    to_state: str | None,
+    lane: str,
+    work_type: str | None,
+    at: str,
 ) -> str:
     issue = _require_issue(store, ticket)
     if parse_record(issue.body) is not None:
@@ -1181,6 +1255,7 @@ def adopt_ticket(
         if label_state != target_state:
             raise AdapterFailure(f"ticket is not in progress in: {to_state}")
     lane_label = _adopt_lane_label(store, issue, lane)
+    type_label = _adopt_type_label(store, issue, work_type)
     route_label, route = _adopt_routing(store, issue)
     if target_state not in route:
         raise AdapterFailure(f"route does not pass through: {target_state}")
@@ -1201,6 +1276,8 @@ def adopt_ticket(
         labels = labels + (lane_label,)
     if route_label is not None and route_label not in labels:
         labels = labels + (route_label,)
+    if type_label is not None and type_label not in labels:
+        labels = labels + (type_label,)
     terminal = _is_terminal(store, target_state)
     closing = terminal and issue.state != "closed"
     native_state = "closed" if closing else issue.state
@@ -1470,6 +1547,14 @@ def get_lane(store: GithubStore, ticket: str) -> str:
     raise AdapterFailure(f"ticket reports no lane: {ticket}")
 
 
+def get_type(store: GithubStore, ticket: str) -> str:
+    issue = _require_issue(store, ticket)
+    work_type = type_of(issue)
+    if work_type is not None:
+        return work_type
+    raise AdapterFailure(f"ticket reports no type: {ticket}")
+
+
 def set_lane(store: GithubStore, ticket: str, lane: str, token: str) -> str:
     issue = _require_issue(store, ticket)
     _validate_token(issue, token)
@@ -1580,6 +1665,7 @@ def list_state(store: GithubStore, state: str) -> tuple[StateTicket, ...]:
     swimlanes = _swimlanes(store)
     default_lane = _default_lane(store)
     expedite_lane = _expedite_lane(store)
+    types = _types(store)
     groups: dict[str, list[tuple[Issue, Record]]] = {
         "wait": [],
         "in_work": [],
@@ -1614,6 +1700,7 @@ def list_state(store: GithubStore, state: str) -> tuple[StateTicket, ...]:
                     substate=substate,
                     lane=lane,
                     entered=_entered_state_at(record, state),
+                    work_type=type_of(issue) if types else None,
                 )
             )
     return tuple(listed)
@@ -1690,10 +1777,12 @@ def run_adopt(env: Mapping[str, str]) -> tuple[int, str]:
         ticket = _require_env(env, "WORKPULL_TICKET")
         lane = _require_env(env, "WORKPULL_LANE")
         to_state = env.get("WORKPULL_TO_STATE")
+        work_type = env.get("WORKPULL_TYPE")
         at = _require_timestamp(env)
         return (
             0,
-            adopt_ticket(store_from_env(env), ticket, to_state, lane, at) + "\n",
+            adopt_ticket(store_from_env(env), ticket, to_state, lane, work_type, at)
+            + "\n",
         )
     except AdapterFailure:
         return (1, "")
@@ -1781,6 +1870,14 @@ def run_get_lane(env: Mapping[str, str]) -> tuple[int, str]:
         return (1, "")
 
 
+def run_get_type(env: Mapping[str, str]) -> tuple[int, str]:
+    try:
+        ticket = _require_env(env, "WORKPULL_TICKET")
+        return (0, get_type(store_from_env(env), ticket) + "\n")
+    except AdapterFailure:
+        return (1, "")
+
+
 def run_set_lane(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         ticket = _require_env(env, "WORKPULL_TICKET")
@@ -1822,6 +1919,8 @@ def run_list_state(env: Mapping[str, str]) -> tuple[int, str]:
             lines.append(f'substate = "{ticket.substate}"')
             if ticket.lane is not None:
                 lines.append(f'lane = "{ticket.lane}"')
+            if ticket.work_type is not None:
+                lines.append(f'type = "{ticket.work_type}"')
             if ticket.entered is not None:
                 lines.append(f'entered = "{ticket.entered}"')
         output = "".join(line + "\n" for line in lines)
@@ -1843,10 +1942,20 @@ def run_system_move(env: Mapping[str, str]) -> tuple[int, str]:
 def run_get_times(env: Mapping[str, str]) -> tuple[int, str]:
     try:
         ticket = _require_env(env, "WORKPULL_TICKET")
-        intervals = get_times(store_from_env(env), ticket)
-        if not intervals:
-            return (0, "intervals = []\n")
+        store = store_from_env(env)
+        intervals = get_times(store, ticket)
+        # The type rides with the intervals when types
+        # are declared and the ticket carries one, so
+        # measurement groups by type (design 038); a
+        # legacy ticket answers intervals alone.
+        work_type = type_of(_require_issue(store, ticket)) if _types(store) else None
         lines = []
+        if work_type is not None:
+            lines.append(f'type = "{work_type}"')
+            lines.append("")
+        if not intervals:
+            lines.append("intervals = []")
+            return (0, "".join(line + "\n" for line in lines))
         for interval in intervals:
             lines.append("[[intervals]]")
             lines.append(f'state = "{interval.state}"')

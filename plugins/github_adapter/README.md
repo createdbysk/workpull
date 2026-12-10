@@ -80,10 +80,12 @@ and `<path>` with this directory's path:
 - `GET_LANE_HOOK="<python> <path>/get_lane.py"`
 - `SET_LANE_HOOK="<python> <path>/set_lane.py"`
 - `GET_TIMES_HOOK="<python> <path>/get_times.py"`
+- `GET_TYPE_HOOK="<python> <path>/get_type.py"`
 
 The lane hooks are called only when `workpull.toml`
 declares `swimlanes`; a lane-free configuration never
-sees them.
+sees them. The get-type hook is called only when
+`workpull.toml` declares `types`.
 
 ## How state is stored
 
@@ -118,6 +120,23 @@ sees them.
   until the ticket is set-lane'd into a named lane.
   Claim and finish in the default lane stay
   allowed.
+- A work item type is a label named
+  `workpull-type:` plus the type name, mirroring
+  the lane label. Types are declared as a `types`
+  list in `workpull.toml` and passed through
+  describe. Adopt applies the type Workpull names
+  (`WORKPULL_TYPE`, the adopt type argument) as the
+  type label; an issue already carrying that type's
+  label keeps it, an issue carrying a different
+  type label is refused, and on a board with no
+  types declared an issue carrying a type label is
+  refused. The get-type hook prints the type on
+  the label and fails when the issue carries none,
+  as a ticket adopted before types were declared
+  does. List-state and get-times emit the type
+  from the label when types are declared. Discard
+  keeps the type label: it names what the work
+  was, not board membership.
 - A route is a label named `workpull-route:` plus
   the route name, mirroring the lane label. Adopt
   keeps a route label naming a declared route,
