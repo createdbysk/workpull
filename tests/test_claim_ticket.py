@@ -239,7 +239,8 @@ def _invalid_case_id(case: ClaimInvalidCase) -> str:
             case_name="extra_field",
             hook_stdout='ticket = "ticket-1"\ntoken = "token-1"\nextra = 1\n',
             expected_output=(
-                "invalid claim-ticket output: expected ticket and token\n"
+                "invalid claim-ticket output: expected ticket and token; "
+                "unknown key: 'extra'\n"
             ),
         ),
         ClaimInvalidCase(
@@ -274,6 +275,31 @@ def test_claim_ticket_invalid_output(
     run = run_claim_ticket("Develop", env, HookResult(0, case.hook_stdout, ""))
     # THEN
     actual: ClaimOutcome = claim_ticket_outcome(run)
+    assert expected == actual
+
+
+def test_claim_ticket_extra_field_is_named(
+    run_claim_ticket: RunClaimTicket,
+) -> None:
+    # GIVEN
+    expected: ClaimOutcome = {
+        "exit_code": 2,
+        "output": (
+            "invalid claim-ticket output: expected ticket and token; "
+            "unknown key: 'extra'\n"
+        ),
+        "claim_file": None,
+    }
+    # WHEN
+    env = dict(os.environ)
+    env["CLAIM_TICKET_HOOK"] = "fake-hook"
+    result = run_claim_ticket(
+        "Develop",
+        env,
+        HookResult(0, 'ticket = "ticket-1"\ntoken = "token-1"\nextra = 1\n', ""),
+    )
+    # THEN
+    actual: ClaimOutcome = claim_ticket_outcome(result)
     assert expected == actual
 
 

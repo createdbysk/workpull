@@ -171,6 +171,52 @@ def test_count_invalid_output(run_count: RunCount, case: CountInvalidCase) -> No
     assert expected == actual
 
 
+class CountUnknownKeyCase(NamedTuple):
+    case_name: str
+    hook_stdout: str
+    expected_output: str
+
+
+def _unknown_key_case_id(case: CountUnknownKeyCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        CountUnknownKeyCase(
+            case_name="extra_field",
+            hook_stdout="count = 3\nextra = 1\n",
+            expected_output=(
+                "invalid count output: expected count; " "unknown key: 'extra'\n"
+            ),
+        ),
+        CountUnknownKeyCase(
+            case_name="old_wait_work_shape",
+            hook_stdout="work = 3\nwait = 2\n",
+            expected_output=(
+                "invalid count output: expected count; "
+                "unknown keys: 'wait', 'work'\n"
+            ),
+        ),
+    ],
+    ids=_unknown_key_case_id,
+)
+def test_count_unknown_keys_are_named(
+    run_count: RunCount, case: CountUnknownKeyCase
+) -> None:
+    # GIVEN
+    expected: CountOutcome = {"exit_code": 2, "output": ""}
+    # WHEN
+    env = dict(os.environ)
+    env["COUNT_HOOK"] = "fake-hook"
+    result = run_count("In Progress", env, HookResult(0, case.hook_stdout, ""))
+    # THEN
+    actual: CountOutcome = count_outcome(result)
+    assert expected == actual
+    assert result.output == case.expected_output
+
+
 def test_count_real_hook(
     runner: CliRunner,
     isolated_filesystem: IsolatedFilesystem,

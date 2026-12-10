@@ -368,6 +368,55 @@ def test_board_invalid_list_state_output(
     assert expected == actual
 
 
+class ListStateUnknownKeyCase(NamedTuple):
+    case_name: str
+    hook_stdout: str
+    expected_output: str
+
+
+def _unknown_key_case_id(case: ListStateUnknownKeyCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ListStateUnknownKeyCase(
+            case_name="extra_key",
+            hook_stdout="tickets = []\nextra = 1\n",
+            expected_output=(
+                "invalid list-state output: expected tickets; " "unknown key: 'extra'\n"
+            ),
+        ),
+        ListStateUnknownKeyCase(
+            case_name="entry_extra_key",
+            hook_stdout=(
+                '[[tickets]]\nid = "1"\nsubstate = "wait"\n'
+                'lane = "Standard"\nextra = 1\n'
+            ),
+            expected_output=(
+                "invalid list-state output: expected id, substate, "
+                "lane; unknown key: 'extra'\n"
+            ),
+        ),
+    ],
+    ids=_unknown_key_case_id,
+)
+def test_board_list_state_unknown_keys_are_named(
+    run_board: RunBoard, case: ListStateUnknownKeyCase
+) -> None:
+    # GIVEN
+    expected: BoardOutcome = {"exit_code": 2, "output": ""}
+    # WHEN
+    results = board_hook_results(DESCRIBE_TEXT, COUNTS_TEXT, LISTS_TEXT)
+    results["list:Backlog"] = HookResult(0, case.hook_stdout, "")
+    result = run_board(board_env(), results, ["board"])
+    # THEN
+    actual: BoardOutcome = board_outcome(result)
+    assert expected == actual
+    assert result.output == case.expected_output
+
+
 def test_board_escapes_ticket_ids(run_board: RunBoard) -> None:
     # GIVEN
     expected: BoardOutcome = {

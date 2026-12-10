@@ -223,7 +223,8 @@ def test_transitions_key_is_rejected(
     expected_output = (
         "invalid describe output: describe output must contain states "
         "and wip_limits, and may contain swimlanes, default_lane, "
-        "expedite_lane, lane_limits, slack, and lane_capacities\n"
+        "expedite_lane, lane_limits, slack, and lane_capacities; "
+        "unknown key: 'transitions'\n"
     )
     # WHEN
     env = dict(os.environ)
@@ -508,6 +509,59 @@ Elsewhere = 3
     # THEN
     actual: DescribeOutcome = describe_outcome(result)
     assert expected == actual
+
+
+def test_multiple_unknown_keys_are_named_sorted(
+    run_describe: RunDescribe,
+) -> None:
+    # GIVEN
+    expected: DescribeOutcome = {"exit_code": 2, "view": None}
+    expected_output = (
+        "invalid describe output: describe output must contain states "
+        "and wip_limits, and may contain swimlanes, default_lane, "
+        "expedite_lane, lane_limits, slack, and lane_capacities; "
+        "unknown keys: 'alpha', 'zeta'\n"
+    )
+    body = """states = ["Backlog", "Done"]
+zeta = 1
+alpha = 2
+
+[wip_limits]
+Backlog = inf
+Done = inf
+"""
+    # WHEN
+    env = dict(os.environ)
+    env["DESCRIBE_HOOK"] = "fake-hook"
+    result = run_describe(env, HookResult(0, body, ""))
+    # THEN
+    actual: DescribeOutcome = describe_outcome(result)
+    assert expected == actual
+    assert expected_output == result.output
+
+
+def test_wip_limit_extra_state_is_named(run_describe: RunDescribe) -> None:
+    # GIVEN
+    expected: DescribeOutcome = {"exit_code": 2, "view": None}
+    expected_output = (
+        "invalid describe output: wip_limits must contain exactly "
+        "one entry per state; unknown key: 'Elsewhere'\n"
+    )
+    body = """states = ["Backlog", "Done"]
+
+[wip_limits]
+Backlog = inf
+Done = inf
+Elsewhere = 3
+"""
+    # WHEN
+    env = dict(os.environ)
+    env["DESCRIBE_HOOK"] = "fake-hook"
+    result = run_describe(env, HookResult(0, body, ""))
+    # THEN
+    actual: DescribeOutcome = describe_outcome(result)
+    assert expected == actual
+    assert expected_output == result.output
 
 
 def test_wip_limit_zero_is_rejected(run_describe: RunDescribe) -> None:

@@ -264,7 +264,7 @@ def _describe_invalid_case_id(case: DescribeInvalidCase) -> str:
 _KEYS_MESSAGE = (
     "invalid describe output: describe output must contain states "
     "and wip_limits, and may contain swimlanes, default_lane, "
-    "expedite_lane, lane_limits, slack, and lane_capacities\n"
+    "expedite_lane, lane_limits, slack, and lane_capacities"
 )
 
 
@@ -277,7 +277,7 @@ _KEYS_MESSAGE = (
                 'states = ["Backlog", "Done"]',
                 'states = ["Backlog", "Done"]\nextra = 1',
             ),
-            expected_output=_KEYS_MESSAGE,
+            expected_output=_KEYS_MESSAGE + "; unknown key: 'extra'\n",
         ),
         DescribeInvalidCase(
             case_name="lane_capacities_without_swimlanes",
@@ -373,7 +373,8 @@ Feature = 1
             body=SLICE_VIEW + "Backlog = 0\n",
             expected_output=(
                 "invalid describe output: slack must contain "
-                "exactly one entry per working state\n"
+                "exactly one entry per working state; "
+                "unknown key: 'Backlog'\n"
             ),
         ),
         DescribeInvalidCase(
@@ -463,7 +464,8 @@ Feature = 0
 """,
             expected_output=(
                 "invalid describe output: lane_capacities must contain "
-                "exactly one entry per working state\n"
+                "exactly one entry per working state; "
+                "unknown key: 'Backlog'\n"
             ),
         ),
         DescribeInvalidCase(
@@ -504,7 +506,7 @@ Done = inf
             expected_output=(
                 "invalid describe output: lane capacities for "
                 "'In Progress' must contain exactly one entry per "
-                "swimlane\n"
+                "swimlane; unknown key: 'Spare'\n"
             ),
         ),
         DescribeInvalidCase(
@@ -513,7 +515,7 @@ Done = inf
             expected_output=(
                 "invalid describe output: lane capacities for "
                 "'In Progress' must contain exactly one entry per "
-                "swimlane\n"
+                "swimlane; unknown key: 'Expedite'\n"
             ),
         ),
         DescribeInvalidCase(

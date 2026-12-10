@@ -994,7 +994,9 @@ def _list_done_failure_case_id(case: ListDoneFailureCase) -> str:
             case_name="extra_key",
             list_done_result=HookResult(0, 'tickets = ["ticket-3"]\nextra = 1\n', ""),
             expected_exit_code=2,
-            expected_output="invalid list-done output: expected tickets\n",
+            expected_output=(
+                "invalid list-done output: expected tickets; " "unknown key: 'extra'\n"
+            ),
         ),
     ],
     ids=_list_done_failure_case_id,
