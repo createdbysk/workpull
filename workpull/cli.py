@@ -332,6 +332,14 @@ def validate_describe(view: dict[str, Any]) -> str | None:
       own slice borrows from it, and the state's hard
       cap is its wip limit plus its slack (design 027).
       Strict dedication is slack of zero.
+    - lower_limits (optional, design 037): a table
+      with at least one entry, each naming a declared
+      state, each a single non-negative integer not
+      above that state's wip limit; inf is rejected.
+      A lower limit is a replenishment signal, never
+      a gate: nothing refuses because a state is
+      below it. States absent from the table, and a
+      lower limit of zero, carry no signal.
     - features (optional, design 035): a table of
       temporary toggles for features with no config
       shape of their own, each value a boolean.
@@ -351,13 +359,14 @@ def validate_describe(view: dict[str, Any]) -> str | None:
         "slack",
         "lane_capacities",
         "features",
+        "lower_limits",
     }
     if not {"states", "wip_limits"} <= set(view) or not set(view) <= allowed_keys:
         return (
             "describe output must contain states and wip_limits, "
             "and may contain swimlanes, default_lane, "
             "expedite_lane, lane_limits, slack, "
-            "lane_capacities, and features"
+            "lane_capacities, features, and lower_limits"
         ) + _unknown_keys_suffix(set(view), allowed_keys)
     states = view["states"]
     if not isinstance(states, list) or not states:
@@ -440,6 +449,29 @@ def validate_describe(view: dict[str, Any]) -> str | None:
         error = _limit_error(state, limit, 1, True)
         if error is not None:
             return error
+    if "lower_limits" in view:
+        lower_limits = view["lower_limits"]
+        if not isinstance(lower_limits, dict):
+            return "lower_limits must be a table"
+        if not lower_limits:
+            return "lower_limits must declare at least one state"
+        if not set(lower_limits) <= set(states):
+            return "lower_limits must contain only declared states" + (
+                _unknown_keys_suffix(set(lower_limits), set(states))
+            )
+        for state in states:
+            if state not in lower_limits:
+                continue
+            entry = lower_limits[state]
+            if entry == float("inf"):
+                return f"lower limit must be finite: {state!r}"
+            if isinstance(entry, bool) or not isinstance(entry, int) or entry < 0:
+                return f"invalid lower limit: {state!r} -> {entry!r}"
+            if entry > wip_limits[state]:
+                return (
+                    f"lower limit for {state!r} ({entry}) must not "
+                    f"exceed its wip limit ({wip_limits[state]})"
+                )
     if "swimlanes" in view:
         expedite_lane = view.get("expedite_lane")
         working_states = _working_states(view)
@@ -570,6 +602,18 @@ def _state_cap(state: str, view: dict[str, Any]) -> float:
     return limit
 
 
+def _below_lower_limit(state: str, count: int, view: dict[str, Any]) -> int | None:
+    # The declared lower limit a state is below, or
+    # None: no lower_limits table, no entry for the
+    # state, or the count has reached it. A lower
+    # limit is a replenishment signal, never a gate
+    # (design 037); this only decides the signal.
+    lower = view.get("lower_limits", {}).get(state)
+    if lower is None or not count < lower:
+        return None
+    return lower
+
+
 def format_describe(view: dict[str, Any]) -> str:
     """Render a validated view in normalized TOML, no raw hook text.
 
@@ -592,6 +636,12 @@ def format_describe(view: dict[str, Any]) -> str:
         limit = view["wip_limits"][state]
         rendered = "inf" if limit == float("inf") else str(limit)
         lines.append(f'"{state}" = {rendered}')
+    if "lower_limits" in view:
+        lines.append("")
+        lines.append("[lower_limits]")
+        for state in view["states"]:
+            if state in view["lower_limits"]:
+                lines.append(f'"{state}" = {view["lower_limits"][state]}')
     if "lane_capacities" in view:
         expedite_lane = view.get("expedite_lane")
         sliced_lanes = [lane for lane in view["swimlanes"] if lane != expedite_lane]
@@ -956,7 +1006,21 @@ def count(state: str, run_hook_fn: RunHook) -> None:
         if state in _working_states(view):
             borrowed = _borrowed_seats(state, state_counts, view)
             lines.append(f"slack_borrowed = {borrowed}")
+        if state in view.get("lower_limits", {}):
+            below = _below_lower_limit(state, state_counts.count, view)
+            lines.append(f"below_lower_limit = {'true' if below else 'false'}")
         click.echo("\n".join(lines))
+        return
+    if state in view.get("lower_limits", {}):
+        # The signal rides after the backend's own
+        # count output, derived from describe: true
+        # exactly when the count is below the state's
+        # declared lower limit (design 037).
+        below = _below_lower_limit(state, counts["count"], view)
+        click.echo(
+            result.stdout.strip()
+            + f"\nbelow_lower_limit = {'true' if below else 'false'}"
+        )
         return
     click.echo(result.stdout.strip())
 
@@ -1286,6 +1350,20 @@ def _board_header_row(view: dict[str, Any], counts: dict[str, StateCounts]) -> s
         rendered = "inf" if cap == float("inf") else str(cap)
         at_limit = cap != float("inf") and not counts[state].count < cap
         cls = "state at-limit" if at_limit else "state"
+        # Below its declared lower limit the header
+        # carries the replenishment signal (design
+        # 037): a marker class and the limit named,
+        # so a starving column reads at a glance. At
+        # or above the lower limit, and on boards
+        # declaring none, the header is unchanged.
+        below = _below_lower_limit(state, counts[state].count, view)
+        if below is not None:
+            cls += " below-lower-limit"
+        signal = (
+            f' <span class="lower-limit">below lower limit {below}</span>'
+            if below is not None
+            else ""
+        )
         # A column with no finite cap collapses to its
         # header (design 032): the header cell and every
         # body cell in the column carry the state name
@@ -1299,12 +1377,14 @@ def _board_header_row(view: dict[str, Any], counts: dict[str, StateCounts]) -> s
                 'aria-expanded="true" '
                 f'aria-label="Collapse or expand the {escaped} column">-</button>'
                 f"{html.escape(state)} "
-                f'<span class="wip">{counts[state].count}/{rendered}</span></th>'
+                f'<span class="wip">{counts[state].count}/{rendered}</span>'
+                f"{signal}</th>"
             )
         else:
             cells.append(
                 f'<th class="{cls}">{html.escape(state)} '
-                f'<span class="wip">{counts[state].count}/{rendered}</span></th>'
+                f'<span class="wip">{counts[state].count}/{rendered}</span>'
+                f"{signal}</th>"
             )
     return "<tr>" + "".join(cells) + "</tr>"
 
@@ -1419,6 +1499,8 @@ def render_board(
     page (design 034).
     """
     style = css if css else DEFAULT_STYLE
+    if not css and "lower_limits" in view:
+        style += "\nth.below-lower-limit { background: #fff3cd; }"
     lines = [
         "<!DOCTYPE html>",
         '<html lang="en">',

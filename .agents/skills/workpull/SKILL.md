@@ -52,8 +52,8 @@ routing. Do not assume them.
   the refusal.
 - Declaration is the feature gate. A feature is off
   unless the board declares it in config: lanes,
-  capacities, slack, and routes run only when
-  declared, and the declaration carries the
+  capacities, slack, routes, and lower limits run
+  only when declared, and the declaration carries the
   feature's configuration with it. A partial or
   inconsistent declaration refuses where the config
   is read; fix the declaration, do not work around
@@ -180,7 +180,39 @@ routing. Do not assume them.
    - If you need the capacities contract, read
      `../../design/027-dedicated-lane-capacity.md`,
      then stop and return to this file.
-7. To see the board as a static HTML page, run `board`.
+7. If an upstream column must not run dry, declare a
+   lower limit on it.
+   - In `workpull.toml`, add a `[lower_limits]` table
+     naming only the columns to watch — typically
+     Options and Backlog; columns after In Progress
+     normally carry none:
+
+     ```toml
+     [lower_limits]
+     Options = 3
+     Backlog = 4
+     ```
+
+   - A lower limit is a replenishment signal, never a
+     gate: nothing refuses because a column is below
+     it. Each entry is a non-negative integer not
+     above that state's WIP limit; zero, and absence
+     from the table, mean no signal. An empty table,
+     an undeclared state, or a limit above the WIP
+     limit refuses where the config is read.
+   - Read the signal two ways: `count <state>` appends
+     `below_lower_limit = true` when the column is
+     below its lower limit (`false` at or above it),
+     and the board header for such a column is tinted
+     and reads `below lower limit N` beside its count.
+   - When the signal shows, replenish the column —
+     adopt or prioritize work into it — before
+     downstream starves. The decision is yours; the
+     signal only makes the need visible.
+   - If you need the lower-limits contract, read
+     `../../design/037-lower-limits.md`, then stop and
+     return to this file.
+8. To see the board as a static HTML page, run `board`.
    - It prints a standalone page to stdout: states as
      columns, swimlanes as rows, tickets grouped by
      sub-state in each cell, WIP limits beside the
@@ -214,7 +246,7 @@ routing. Do not assume them.
      `../../design/032-collapse-infinite-columns.md`,
      and `../../design/034-board-age-in-column.md`,
      then stop and return to this file.
-8. To measure how long a ticket sat in each state
+9. To measure how long a ticket sat in each state
    and sub-state, run `times <ticket>`.
    - It prints the ticket's intervals as TOML, in
      the order it lived them: state, sub-state
@@ -239,29 +271,28 @@ routing. Do not assume them.
    - If you need the times contract, read
      `../../design/029-enter-exit-times.md`, then
      stop and return to this file.
-
-9. Claim an item, work it, then finish it.
-   - `workpull claim-ticket <state> <claim-file>` claims
-     the top ticket in the state. The claim file must not
-     exist yet; Workpull creates it mode 600 and writes
-     the claim TOML, ticket and token, into it. Stdout
-     carries only the ticket id. There is no `-` form:
-     the token never goes to stdout. Use a fresh claim
-     file path for each claim.
-   - Present the claim file to end or change the claim:
-     `workpull finish <ticket> <claim-file>`, and likewise
-     `stop`, `continue`, `discard`, and
-     `set-lane <ticket> <lane> <claim-file>`. The token
-     file argument also accepts a raw token file, or `-`
-     to read the token from stdin; it never takes the
-     token itself as an argument.
-   - A claim file for a different ticket refuses before
-     anything runs. When the claim ends — finish, stop,
-     or discard — delete the claim file; the token in it
-     is dead, and the path is free for the next claim.
-   - If you need the claim-token contract, read
-     `../../design/030-claim-token-by-file.md`, then stop
-     and return to this file.
+10. Claim an item, work it, then finish it.
+    - `workpull claim-ticket <state> <claim-file>` claims
+      the top ticket in the state. The claim file must not
+      exist yet; Workpull creates it mode 600 and writes
+      the claim TOML, ticket and token, into it. Stdout
+      carries only the ticket id. There is no `-` form:
+      the token never goes to stdout. Use a fresh claim
+      file path for each claim.
+    - Present the claim file to end or change the claim:
+      `workpull finish <ticket> <claim-file>`, and likewise
+      `stop`, `continue`, `discard`, and
+      `set-lane <ticket> <lane> <claim-file>`. The token
+      file argument also accepts a raw token file, or `-`
+      to read the token from stdin; it never takes the
+      token itself as an argument.
+    - A claim file for a different ticket refuses before
+      anything runs. When the claim ends — finish, stop,
+      or discard — delete the claim file; the token in it
+      is dead, and the path is free for the next claim.
+    - If you need the claim-token contract, read
+      `../../design/030-claim-token-by-file.md`, then stop
+      and return to this file.
 
 ## Progressive discovery
 
