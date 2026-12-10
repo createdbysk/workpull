@@ -1729,9 +1729,9 @@ def test_list_state_groups_by_substate() -> None:
     assert first.ticket == "1"
     assert second.ticket == "2"
     assert listed == (
-        backend.StateTicket(ticket="3", substate="wait", lane=None),
-        backend.StateTicket(ticket="1", substate="in_work", lane=None),
-        backend.StateTicket(ticket="2", substate="done", lane=None),
+        backend.StateTicket(ticket="3", substate="wait", lane=None, entered=AT),
+        backend.StateTicket(ticket="1", substate="in_work", lane=None, entered=AT),
+        backend.StateTicket(ticket="2", substate="done", lane=None, entered=AT),
     )
 
 
@@ -1745,7 +1745,9 @@ def test_list_state_finished_and_claimed_renders_as_done() -> None:
     # WHEN
     listed = backend.list_state(store, "Backlog")
     # THEN
-    assert listed == (backend.StateTicket(ticket="1", substate="done", lane=None),)
+    assert listed == (
+        backend.StateTicket(ticket="1", substate="done", lane=None, entered=AT),
+    )
 
 
 def test_list_state_returns_empty_for_empty_state() -> None:
@@ -1765,7 +1767,9 @@ def test_list_state_skips_unadopted_issues() -> None:
     # WHEN
     listed = backend.list_state(store, "Backlog")
     # THEN
-    assert listed == (backend.StateTicket(ticket="1", substate="wait", lane=None),)
+    assert listed == (
+        backend.StateTicket(ticket="1", substate="wait", lane=None, entered=AT),
+    )
 
 
 def test_list_state_reports_lanes_with_default_for_unlabeled() -> None:
@@ -1816,6 +1820,78 @@ def test_list_state_orders_expedite_first() -> None:
     )
 
 
+def test_list_state_reports_when_ticket_entered_the_state() -> None:
+    # GIVEN ticket 1 entered Backlog, claimed and finished
+    # there (sub-state changes do not restart the column
+    # age), ticket 2 has no history, and ticket 3's
+    # history ends in another state than its label
+    def issue(
+        number: str, key: str, history: tuple[backend.HistoryEntry, ...]
+    ) -> backend.Issue:
+        return backend.Issue(
+            number=number,
+            body=backend.render_body(
+                f"Body of {number}",
+                backend.Record(
+                    key=key, finished=False, token_hash=None, history=history
+                ),
+            ),
+            labels=("workpull:Backlog",),
+            state="open",
+            state_reason=None,
+        )
+
+    store = FakeGithubStore(
+        CONFIG,
+        [
+            issue(
+                "1",
+                "5",
+                (
+                    backend.HistoryEntry(
+                        state="Options",
+                        substate="wait",
+                        entered="2026-12-01T09:00:00.000000Z",
+                    ),
+                    backend.HistoryEntry(
+                        state="Backlog",
+                        substate="wait",
+                        entered="2026-12-08T09:00:00.000000Z",
+                    ),
+                    backend.HistoryEntry(
+                        state="Backlog",
+                        substate="in_work",
+                        entered="2026-12-09T09:00:00.000000Z",
+                    ),
+                ),
+            ),
+            issue("2", "6", ()),
+            issue(
+                "3",
+                "7",
+                (
+                    backend.HistoryEntry(
+                        state="Options",
+                        substate="wait",
+                        entered="2026-12-01T09:00:00.000000Z",
+                    ),
+                ),
+            ),
+        ],
+    )
+    # WHEN / THEN
+    assert backend.list_state(store, "Backlog") == (
+        backend.StateTicket(
+            ticket="1",
+            substate="wait",
+            lane=None,
+            entered="2026-12-08T09:00:00.000000Z",
+        ),
+        backend.StateTicket(ticket="2", substate="wait", lane=None, entered=None),
+        backend.StateTicket(ticket="3", substate="wait", lane=None, entered=None),
+    )
+
+
 def test_run_list_state_prints_toml(
     isolated_filesystem: IsolatedFilesystem,
 ) -> None:
@@ -1831,7 +1907,21 @@ def test_run_list_state_prints_toml(
                             "body": backend.render_body(
                                 "Body of 1",
                                 backend.Record(
-                                    key="5", finished=False, token_hash=None
+                                    key="5",
+                                    finished=False,
+                                    token_hash=None,
+                                    history=(
+                                        backend.HistoryEntry(
+                                            state="Options",
+                                            substate="wait",
+                                            entered="2026-12-01T09:00:00.000000Z",
+                                        ),
+                                        backend.HistoryEntry(
+                                            state="Backlog",
+                                            substate="wait",
+                                            entered="2026-12-08T09:00:00.000000Z",
+                                        ),
+                                    ),
                                 ),
                             ),
                             "labels": ["workpull:Backlog", "workpull-lane:Bug"],
@@ -1858,6 +1948,7 @@ def test_run_list_state_prints_toml(
         assert code == 0
         assert output == (
             '[[tickets]]\nid = "1"\nsubstate = "wait"\nlane = "Bug"\n'
+            'entered = "2026-12-08T09:00:00.000000Z"\n'
             '[[tickets]]\nid = "2"\nsubstate = "done"\nlane = "Bug"\n'
         )
 
