@@ -1518,25 +1518,15 @@ def test_system_move_into_in_progress_with_malformed_project_config_fails() -> N
             )
         ],
     )
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
-    claim = backend.claim_ticket(store, "Backlog", AT)
-    backend.finish_ticket(store, "1", claim.token, AT)
-    # WHEN / THEN
+    # Declaration is the gate (design 035): a project
+    # that is not a number refuses at config read time,
+    # on the first operation, not only when a ticket
+    # enters In Progress.
     with pytest.raises(backend.AdapterFailure):
-        backend.system_move(store, "1", "In Progress", AT)
+        backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     issue = store.get_issue("1")
     assert issue is not None
-    assert issue.labels == ("workpull:Backlog",)
-    assert record_of(store, "1") == backend.Record(
-        key="5",
-        finished=True,
-        token_hash=None,
-        history=(
-            entered("Backlog", "wait"),
-            entered("Backlog", "in_work"),
-            entered("Backlog", "done"),
-        ),
-    )
+    assert issue.labels == ()
     assert store.project_statuses == {}
 
 
@@ -3371,13 +3361,11 @@ def test_malformed_expedite_lane_config_fails() -> None:
         backend.claim_ticket(store, "Backlog", AT)
     with pytest.raises(backend.AdapterFailure):
         backend.list_done(store, "Backlog")
-    # Adopt does not read expedite_lane, so the same
-    # malformed config does not block it.
-    adopted = backend.adopt_ticket(store, "2", None, "Bug", AT)
-    issue = store.get_issue("2")
-    assert adopted == "2"
-    assert issue is not None
-    assert issue.labels == ("workpull:Backlog", "workpull-lane:Bug")
+    # Declaration is the gate (design 035): the
+    # malformed declaration refuses at config read
+    # time, so adopt is blocked by it too.
+    with pytest.raises(backend.AdapterFailure):
+        backend.adopt_ticket(store, "2", None, "Bug", AT)
 
 
 def test_adopt_applies_named_lane_label_when_unlabeled() -> None:
@@ -4690,3 +4678,183 @@ def test_run_finish_with_malformed_timestamp_fails(
         code, output = backend.run_finish(env)
         # THEN
         assert (code, output) == (1, "")
+
+
+class PartialDeclarationCase(NamedTuple):
+    case_name: str
+    config: str
+
+
+def _partial_declaration_case_id(case: PartialDeclarationCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        PartialDeclarationCase(
+            case_name="default_route_without_routes",
+            config='default_route = "bypass"\n' + CONFIG,
+        ),
+        PartialDeclarationCase(
+            case_name="empty_routes_table",
+            config=CONFIG + "\n[routes]\n",
+        ),
+        PartialDeclarationCase(
+            case_name="github_project_not_an_integer",
+            config='github_project = "3"\n' + CONFIG,
+        ),
+        PartialDeclarationCase(
+            case_name="default_lane_without_swimlanes",
+            config='default_lane = "Feature"\n' + CONFIG,
+        ),
+        PartialDeclarationCase(
+            case_name="expedite_lane_without_swimlanes",
+            config='expedite_lane = "Expedite"\n' + CONFIG,
+        ),
+        PartialDeclarationCase(
+            case_name="default_lane_not_a_swimlane",
+            config=CONFIG_LANES_PROJECT.replace(
+                'default_lane = "Feature"', 'default_lane = "Elsewhere"'
+            ),
+        ),
+        PartialDeclarationCase(
+            case_name="expedite_lane_is_default_lane",
+            config=CONFIG_LANES_PROJECT.replace(
+                "github_project = 3", 'expedite_lane = "Feature"'
+            ),
+        ),
+        PartialDeclarationCase(
+            case_name="feature_value_not_boolean",
+            config=CONFIG + "\n[features]\nalpha = 1\n",
+        ),
+        PartialDeclarationCase(
+            case_name="empty_features_table",
+            config=CONFIG + "\n[features]\n",
+        ),
+        PartialDeclarationCase(
+            case_name="feature_name_with_quote",
+            config=CONFIG + '\n[features]\n"a\\"b" = true\n',
+        ),
+        PartialDeclarationCase(
+            case_name="feature_name_with_newline",
+            config=CONFIG + '\n[features]\n"a\\nb" = true\n',
+        ),
+        PartialDeclarationCase(
+            case_name="feature_name_with_dot",
+            config=CONFIG + '\n[features]\n"alpha.beta" = true\n',
+        ),
+        PartialDeclarationCase(
+            case_name="feature_name_with_leading_space",
+            config=CONFIG + '\n[features]\n" alpha" = true\n',
+        ),
+        PartialDeclarationCase(
+            case_name="feature_name_with_trailing_space",
+            config=CONFIG + '\n[features]\n"alpha " = true\n',
+        ),
+        PartialDeclarationCase(
+            case_name="feature_name_empty",
+            config=CONFIG + '\n[features]\n"" = true\n',
+        ),
+        PartialDeclarationCase(
+            case_name="github_project_zero",
+            config="github_project = 0\n" + CONFIG,
+        ),
+        PartialDeclarationCase(
+            case_name="github_project_negative",
+            config="github_project = -1\n" + CONFIG,
+        ),
+        PartialDeclarationCase(
+            case_name="routes_without_default_route",
+            config=CONFIG_ROUTES.replace('default_route = "needs-bottleneck"\n', ""),
+        ),
+        PartialDeclarationCase(
+            case_name="route_not_a_list",
+            config=CONFIG_ROUTES.replace(
+                'bypass = ["Options", "Backlog", "Review", "Done"]',
+                'bypass = "Options"',
+            ),
+        ),
+        PartialDeclarationCase(
+            case_name="route_names_undeclared_state",
+            config=CONFIG_ROUTES.replace(
+                'bypass = ["Options", "Backlog", "Review", "Done"]',
+                'bypass = ["Options", "Backlog", "Elsewhere", "Done"]',
+            ),
+        ),
+        PartialDeclarationCase(
+            case_name="route_entry_not_a_string",
+            config=CONFIG_ROUTES.replace(
+                'bypass = ["Options", "Backlog", "Review", "Done"]',
+                'bypass = ["Options", 1, "Review", "Done"]',
+            ),
+        ),
+        PartialDeclarationCase(
+            case_name="route_repeats_a_state",
+            config=CONFIG_ROUTES.replace(
+                'bypass = ["Options", "Backlog", "Review", "Done"]',
+                'bypass = ["Options", "Backlog", "Backlog", "Review", "Done"]',
+            ),
+        ),
+        PartialDeclarationCase(
+            case_name="route_does_not_start_at_first_state",
+            config=CONFIG_ROUTES.replace(
+                'bypass = ["Options", "Backlog", "Review", "Done"]',
+                'bypass = ["Backlog", "Review", "Done"]',
+            ),
+        ),
+        PartialDeclarationCase(
+            case_name="route_does_not_end_at_last_state",
+            config=CONFIG_ROUTES.replace(
+                'bypass = ["Options", "Backlog", "Review", "Done"]',
+                'bypass = ["Options", "Backlog", "Review"]',
+            ),
+        ),
+        PartialDeclarationCase(
+            case_name="empty_route",
+            config=CONFIG_ROUTES.replace(
+                'bypass = ["Options", "Backlog", "Review", "Done"]',
+                "bypass = []",
+            ),
+        ),
+        PartialDeclarationCase(
+            case_name="default_route_names_no_route",
+            config=CONFIG_ROUTES.replace(
+                'default_route = "needs-bottleneck"', 'default_route = "nope"'
+            ),
+        ),
+        PartialDeclarationCase(
+            case_name="default_route_not_a_string",
+            config=CONFIG_ROUTES.replace(
+                'default_route = "needs-bottleneck"', "default_route = 1"
+            ),
+        ),
+    ],
+    ids=_partial_declaration_case_id,
+)
+def test_partial_declaration_config_fails(case: PartialDeclarationCase) -> None:
+    # GIVEN
+    store = FakeGithubStore(case.config, [])
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure, match="malformed workpull.toml"):
+        backend.describe_output(store)
+
+
+def test_describe_passes_features_through() -> None:
+    # GIVEN
+    store = FakeGithubStore(CONFIG + "\n[features]\nzeta = false\nalpha = true\n", [])
+    # WHEN
+    actual = backend.describe_output(store)
+    # THEN
+    assert actual == (
+        'states = ["Backlog", "In Progress", "Done"]\n'
+        "\n"
+        "[wip_limits]\n"
+        '"Backlog" = inf\n'
+        '"In Progress" = 1\n'
+        '"Done" = inf\n'
+        "\n"
+        "[features]\n"
+        '"alpha" = true\n'
+        '"zeta" = false\n'
+    )
