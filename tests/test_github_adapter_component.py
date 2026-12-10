@@ -73,6 +73,7 @@ class AdapterHooks(NamedTuple):
     system_move: str
     get_lane: str
     set_lane: str
+    get_times: str
 
 
 def write_github_state(issues: list[FakeIssue]) -> None:
@@ -169,6 +170,7 @@ def adapter_hooks(hook_command: HookCommand) -> AdapterHooks:
         system_move=hook("system_move.py"),
         get_lane=hook("get_lane.py"),
         set_lane=hook("set_lane.py"),
+        get_times=hook("get_times.py"),
     )
 
 
@@ -193,6 +195,7 @@ def adapter_env(hooks: AdapterHooks) -> dict[str, str]:
     env["SYSTEM_MOVE_HOOK"] = hooks.system_move
     env["GET_LANE_HOOK"] = hooks.get_lane
     env["SET_LANE_HOOK"] = hooks.set_lane
+    env["GET_TIMES_HOOK"] = hooks.get_times
     return env
 
 
@@ -778,7 +781,12 @@ def test_component_adopt_closed_issue_enters_done(
             )
         )
         env = adapter_env(adapter_hooks(hook_command))
-        adopt = runner.invoke(cli, ["adopt", "1", "WORKPULL_NO_LANE"], env=env, obj={})
+        adopt = runner.invoke(
+            cli,
+            ["adopt", "1", "WORKPULL_NO_LANE"],
+            env=env,
+            obj={"clock": lambda: "2026-12-09T18:00:00.000000Z"},
+        )
         done_state = runner.invoke(cli, ["get-state", "1"], env=env, obj={})
         count = runner.invoke(cli, ["count", "Done"], env=env, obj={})
         stored = json.loads(Path("github_state.json").read_text())
@@ -799,6 +807,10 @@ def test_component_adopt_closed_issue_enters_done(
         "<!-- workpull:record:start -->\n"
         "```toml\n"
         'key = "5"\n'
+        "[[history]]\n"
+        'state = "Done"\n'
+        'substate = "wait"\n'
+        'entered = "2026-12-09T18:00:00.000000Z"\n'
         "```\n"
         "<!-- workpull:record:end -->\n"
     )
@@ -829,7 +841,12 @@ def test_component_adopt_closed_issue_into_done_with_default_lane_named(
             )
         )
         env = adapter_env(adapter_hooks(hook_command))
-        adopt = runner.invoke(cli, ["adopt", "1", "Unsorted"], env=env, obj={})
+        adopt = runner.invoke(
+            cli,
+            ["adopt", "1", "Unsorted"],
+            env=env,
+            obj={"clock": lambda: "2026-12-09T18:00:00.000000Z"},
+        )
         done_state = runner.invoke(cli, ["get-state", "1"], env=env, obj={})
         stored = json.loads(Path("github_state.json").read_text())
     # THEN
@@ -846,6 +863,10 @@ def test_component_adopt_closed_issue_into_done_with_default_lane_named(
         "<!-- workpull:record:start -->\n"
         "```toml\n"
         'key = "5"\n'
+        "[[history]]\n"
+        'state = "Done"\n'
+        'substate = "wait"\n'
+        'entered = "2026-12-09T18:00:00.000000Z"\n'
         "```\n"
         "<!-- workpull:record:end -->\n"
     )
@@ -1253,3 +1274,59 @@ def test_component_board_without_capacities_keeps_lane_totals(
     )
     labels_by_number = {issue["number"]: issue["labels"] for issue in stored["issues"]}
     assert labels_by_number["3"] == ["workpull:Backlog", "workpull-lane:Bug"]
+
+
+def test_component_times_end_to_end(
+    runner: CliRunner,
+    isolated_filesystem: IsolatedFilesystem,
+    hook_command: HookCommand,
+) -> None:
+    # GIVEN one ticket and a clock that advances a
+    # minute per mutating hook call
+    stamps = iter(
+        [
+            "2026-12-09T18:00:00.000000Z",
+            "2026-12-09T18:01:00.000000Z",
+            "2026-12-09T18:02:00.000000Z",
+            "2026-12-09T18:03:00.000000Z",
+        ]
+    )
+    obj = {"clock": lambda: next(stamps)}
+    with isolated_filesystem():
+        write_github_state([FakeIssue(number="1", body="First issue", labels=())])
+        env = adapter_env(adapter_hooks(hook_command))
+        # WHEN the ticket is adopted, claimed, and
+        # finished, which pulls it into In Progress
+        adopt = runner.invoke(cli, ["adopt", "1", "WORKPULL_NO_LANE"], env=env, obj=obj)
+        claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj=obj)
+        token = claim_token(claim.output)
+        finish = runner.invoke(cli, ["finish", "1", token], env=env, obj=obj)
+        times = runner.invoke(cli, ["times", "1"], env=env, obj={})
+    # THEN queue, touch, and finished-but-not-pulled
+    # time are each readable per interval
+    assert adopt.exception is None
+    assert claim.exception is None
+    assert finish.exception is None
+    assert times.exception is None
+    assert times.exit_code == 0
+    assert times.output == (
+        "[[intervals]]\n"
+        'state = "Backlog"\n'
+        'substate = "wait"\n'
+        'entered = "2026-12-09T18:00:00.000000Z"\n'
+        'exited = "2026-12-09T18:01:00.000000Z"\n'
+        "[[intervals]]\n"
+        'state = "Backlog"\n'
+        'substate = "in_work"\n'
+        'entered = "2026-12-09T18:01:00.000000Z"\n'
+        'exited = "2026-12-09T18:02:00.000000Z"\n'
+        "[[intervals]]\n"
+        'state = "Backlog"\n'
+        'substate = "done"\n'
+        'entered = "2026-12-09T18:02:00.000000Z"\n'
+        'exited = "2026-12-09T18:03:00.000000Z"\n'
+        "[[intervals]]\n"
+        'state = "In Progress"\n'
+        'substate = "wait"\n'
+        'entered = "2026-12-09T18:03:00.000000Z"\n'
+    )

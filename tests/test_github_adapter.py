@@ -42,6 +42,15 @@ CONFIG = (
 )
 
 
+# The stamp core sends on every mutating hook call
+# (design 029); existing scenarios use one fixed time.
+AT = "2026-12-09T18:00:00.000000Z"
+
+
+def entered(state: str, substate: str) -> backend.HistoryEntry:
+    return backend.HistoryEntry(state=state, substate=substate, entered=AT)
+
+
 class FakeGithubStore(backend.GithubStore):
     """In-memory GitHub layer: config text plus issues by number."""
 
@@ -393,7 +402,7 @@ def test_adopt_appends_record_and_first_state_label() -> None:
     # GIVEN
     store = make_store(["1"])
     # WHEN
-    adopted = backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    adopted = backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     issue = store.get_issue("1")
     # THEN
     assert adopted == "1"
@@ -405,11 +414,18 @@ def test_adopt_appends_record_and_first_state_label() -> None:
         "<!-- workpull:record:start -->\n"
         "```toml\n"
         'key = "5"\n'
+        "[[history]]\n"
+        'state = "Backlog"\n'
+        'substate = "wait"\n'
+        'entered = "2026-12-09T18:00:00.000000Z"\n'
         "```\n"
         "<!-- workpull:record:end -->\n"
     )
     assert record_of(store, "1") == backend.Record(
-        key="5", finished=False, token_hash=None
+        key="5",
+        finished=False,
+        token_hash=None,
+        history=(entered("Backlog", "wait"),),
     )
 
 
@@ -417,8 +433,8 @@ def test_adopt_second_ticket_gets_key_after_first() -> None:
     # GIVEN
     store = make_store(["1", "2"])
     # WHEN
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE", AT)
     # THEN
     assert record_of(store, "1").key == "5"
     assert record_of(store, "2").key == "75"
@@ -428,7 +444,7 @@ def test_adopt_after_a_ticket_closes_does_not_reuse_its_key() -> None:
     # GIVEN
     store = make_store(["1", "2", "3", "4", "5", "6"])
     for number in ["1", "2", "3", "4", "5"]:
-        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE", AT)
     closed = store.get_issue("5")
     assert closed is not None
     store.update_issue(
@@ -441,7 +457,7 @@ def test_adopt_after_a_ticket_closes_does_not_reuse_its_key() -> None:
         )
     )
     # WHEN
-    backend.adopt_ticket(store, "6", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "6", None, "WORKPULL_NO_LANE", AT)
     # THEN
     keys = [record_of(store, number).key for number in ["1", "2", "3", "4", "5", "6"]]
     assert keys == ["5", "75", "875", "9375", "96875", "984375"]
@@ -454,9 +470,9 @@ def test_adopt_many_tickets_rebalances_keys_that_grow_too_long() -> None:
     store = make_store(numbers)
     # WHEN
     for number in numbers:
-        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE", AT)
     keys = [record_of(store, number).key for number in numbers]
-    claimed = [backend.claim_ticket(store, "Backlog").ticket for _ in numbers]
+    claimed = [backend.claim_ticket(store, "Backlog", AT).ticket for _ in numbers]
     # THEN
     assert max(len(key) for key in keys) <= 24
     assert len(set(keys)) == len(numbers)
@@ -468,7 +484,7 @@ def test_adopt_rebalance_does_not_reuse_a_closed_ticket_key() -> None:
     numbers = [str(index + 1) for index in range(25)]
     store = make_store(numbers + ["26"])
     for number in numbers[:24]:
-        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE", AT)
     closed = store.get_issue("26")
     assert closed is not None
     store.update_issue(
@@ -490,7 +506,7 @@ def test_adopt_rebalance_does_not_reuse_a_closed_ticket_key() -> None:
         )
     )
     # WHEN
-    backend.adopt_ticket(store, "25", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "25", None, "WORKPULL_NO_LANE", AT)
     # THEN
     keys = [record_of(store, number).key for number in numbers + ["26"]]
     assert max(len(key) for key in keys) <= 24
@@ -501,15 +517,15 @@ def test_adopt_rebalance_preserves_claims_and_finished_states() -> None:
     # GIVEN
     numbers = [str(index + 1) for index in range(60)]
     store = make_store(numbers)
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE")
-    first_claim = backend.claim_ticket(store, "Backlog")
-    second_claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "2", second_claim.token)
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE", AT)
+    first_claim = backend.claim_ticket(store, "Backlog", AT)
+    second_claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "2", second_claim.token, AT)
     first_hash = hashlib.sha256(first_claim.token.encode()).hexdigest()
     # WHEN
     for number in numbers[2:]:
-        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE", AT)
     keys = [record_of(store, number).key for number in numbers]
     first_issue = store.get_issue("1")
     second_issue = store.get_issue("2")
@@ -525,7 +541,21 @@ def test_adopt_rebalance_preserves_claims_and_finished_states() -> None:
     assert second_issue is not None
     assert second_issue.labels == ("workpull:Backlog",)
     assert backend.list_done(store, "In Progress") == ("2",)
-    assert backend.stop_ticket(store, "1", first_claim.token) == "1"
+    # The rebalance rewrites keys, never history: every
+    # ticket's intervals survive it unchanged.
+    assert backend.get_times(store, "1") == (
+        backend.Interval("Backlog", "wait", AT, AT),
+        backend.Interval("Backlog", "in_work", AT, None),
+    )
+    assert backend.get_times(store, "2") == (
+        backend.Interval("Backlog", "wait", AT, AT),
+        backend.Interval("Backlog", "in_work", AT, AT),
+        backend.Interval("Backlog", "done", AT, None),
+    )
+    assert [backend.get_times(store, number) for number in numbers[2:]] == [
+        (backend.Interval("Backlog", "wait", AT, None),)
+    ] * len(numbers[2:])
+    assert backend.stop_ticket(store, "1", first_claim.token, AT) == "1"
 
 
 class AdoptFailureCase(NamedTuple):
@@ -555,10 +585,19 @@ def _adopt_failure_case_id(case: AdoptFailureCase) -> str:
                 "<!-- workpull:record:start -->\n"
                 "```toml\n"
                 'key = "5"\n'
+                "[[history]]\n"
+                'state = "Backlog"\n'
+                'substate = "wait"\n'
+                'entered = "2026-12-09T18:00:00.000000Z"\n'
                 "```\n"
                 "<!-- workpull:record:end -->\n"
             ),
-            expected_record=backend.Record(key="5", finished=False, token_hash=None),
+            expected_record=backend.Record(
+                key="5",
+                finished=False,
+                token_hash=None,
+                history=(entered("Backlog", "wait"),),
+            ),
         ),
         AdoptFailureCase(
             case_name="unknown_issue",
@@ -575,10 +614,10 @@ def test_adopt_failures_change_nothing(case: AdoptFailureCase) -> None:
     # GIVEN
     store = make_store(["1"])
     if case.pre_adopted is not None:
-        backend.adopt_ticket(store, case.pre_adopted, None, "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, case.pre_adopted, None, "WORKPULL_NO_LANE", AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.adopt_ticket(store, case.ticket, None, "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, case.ticket, None, "WORKPULL_NO_LANE", AT)
     issue = store.get_issue("1")
     assert issue is not None
     assert issue.labels == case.expected_labels
@@ -627,7 +666,7 @@ def test_adopt_closed_issue_enters_terminal_state(case: AdoptClosedCase) -> None
         ],
     )
     # WHEN
-    adopted = backend.adopt_ticket(store, "1", case.to_state, "WORKPULL_NO_LANE")
+    adopted = backend.adopt_ticket(store, "1", case.to_state, "WORKPULL_NO_LANE", AT)
     issue = store.get_issue("1")
     # THEN
     assert adopted == "1"
@@ -636,7 +675,10 @@ def test_adopt_closed_issue_enters_terminal_state(case: AdoptClosedCase) -> None
     assert issue.state == "closed"
     assert issue.state_reason == case.state_reason
     assert record_of(store, "1") == backend.Record(
-        key="5", finished=False, token_hash=None
+        key="5",
+        finished=False,
+        token_hash=None,
+        history=(entered("Done", "wait"),),
     )
     assert backend.get_state(store, "1") == "Done"
 
@@ -656,7 +698,7 @@ def test_adopt_closed_issue_with_terminal_label_enters_terminal_state() -> None:
         ],
     )
     # WHEN
-    adopted = backend.adopt_ticket(store, "1", "Done", "WORKPULL_NO_LANE")
+    adopted = backend.adopt_ticket(store, "1", "Done", "WORKPULL_NO_LANE", AT)
     issue = store.get_issue("1")
     # THEN
     assert adopted == "1"
@@ -665,7 +707,10 @@ def test_adopt_closed_issue_with_terminal_label_enters_terminal_state() -> None:
     assert issue.state == "closed"
     assert issue.state_reason == "completed"
     assert record_of(store, "1") == backend.Record(
-        key="5", finished=False, token_hash=None
+        key="5",
+        finished=False,
+        token_hash=None,
+        history=(entered("Done", "wait"),),
     )
 
 
@@ -713,7 +758,7 @@ def test_adopt_closed_issue_refusals_write_nothing(
     )
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.adopt_ticket(store, "1", case.to_state, "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, "1", case.to_state, "WORKPULL_NO_LANE", AT)
     issue = store.get_issue("1")
     assert issue is not None
     assert issue.labels == case.labels
@@ -724,7 +769,7 @@ def test_adopt_closed_issue_refusals_write_nothing(
 def test_adopt_closed_already_adopted_issue_fails() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     adopted = store.get_issue("1")
     assert adopted is not None
     store.update_issue(
@@ -738,7 +783,7 @@ def test_adopt_closed_already_adopted_issue_fails() -> None:
     )
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.adopt_ticket(store, "1", "Done", "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, "1", "Done", "WORKPULL_NO_LANE", AT)
     assert record_of(store, "1").key == "5"
 
 
@@ -757,7 +802,7 @@ def test_adopt_in_progress_into_terminal_state_closes_issue_as_completed() -> No
         ],
     )
     # WHEN
-    adopted = backend.adopt_ticket(store, "1", "Done", "WORKPULL_NO_LANE")
+    adopted = backend.adopt_ticket(store, "1", "Done", "WORKPULL_NO_LANE", AT)
     issue = store.get_issue("1")
     # THEN
     assert adopted == "1"
@@ -766,7 +811,10 @@ def test_adopt_in_progress_into_terminal_state_closes_issue_as_completed() -> No
     assert issue.state_reason == "completed"
     assert backend.get_state(store, "1") == "Done"
     assert record_of(store, "1") == backend.Record(
-        key="5", finished=False, token_hash=None
+        key="5",
+        finished=False,
+        token_hash=None,
+        history=(entered("Done", "wait"),),
     )
 
 
@@ -787,22 +835,25 @@ def test_adopt_in_progress_issue_enters_label_state() -> None:
             ),
         ],
     )
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     # WHEN
-    adopted = backend.adopt_ticket(store, "2", "In Progress", "WORKPULL_NO_LANE")
+    adopted = backend.adopt_ticket(store, "2", "In Progress", "WORKPULL_NO_LANE", AT)
     issue = store.get_issue("2")
     # THEN
     assert adopted == "2"
     assert issue is not None
     assert issue.labels == ("workpull:In Progress",)
     assert record_of(store, "2") == backend.Record(
-        key="75", finished=False, token_hash=None
+        key="75",
+        finished=False,
+        token_hash=None,
+        history=(entered("In Progress", "wait"),),
     )
     assert backend.get_state(store, "2") == "In Progress"
     assert backend.count_state(store, "In Progress") == backend.StateCount(
         count=1, lanes=()
     )
-    claim = backend.claim_ticket(store, "In Progress")
+    claim = backend.claim_ticket(store, "In Progress", AT)
     assert claim.ticket == "2"
 
 
@@ -821,14 +872,17 @@ def test_adopt_first_state_label_only_issue_adds_record_only() -> None:
         ],
     )
     # WHEN
-    adopted = backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    adopted = backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     issue = store.get_issue("1")
     # THEN
     assert adopted == "1"
     assert issue is not None
     assert issue.labels == ("workpull:Backlog",)
     assert record_of(store, "1") == backend.Record(
-        key="5", finished=False, token_hash=None
+        key="5",
+        finished=False,
+        token_hash=None,
+        history=(entered("Backlog", "wait"),),
     )
 
 
@@ -881,7 +935,7 @@ def test_adopt_in_progress_failures_change_nothing(
     )
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.adopt_ticket(store, "1", case.to_state, "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, "1", case.to_state, "WORKPULL_NO_LANE", AT)
     issue = store.get_issue("1")
     assert issue is not None
     assert issue.labels == case.labels
@@ -892,10 +946,10 @@ def test_adopt_in_progress_failures_change_nothing(
 def test_adopt_already_adopted_issue_with_to_state_fails() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.adopt_ticket(store, "1", "Backlog", "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, "1", "Backlog", "WORKPULL_NO_LANE", AT)
     assert record_of(store, "1").key == "5"
 
 
@@ -937,13 +991,13 @@ def test_claim_and_list_done_skip_label_only_issue() -> None:
             ),
         ],
     )
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", claim.token)
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", claim.token, AT)
     # WHEN / THEN
     assert backend.list_done(store, "In Progress") == ("1",)
     with pytest.raises(backend.AdapterFailure):
-        backend.claim_ticket(store, "In Progress")
+        backend.claim_ticket(store, "In Progress", AT)
 
 
 def test_adopt_in_progress_rebalances_keys_that_grow_too_long() -> None:
@@ -971,16 +1025,16 @@ def test_adopt_in_progress_rebalances_keys_that_grow_too_long() -> None:
             )
         ],
     )
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE")
-    first_claim = backend.claim_ticket(store, "Backlog")
-    second_claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "2", second_claim.token)
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE", AT)
+    first_claim = backend.claim_ticket(store, "Backlog", AT)
+    second_claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "2", second_claim.token, AT)
     first_hash = hashlib.sha256(first_claim.token.encode()).hexdigest()
     for number in numbers[2:]:
-        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE", AT)
     # WHEN
-    backend.adopt_ticket(store, "25", "In Progress", "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "25", "In Progress", "WORKPULL_NO_LANE", AT)
     keys = [record_of(store, number).key for number in numbers + ["25"]]
     first_issue = store.get_issue("1")
     second_issue = store.get_issue("2")
@@ -997,27 +1051,27 @@ def test_adopt_in_progress_rebalances_keys_that_grow_too_long() -> None:
     assert second_issue is not None
     assert second_issue.labels == ("workpull:Backlog",)
     assert backend.list_done(store, "In Progress") == ("2",)
-    assert backend.stop_ticket(store, "1", first_claim.token) == "1"
+    assert backend.stop_ticket(store, "1", first_claim.token, AT) == "1"
     assert issue is not None
     assert issue.labels == ("workpull:In Progress",)
-    claim = backend.claim_ticket(store, "In Progress")
+    claim = backend.claim_ticket(store, "In Progress", AT)
     assert claim.ticket == "25"
 
 
 def test_discard_then_adopt_reuses_key_value_but_keeps_claim_order() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE")
-    first_claim = backend.claim_ticket(store, "Backlog")
-    second_claim = backend.claim_ticket(store, "Backlog")
-    backend.discard_ticket(store, "2", second_claim.token)
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE", AT)
+    first_claim = backend.claim_ticket(store, "Backlog", AT)
+    second_claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.discard_ticket(store, "2", second_claim.token, AT)
     # WHEN
-    backend.adopt_ticket(store, "3", None, "WORKPULL_NO_LANE")
-    backend.stop_ticket(store, "1", first_claim.token)
+    backend.adopt_ticket(store, "3", None, "WORKPULL_NO_LANE", AT)
+    backend.stop_ticket(store, "1", first_claim.token, AT)
     claimed = [
-        backend.claim_ticket(store, "Backlog").ticket,
-        backend.claim_ticket(store, "Backlog").ticket,
+        backend.claim_ticket(store, "Backlog", AT).ticket,
+        backend.claim_ticket(store, "Backlog", AT).ticket,
     ]
     # THEN
     assert record_of(store, "3").key == "75"
@@ -1027,10 +1081,10 @@ def test_discard_then_adopt_reuses_key_value_but_keeps_claim_order() -> None:
 def test_claim_picks_highest_priority_and_stores_only_token_hash() -> None:
     # GIVEN
     store = make_store(["1", "2"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE", AT)
     # WHEN
-    claim = backend.claim_ticket(store, "Backlog")
+    claim = backend.claim_ticket(store, "Backlog", AT)
     issue = store.get_issue("1")
     # THEN
     assert claim.ticket == "1"
@@ -1038,7 +1092,13 @@ def test_claim_picks_highest_priority_and_stores_only_token_hash() -> None:
     assert issue is not None
     expected_hash = hashlib.sha256(claim.token.encode()).hexdigest()
     assert record_of(store, "1") == backend.Record(
-        key="5", finished=False, token_hash=expected_hash
+        key="5",
+        finished=False,
+        token_hash=expected_hash,
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+        ),
     )
     assert claim.token not in issue.body
     assert record_of(store, "2").token_hash is None
@@ -1048,13 +1108,13 @@ def test_claim_includes_done_tickets_in_priority_order() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])
     for number in ("1", "2", "3"):
-        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
-    first = backend.claim_ticket(store, "Backlog")
-    second = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "2", second.token)
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE", AT)
+    first = backend.claim_ticket(store, "Backlog", AT)
+    second = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "2", second.token, AT)
     # WHEN
-    third = backend.claim_ticket(store, "Backlog")
-    fourth = backend.claim_ticket(store, "Backlog")
+    third = backend.claim_ticket(store, "Backlog", AT)
+    fourth = backend.claim_ticket(store, "Backlog", AT)
     # THEN
     assert first.ticket == "1"
     assert second.ticket == "2"
@@ -1067,21 +1127,21 @@ def test_claim_includes_done_tickets_in_priority_order() -> None:
 def test_claim_with_no_available_ticket_fails() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    backend.claim_ticket(store, "Backlog", AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.claim_ticket(store, "Backlog")
+        backend.claim_ticket(store, "Backlog", AT)
 
 
 def test_stop_with_wrong_token_fails_and_keeps_claim() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.stop_ticket(store, "1", "wrong-token")
+        backend.stop_ticket(store, "1", "wrong-token", AT)
     assert (
         record_of(store, "1").token_hash
         == hashlib.sha256(claim.token.encode()).hexdigest()
@@ -1091,49 +1151,67 @@ def test_stop_with_wrong_token_fails_and_keeps_claim() -> None:
 def test_stop_clears_only_the_claim() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
     # WHEN
-    released = backend.stop_ticket(store, "1", claim.token)
+    released = backend.stop_ticket(store, "1", claim.token, AT)
     issue = store.get_issue("1")
     # THEN
     assert released == "1"
     assert record_of(store, "1") == backend.Record(
-        key="5", finished=False, token_hash=None
+        key="5",
+        finished=False,
+        token_hash=None,
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+            entered("Backlog", "wait"),
+        ),
     )
     assert issue is not None
     assert issue.labels == ("workpull:Backlog",)
-    reclaimed = backend.claim_ticket(store, "Backlog")
+    reclaimed = backend.claim_ticket(store, "Backlog", AT)
     assert reclaimed.ticket == "1"
 
 
 def test_finish_with_wrong_token_fails_and_changes_nothing() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.finish_ticket(store, "1", "wrong-token")
+        backend.finish_ticket(store, "1", "wrong-token", AT)
     assert record_of(store, "1") == backend.Record(
         key="5",
         finished=False,
         token_hash=hashlib.sha256(claim.token.encode()).hexdigest(),
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+        ),
     )
 
 
 def test_finish_marks_finished_and_ends_claim() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
     # WHEN
-    moved = backend.finish_ticket(store, "1", claim.token)
+    moved = backend.finish_ticket(store, "1", claim.token, AT)
     issue = store.get_issue("1")
     # THEN
     assert moved == "1"
     assert record_of(store, "1") == backend.Record(
-        key="5", finished=True, token_hash=None
+        key="5",
+        finished=True,
+        token_hash=None,
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+            entered("Backlog", "done"),
+        ),
     )
     assert issue is not None
     assert issue.labels == ("workpull:Backlog",)
@@ -1151,52 +1229,68 @@ def test_finish_marks_finished_and_ends_claim() -> None:
 def test_finish_on_finished_ticket_fails() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", claim.token)
-    done_claim = backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", claim.token, AT)
+    done_claim = backend.claim_ticket(store, "Backlog", AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.finish_ticket(store, "1", done_claim.token)
+        backend.finish_ticket(store, "1", done_claim.token, AT)
     assert record_of(store, "1") == backend.Record(
         key="5",
         finished=True,
         token_hash=hashlib.sha256(done_claim.token.encode()).hexdigest(),
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+            entered("Backlog", "done"),
+        ),
     )
 
 
 def test_stop_on_finished_ticket_fails() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", claim.token)
-    done_claim = backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", claim.token, AT)
+    done_claim = backend.claim_ticket(store, "Backlog", AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.stop_ticket(store, "1", done_claim.token)
+        backend.stop_ticket(store, "1", done_claim.token, AT)
     assert record_of(store, "1") == backend.Record(
         key="5",
         finished=True,
         token_hash=hashlib.sha256(done_claim.token.encode()).hexdigest(),
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+            entered("Backlog", "done"),
+        ),
     )
 
 
 def test_continue_returns_finished_ticket_to_work_keeping_claim() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", claim.token)
-    done_claim = backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", claim.token, AT)
+    done_claim = backend.claim_ticket(store, "Backlog", AT)
     # WHEN
-    continued = backend.continue_ticket(store, "1", done_claim.token)
+    continued = backend.continue_ticket(store, "1", done_claim.token, AT)
     # THEN
     assert continued == "1"
     assert record_of(store, "1") == backend.Record(
         key="5",
         finished=False,
         token_hash=hashlib.sha256(done_claim.token.encode()).hexdigest(),
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+            entered("Backlog", "done"),
+            entered("Backlog", "in_work"),
+        ),
     )
     assert backend.list_done(store, "In Progress") == ()
 
@@ -1204,50 +1298,67 @@ def test_continue_returns_finished_ticket_to_work_keeping_claim() -> None:
 def test_continue_on_unfinished_ticket_fails() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.continue_ticket(store, "1", claim.token)
+        backend.continue_ticket(store, "1", claim.token, AT)
     assert record_of(store, "1") == backend.Record(
         key="5",
         finished=False,
         token_hash=hashlib.sha256(claim.token.encode()).hexdigest(),
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+        ),
     )
 
 
 def test_continue_with_wrong_token_fails_and_changes_nothing() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", claim.token)
-    done_claim = backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", claim.token, AT)
+    done_claim = backend.claim_ticket(store, "Backlog", AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.continue_ticket(store, "1", "wrong-token")
+        backend.continue_ticket(store, "1", "wrong-token", AT)
     assert record_of(store, "1") == backend.Record(
         key="5",
         finished=True,
         token_hash=hashlib.sha256(done_claim.token.encode()).hexdigest(),
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+            entered("Backlog", "done"),
+        ),
     )
 
 
 def test_system_move_swaps_label_and_clears_finished() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", claim.token)
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", claim.token, AT)
     # WHEN
-    moved = backend.system_move(store, "1", "In Progress")
+    moved = backend.system_move(store, "1", "In Progress", AT)
     issue = store.get_issue("1")
     # THEN
     assert moved == "1"
     assert issue is not None
     assert issue.labels == ("workpull:In Progress",)
     assert record_of(store, "1") == backend.Record(
-        key="5", finished=False, token_hash=None
+        key="5",
+        finished=False,
+        token_hash=None,
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+            entered("Backlog", "done"),
+            entered("In Progress", "wait"),
+        ),
     )
     assert backend.get_state(store, "1") == "In Progress"
     assert backend.count_state(store, "In Progress") == backend.StateCount(
@@ -1258,14 +1369,14 @@ def test_system_move_swaps_label_and_clears_finished() -> None:
 def test_system_move_into_terminal_state_closes_issue_as_completed() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    first_claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", first_claim.token)
-    backend.system_move(store, "1", "In Progress")
-    second_claim = backend.claim_ticket(store, "In Progress")
-    backend.finish_ticket(store, "1", second_claim.token)
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    first_claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", first_claim.token, AT)
+    backend.system_move(store, "1", "In Progress", AT)
+    second_claim = backend.claim_ticket(store, "In Progress", AT)
+    backend.finish_ticket(store, "1", second_claim.token, AT)
     # WHEN
-    moved = backend.system_move(store, "1", "Done")
+    moved = backend.system_move(store, "1", "Done", AT)
     issue = store.get_issue("1")
     # THEN
     assert moved == "1"
@@ -1274,7 +1385,18 @@ def test_system_move_into_terminal_state_closes_issue_as_completed() -> None:
     assert issue.state == "closed"
     assert issue.state_reason == "completed"
     assert record_of(store, "1") == backend.Record(
-        key="5", finished=False, token_hash=None
+        key="5",
+        finished=False,
+        token_hash=None,
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+            entered("Backlog", "done"),
+            entered("In Progress", "wait"),
+            entered("In Progress", "in_work"),
+            entered("In Progress", "done"),
+            entered("Done", "wait"),
+        ),
     )
     assert backend.get_state(store, "1") == "Done"
     assert backend.count_state(store, "Done") == backend.StateCount(count=0, lanes=())
@@ -1286,11 +1408,11 @@ def test_system_move_into_terminal_state_closes_issue_as_completed() -> None:
 def test_system_move_into_non_terminal_state_keeps_issue_open() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", claim.token)
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", claim.token, AT)
     # WHEN
-    moved = backend.system_move(store, "1", "In Progress")
+    moved = backend.system_move(store, "1", "In Progress", AT)
     issue = store.get_issue("1")
     # THEN
     assert moved == "1"
@@ -1318,11 +1440,11 @@ def make_project_store(numbers: list[str]) -> FakeGithubStore:
 def test_system_move_into_in_progress_sets_project_status() -> None:
     # GIVEN
     store = make_project_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", claim.token)
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", claim.token, AT)
     # WHEN
-    moved = backend.system_move(store, "1", "In Progress")
+    moved = backend.system_move(store, "1", "In Progress", AT)
     # THEN
     assert moved == "1"
     assert store.project_statuses == {"1": "In Progress"}
@@ -1332,11 +1454,11 @@ def test_system_move_into_in_progress_sets_project_status() -> None:
 def test_system_move_into_in_progress_without_project_config_sets_no_status() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", claim.token)
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", claim.token, AT)
     # WHEN
-    moved = backend.system_move(store, "1", "In Progress")
+    moved = backend.system_move(store, "1", "In Progress", AT)
     # THEN
     assert moved == "1"
     assert store.project_statuses == {}
@@ -1345,14 +1467,14 @@ def test_system_move_into_in_progress_without_project_config_sets_no_status() ->
 def test_system_move_into_terminal_state_sets_no_project_status() -> None:
     # GIVEN
     store = make_project_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    first_claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", first_claim.token)
-    backend.system_move(store, "1", "In Progress")
-    second_claim = backend.claim_ticket(store, "In Progress")
-    backend.finish_ticket(store, "1", second_claim.token)
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    first_claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", first_claim.token, AT)
+    backend.system_move(store, "1", "In Progress", AT)
+    second_claim = backend.claim_ticket(store, "In Progress", AT)
+    backend.finish_ticket(store, "1", second_claim.token, AT)
     # WHEN
-    moved = backend.system_move(store, "1", "Done")
+    moved = backend.system_move(store, "1", "Done", AT)
     issue = store.get_issue("1")
     # THEN
     assert moved == "1"
@@ -1376,7 +1498,7 @@ def test_adopt_in_progress_into_in_progress_sets_project_status() -> None:
         ],
     )
     # WHEN
-    adopted = backend.adopt_ticket(store, "1", "In Progress", "WORKPULL_NO_LANE")
+    adopted = backend.adopt_ticket(store, "1", "In Progress", "WORKPULL_NO_LANE", AT)
     # THEN
     assert adopted == "1"
     assert store.project_statuses == {"1": "In Progress"}
@@ -1396,17 +1518,24 @@ def test_system_move_into_in_progress_with_malformed_project_config_fails() -> N
             )
         ],
     )
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", claim.token)
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", claim.token, AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.system_move(store, "1", "In Progress")
+        backend.system_move(store, "1", "In Progress", AT)
     issue = store.get_issue("1")
     assert issue is not None
     assert issue.labels == ("workpull:Backlog",)
     assert record_of(store, "1") == backend.Record(
-        key="5", finished=True, token_hash=None
+        key="5",
+        finished=True,
+        token_hash=None,
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+            entered("Backlog", "done"),
+        ),
     )
     assert store.project_statuses == {}
 
@@ -1414,39 +1543,46 @@ def test_system_move_into_in_progress_with_malformed_project_config_fails() -> N
 def test_system_move_for_unfinished_ticket_fails() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.system_move(store, "1", "In Progress")
+        backend.system_move(store, "1", "In Progress", AT)
 
 
 def test_system_move_to_wrong_next_state_fails() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", claim.token)
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", claim.token, AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.system_move(store, "1", "Done")
+        backend.system_move(store, "1", "Done", AT)
     issue = store.get_issue("1")
     assert issue is not None
     assert issue.labels == ("workpull:Backlog",)
     assert record_of(store, "1") == backend.Record(
-        key="5", finished=True, token_hash=None
+        key="5",
+        finished=True,
+        token_hash=None,
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+            entered("Backlog", "done"),
+        ),
     )
 
 
 def test_system_move_of_claimed_done_ticket_fails() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", claim.token)
-    backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", claim.token, AT)
+    backend.claim_ticket(store, "Backlog", AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.system_move(store, "1", "In Progress")
+        backend.system_move(store, "1", "In Progress", AT)
     issue = store.get_issue("1")
     assert issue is not None
     assert issue.labels == ("workpull:Backlog",)
@@ -1455,11 +1591,11 @@ def test_system_move_of_claimed_done_ticket_fails() -> None:
 def test_discard_with_wrong_token_fails_and_changes_nothing() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    backend.claim_ticket(store, "Backlog", AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.discard_ticket(store, "1", "wrong-token")
+        backend.discard_ticket(store, "1", "wrong-token", AT)
     issue = store.get_issue("1")
     assert issue is not None
     assert issue.labels == ("workpull:Backlog",)
@@ -1469,10 +1605,10 @@ def test_discard_with_wrong_token_fails_and_changes_nothing() -> None:
 def test_discard_removes_record_and_label_together() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
     # WHEN
-    discarded = backend.discard_ticket(store, "1", claim.token)
+    discarded = backend.discard_ticket(store, "1", claim.token, AT)
     issue = store.get_issue("1")
     # THEN
     assert discarded == "1"
@@ -1484,16 +1620,16 @@ def test_discard_removes_record_and_label_together() -> None:
     )
     assert backend.get_state(store, "1") == "Done"
     with pytest.raises(backend.AdapterFailure):
-        backend.stop_ticket(store, "1", claim.token)
+        backend.stop_ticket(store, "1", claim.token, AT)
 
 
 def test_discard_closes_issue_as_not_planned() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
     # WHEN
-    discarded = backend.discard_ticket(store, "1", claim.token)
+    discarded = backend.discard_ticket(store, "1", claim.token, AT)
     issue = store.get_issue("1")
     # THEN
     assert discarded == "1"
@@ -1553,10 +1689,10 @@ def test_list_done_returns_priority_order() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])
     for number in ("1", "2", "3"):
-        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
-    claims = [backend.claim_ticket(store, "Backlog") for _ in ("1", "2", "3")]
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE", AT)
+    claims = [backend.claim_ticket(store, "Backlog", AT) for _ in ("1", "2", "3")]
     for claim in claims:
-        backend.finish_ticket(store, claim.ticket, claim.token)
+        backend.finish_ticket(store, claim.ticket, claim.token, AT)
     # WHEN
     done = backend.list_done(store, "In Progress")
     # THEN
@@ -1568,11 +1704,11 @@ def test_list_done_skips_claimed_done_tickets() -> None:
     # GIVEN
     store = make_store(["1", "2"])
     for number in ("1", "2"):
-        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
-    claims = [backend.claim_ticket(store, "Backlog") for _ in ("1", "2")]
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE", AT)
+    claims = [backend.claim_ticket(store, "Backlog", AT) for _ in ("1", "2")]
     for claim in claims:
-        backend.finish_ticket(store, claim.ticket, claim.token)
-    backend.claim_ticket(store, "Backlog")
+        backend.finish_ticket(store, claim.ticket, claim.token, AT)
+    backend.claim_ticket(store, "Backlog", AT)
     # WHEN
     done = backend.list_done(store, "In Progress")
     # THEN
@@ -1583,10 +1719,10 @@ def test_list_state_groups_by_substate() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])
     for number in ("1", "2", "3"):
-        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
-    first = backend.claim_ticket(store, "Backlog")
-    second = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, second.ticket, second.token)
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE", AT)
+    first = backend.claim_ticket(store, "Backlog", AT)
+    second = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, second.ticket, second.token, AT)
     # WHEN
     listed = backend.list_state(store, "Backlog")
     # THEN
@@ -1602,10 +1738,10 @@ def test_list_state_groups_by_substate() -> None:
 def test_list_state_finished_and_claimed_renders_as_done() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, claim.ticket, claim.token)
-    backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, claim.ticket, claim.token, AT)
+    backend.claim_ticket(store, "Backlog", AT)
     # WHEN
     listed = backend.list_state(store, "Backlog")
     # THEN
@@ -1615,7 +1751,7 @@ def test_list_state_finished_and_claimed_renders_as_done() -> None:
 def test_list_state_returns_empty_for_empty_state() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     # WHEN
     listed = backend.list_state(store, "Done")
     # THEN
@@ -1625,7 +1761,7 @@ def test_list_state_returns_empty_for_empty_state() -> None:
 def test_list_state_skips_unadopted_issues() -> None:
     # GIVEN
     store = make_store(["1", "2"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     # WHEN
     listed = backend.list_state(store, "Backlog")
     # THEN
@@ -1757,10 +1893,10 @@ def test_prioritize_top_moves_ticket_to_the_front() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])
     for number in ("1", "2", "3"):
-        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
-    claims = [backend.claim_ticket(store, "Backlog") for _ in ("1", "2", "3")]
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE", AT)
+    claims = [backend.claim_ticket(store, "Backlog", AT) for _ in ("1", "2", "3")]
     for claim in claims:
-        backend.finish_ticket(store, claim.ticket, claim.token)
+        backend.finish_ticket(store, claim.ticket, claim.token, AT)
     # WHEN
     moved = backend.prioritize_ticket(store, "3", backend.TOP_SENTINEL)
     # THEN
@@ -1773,26 +1909,26 @@ def test_prioritize_after_anchor_uses_midpoint_to_next_ticket() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])
     for number in ("1", "2", "3"):
-        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE", AT)
     # WHEN
     moved = backend.prioritize_ticket(store, "1", "2")
     # THEN
     assert moved == "1"
     assert record_of(store, "1").key == "8125"
-    claim = backend.claim_ticket(store, "Backlog")
+    claim = backend.claim_ticket(store, "Backlog", AT)
     assert claim.ticket == "2"
 
 
 def test_prioritize_after_last_ticket_goes_last() -> None:
     # GIVEN
     store = make_store(["1", "2"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE", AT)
     # WHEN
     backend.prioritize_ticket(store, "1", "2")
     # THEN
     assert record_of(store, "1").key == "875"
-    claim = backend.claim_ticket(store, "Backlog")
+    claim = backend.claim_ticket(store, "Backlog", AT)
     assert claim.ticket == "2"
 
 
@@ -1800,7 +1936,7 @@ def test_prioritize_after_anchor_does_not_reuse_a_closed_ticket_key() -> None:
     # GIVEN
     store = make_store(["1", "2", "3", "4"])
     for number in ("1", "2", "3"):
-        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE", AT)
     closed = store.get_issue("4")
     assert closed is not None
     store.update_issue(
@@ -1834,10 +1970,10 @@ def test_prioritize_preserves_claims_and_finished_states() -> None:
     # GIVEN
     store = make_store(["1", "2", "3"])
     for number in ("1", "2", "3"):
-        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE")
-    first_claim = backend.claim_ticket(store, "Backlog")
-    second_claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", first_claim.token)
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE", AT)
+    first_claim = backend.claim_ticket(store, "Backlog", AT)
+    second_claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", first_claim.token, AT)
     second_hash = hashlib.sha256(second_claim.token.encode()).hexdigest()
     # WHEN
     backend.prioritize_ticket(store, "3", "1")
@@ -1851,7 +1987,7 @@ def test_prioritize_preserves_claims_and_finished_states() -> None:
     assert record_of(store, "3").finished is False
     assert record_of(store, "3").token_hash is None
     assert backend.list_done(store, "In Progress") == ("1",)
-    assert backend.stop_ticket(store, "2", second_claim.token) == "2"
+    assert backend.stop_ticket(store, "2", second_claim.token, AT) == "2"
 
 
 class PrioritizeFailureCase(NamedTuple):
@@ -1877,7 +2013,7 @@ def _prioritize_failure_case_id(case: PrioritizeFailureCase) -> str:
 def test_prioritize_failures_change_nothing(case: PrioritizeFailureCase) -> None:
     # GIVEN
     store = make_store(["1", "2"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
         backend.prioritize_ticket(store, case.ticket, case.after)
@@ -1887,15 +2023,15 @@ def test_prioritize_failures_change_nothing(case: PrioritizeFailureCase) -> None
 def test_prioritize_rebalances_keys_that_grow_too_long() -> None:
     # GIVEN
     store = make_store(["1", "2"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE", AT)
     # WHEN
     last_moved = ""
     for index in range(200):
         last_moved = "1" if index % 2 == 0 else "2"
         backend.prioritize_ticket(store, last_moved, backend.TOP_SENTINEL)
     keys = [record_of(store, number).key for number in ("1", "2")]
-    claim = backend.claim_ticket(store, "Backlog")
+    claim = backend.claim_ticket(store, "Backlog", AT)
     # THEN
     assert max(len(key) for key in keys) <= 24
     assert len(set(keys)) == 2
@@ -1959,11 +2095,11 @@ def test_prioritize_rebalance_does_not_reuse_a_closed_ticket_key() -> None:
 def test_prioritize_rebalance_preserves_claims_and_finished_states() -> None:
     # GIVEN
     store = make_store(["1", "2"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE")
-    first_claim = backend.claim_ticket(store, "Backlog")
-    second_claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "2", second_claim.token)
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE", AT)
+    first_claim = backend.claim_ticket(store, "Backlog", AT)
+    second_claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "2", second_claim.token, AT)
     first_hash = hashlib.sha256(first_claim.token.encode()).hexdigest()
     # WHEN
     for index in range(200):
@@ -1984,7 +2120,18 @@ def test_prioritize_rebalance_preserves_claims_and_finished_states() -> None:
     assert second_issue is not None
     assert second_issue.labels == ("workpull:Backlog",)
     assert backend.list_done(store, "In Progress") == ("2",)
-    assert backend.stop_ticket(store, "1", first_claim.token) == "1"
+    # The rebalance rewrites keys, never history: both
+    # tickets' intervals survive it unchanged.
+    assert backend.get_times(store, "1") == (
+        backend.Interval("Backlog", "wait", AT, AT),
+        backend.Interval("Backlog", "in_work", AT, None),
+    )
+    assert backend.get_times(store, "2") == (
+        backend.Interval("Backlog", "wait", AT, AT),
+        backend.Interval("Backlog", "in_work", AT, AT),
+        backend.Interval("Backlog", "done", AT, None),
+    )
+    assert backend.stop_ticket(store, "1", first_claim.token, AT) == "1"
 
 
 def test_adopt_preserves_the_rest_of_the_body() -> None:
@@ -2002,7 +2149,7 @@ def test_adopt_preserves_the_rest_of_the_body() -> None:
         ],
     )
     # WHEN
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     issue = store.get_issue("1")
     # THEN
     assert issue is not None
@@ -2374,7 +2521,7 @@ def test_http_closed_adopted_issue_drops_out_of_list_operations() -> None:
     )
     assert backend.list_done(store, "Backlog") == ()
     with pytest.raises(backend.AdapterFailure):
-        backend.claim_ticket(store, "Backlog")
+        backend.claim_ticket(store, "Backlog", AT)
 
 
 def make_project_handler(
@@ -2638,12 +2785,14 @@ def test_run_hooks_against_file_store(
         adopt_env = dict(base_env)
         adopt_env["WORKPULL_TICKET"] = "1"
         adopt_env["WORKPULL_LANE"] = "WORKPULL_NO_LANE"
+        adopt_env["WORKPULL_TIMESTAMP"] = AT
         adopt = backend.run_adopt(adopt_env)
         count_env = dict(base_env)
         count_env["WORKPULL_STATE"] = "Backlog"
         count = backend.run_count(count_env)
         claim_env = dict(base_env)
         claim_env["WORKPULL_STATE"] = "Backlog"
+        claim_env["WORKPULL_TIMESTAMP"] = AT
         claim_code, claim_output = backend.run_claim_ticket(claim_env)
         claim = tomllib.loads(claim_output)
         state_env = dict(base_env)
@@ -2685,6 +2834,7 @@ def test_run_adopt_in_progress_uses_to_state_context(
         without_to_state = dict(base_env)
         without_to_state["WORKPULL_TICKET"] = "1"
         without_to_state["WORKPULL_LANE"] = "WORKPULL_NO_LANE"
+        without_to_state["WORKPULL_TIMESTAMP"] = AT
         with_to_state = dict(without_to_state)
         with_to_state["WORKPULL_TO_STATE"] = "In Progress"
         # WHEN
@@ -2727,6 +2877,7 @@ def test_hook_script_adopt_via_subprocess(
         env["WORKPULL_GITHUB_STATE_FILE"] = "github_state.json"
         env["WORKPULL_TICKET"] = "1"
         env["WORKPULL_LANE"] = "WORKPULL_NO_LANE"
+        env["WORKPULL_TIMESTAMP"] = AT
         # WHEN
         first = subprocess.run(
             [sys.executable, str(ADAPTER_DIR / "adopt.py")],
@@ -2931,7 +3082,7 @@ def test_count_groups_by_lane_with_default_for_unlabeled() -> None:
 def test_count_lane_free_config_has_no_breakdown() -> None:
     # GIVEN
     store = make_store(["1"])
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     # WHEN / THEN
     assert backend.count_state(store, "Backlog") == backend.StateCount(
         count=1, lanes=()
@@ -3012,7 +3163,7 @@ def test_claim_picks_expedite_ticket_before_higher_priority_ordinary() -> None:
         ],
     )
     # WHEN
-    claim = backend.claim_ticket(store, "Backlog")
+    claim = backend.claim_ticket(store, "Backlog", AT)
     # THEN
     assert claim.ticket == "2"
     assert record_of(store, "2").token_hash is not None
@@ -3034,9 +3185,9 @@ def test_claim_orders_by_priority_within_expedite_then_ordinary() -> None:
         ],
     )
     # WHEN / THEN
-    assert backend.claim_ticket(store, "Backlog").ticket == "3"
-    assert backend.claim_ticket(store, "Backlog").ticket == "2"
-    assert backend.claim_ticket(store, "Backlog").ticket == "1"
+    assert backend.claim_ticket(store, "Backlog", AT).ticket == "3"
+    assert backend.claim_ticket(store, "Backlog", AT).ticket == "2"
+    assert backend.claim_ticket(store, "Backlog", AT).ticket == "1"
 
 
 def test_list_done_orders_expedite_first() -> None:
@@ -3126,12 +3277,12 @@ def test_malformed_expedite_lane_config_fails() -> None:
     with pytest.raises(backend.AdapterFailure):
         backend.count_state(store, "Backlog")
     with pytest.raises(backend.AdapterFailure):
-        backend.claim_ticket(store, "Backlog")
+        backend.claim_ticket(store, "Backlog", AT)
     with pytest.raises(backend.AdapterFailure):
         backend.list_done(store, "Backlog")
     # Adopt does not read expedite_lane, so the same
     # malformed config does not block it.
-    adopted = backend.adopt_ticket(store, "2", None, "Bug")
+    adopted = backend.adopt_ticket(store, "2", None, "Bug", AT)
     issue = store.get_issue("2")
     assert adopted == "2"
     assert issue is not None
@@ -3142,7 +3293,7 @@ def test_adopt_applies_named_lane_label_when_unlabeled() -> None:
     # GIVEN
     store = make_lane_store(["1"], CONFIG_LANES)
     # WHEN
-    adopted = backend.adopt_ticket(store, "1", None, "Bug")
+    adopted = backend.adopt_ticket(store, "1", None, "Bug", AT)
     issue = store.get_issue("1")
     # THEN
     assert adopted == "1"
@@ -3166,7 +3317,7 @@ def test_adopt_keeps_existing_lane_label() -> None:
         ],
     )
     # WHEN
-    backend.adopt_ticket(store, "1", None, "Bug")
+    backend.adopt_ticket(store, "1", None, "Bug", AT)
     issue = store.get_issue("1")
     # THEN
     assert issue is not None
@@ -3178,7 +3329,7 @@ def test_adopt_without_default_lane_applies_named_lane_label() -> None:
     # GIVEN
     store = make_lane_store(["1"], config=CONFIG_LANES_NO_DEFAULT)
     # WHEN
-    backend.adopt_ticket(store, "1", None, "Bug")
+    backend.adopt_ticket(store, "1", None, "Bug", AT)
     issue = store.get_issue("1")
     # THEN
     assert issue is not None
@@ -3201,7 +3352,7 @@ def test_adopt_in_progress_applies_named_lane_label() -> None:
         ],
     )
     # WHEN
-    backend.adopt_ticket(store, "1", "In Progress", "Bug")
+    backend.adopt_ticket(store, "1", "In Progress", "Bug", AT)
     issue = store.get_issue("1")
     # THEN
     assert issue is not None
@@ -3271,7 +3422,7 @@ def test_adopt_lane_refusals_write_nothing(case: AdoptLaneRefusalCase) -> None:
     )
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
-        backend.adopt_ticket(store, "1", None, case.lane)
+        backend.adopt_ticket(store, "1", None, case.lane, AT)
     issue = store.get_issue("1")
     assert issue is not None
     assert issue.labels == case.labels
@@ -3282,10 +3433,10 @@ def test_adopt_lane_refusals_write_nothing(case: AdoptLaneRefusalCase) -> None:
 def test_discard_removes_lane_label_with_state_label() -> None:
     # GIVEN
     store = make_lane_store(["1"], CONFIG_LANES)
-    backend.adopt_ticket(store, "1", None, "Feature")
-    claim = backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "Feature", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
     # WHEN
-    discarded = backend.discard_ticket(store, "1", claim.token)
+    discarded = backend.discard_ticket(store, "1", claim.token, AT)
     issue = store.get_issue("1")
     # THEN
     assert discarded == "1"
@@ -3297,8 +3448,8 @@ def test_discard_removes_lane_label_with_state_label() -> None:
 def test_set_lane_swaps_lane_labels_and_keeps_claim() -> None:
     # GIVEN
     store = make_lane_store(["1"], CONFIG_LANES)
-    backend.adopt_ticket(store, "1", None, "Feature")
-    claim = backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "Feature", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
     # WHEN
     moved = backend.set_lane(store, "1", "Bug", claim.token)
     issue = store.get_issue("1")
@@ -3307,14 +3458,20 @@ def test_set_lane_swaps_lane_labels_and_keeps_claim() -> None:
     assert issue is not None
     assert issue.labels == ("workpull:Backlog", "workpull-lane:Bug")
     assert backend.get_lane(store, "1") == "Bug"
-    assert backend.stop_ticket(store, "1", claim.token) == "1"
+    # Set-lane changes neither state nor sub-state, so
+    # the history is carried unchanged.
+    assert backend.get_times(store, "1") == (
+        backend.Interval("Backlog", "wait", AT, AT),
+        backend.Interval("Backlog", "in_work", AT, None),
+    )
+    assert backend.stop_ticket(store, "1", claim.token, AT) == "1"
 
 
 def test_set_lane_wrong_token_fails_and_changes_nothing() -> None:
     # GIVEN
     store = make_lane_store(["1"], CONFIG_LANES)
-    backend.adopt_ticket(store, "1", None, "Feature")
-    backend.claim_ticket(store, "Backlog")
+    backend.adopt_ticket(store, "1", None, "Feature", AT)
+    backend.claim_ticket(store, "Backlog", AT)
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure):
         backend.set_lane(store, "1", "Bug", "wrong-token")
@@ -3334,11 +3491,11 @@ def test_set_lane_unadopted_fails() -> None:
 def test_system_move_keeps_lane_label() -> None:
     # GIVEN
     store = make_lane_store(["1"], CONFIG_LANES)
-    backend.adopt_ticket(store, "1", None, "Feature")
-    claim = backend.claim_ticket(store, "Backlog")
-    backend.finish_ticket(store, "1", claim.token)
+    backend.adopt_ticket(store, "1", None, "Feature", AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", claim.token, AT)
     # WHEN
-    backend.system_move(store, "1", "In Progress")
+    backend.system_move(store, "1", "In Progress", AT)
     issue = store.get_issue("1")
     # THEN
     assert issue is not None
@@ -3391,7 +3548,7 @@ def test_malformed_lane_config_fails(case: MalformedLaneConfigCase) -> None:
     with pytest.raises(backend.AdapterFailure):
         backend.count_state(store, "Backlog")
     with pytest.raises(backend.AdapterFailure):
-        backend.adopt_ticket(store, "2", None, "Bug")
+        backend.adopt_ticket(store, "2", None, "Bug", AT)
 
 
 def write_lane_file_store(numbers: list[str]) -> None:
@@ -3418,6 +3575,7 @@ def test_run_lane_hooks_against_file_store(
         adopt_env = dict(base_env)
         adopt_env["WORKPULL_TICKET"] = "1"
         adopt_env["WORKPULL_LANE"] = "Feature"
+        adopt_env["WORKPULL_TIMESTAMP"] = AT
         backend.run_adopt(adopt_env)
         lane_env = dict(base_env)
         lane_env["WORKPULL_TICKET"] = "1"
@@ -3425,6 +3583,7 @@ def test_run_lane_hooks_against_file_store(
         count_env["WORKPULL_STATE"] = "Backlog"
         claim_env = dict(base_env)
         claim_env["WORKPULL_STATE"] = "Backlog"
+        claim_env["WORKPULL_TIMESTAMP"] = AT
         _claim_code, claim_output = backend.run_claim_ticket(claim_env)
         token = tomllib.loads(claim_output)["token"]
         set_lane_env = dict(base_env)
@@ -3483,6 +3642,7 @@ def test_hook_scripts_get_lane_and_set_lane_via_subprocess(
         env["WORKPULL_GITHUB_STATE_FILE"] = "github_state.json"
         env["WORKPULL_TICKET"] = "1"
         env["WORKPULL_LANE"] = "Feature"
+        env["WORKPULL_TIMESTAMP"] = AT
         subprocess.run(
             [sys.executable, str(ADAPTER_DIR / "adopt.py")],
             env=env,
@@ -3493,6 +3653,7 @@ def test_hook_scripts_get_lane_and_set_lane_via_subprocess(
             {
                 "WORKPULL_GITHUB_STATE_FILE": "github_state.json",
                 "WORKPULL_STATE": "Backlog",
+                "WORKPULL_TIMESTAMP": AT,
             }
         )
         token = tomllib.loads(claim_output)["token"]
@@ -3663,7 +3824,7 @@ def test_malformed_routes_config_fails(case: RouteMalformedCase) -> None:
     )
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure, match="malformed workpull.toml"):
-        backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
 
 
 def test_adopt_applies_default_route_label() -> None:
@@ -3681,7 +3842,7 @@ def test_adopt_applies_default_route_label() -> None:
         ],
     )
     # WHEN
-    adopted = backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    adopted = backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     issue = store.get_issue("1")
     # THEN
     assert adopted == "1"
@@ -3704,7 +3865,7 @@ def test_adopt_keeps_declared_route_label() -> None:
         ],
     )
     # WHEN
-    adopted = backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+    adopted = backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     issue = store.get_issue("1")
     # THEN
     assert adopted == "1"
@@ -3728,7 +3889,7 @@ def test_adopt_refuses_undeclared_route_label() -> None:
     )
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure, match="route is not declared: nope"):
-        backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
     issue = store.get_issue("1")
     assert issue is not None
     assert issue.body == "Body of 1"
@@ -3753,7 +3914,7 @@ def test_adopt_refuses_route_label_on_routeless_board() -> None:
     with pytest.raises(
         backend.AdapterFailure, match="ticket already carries a route: 1"
     ):
-        backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
 
 
 def test_adopt_in_progress_off_route_refused() -> None:
@@ -3774,7 +3935,7 @@ def test_adopt_in_progress_off_route_refused() -> None:
     with pytest.raises(
         backend.AdapterFailure, match="route does not pass through: Bottleneck"
     ):
-        backend.adopt_ticket(store, "1", "Bottleneck", "WORKPULL_NO_LANE")
+        backend.adopt_ticket(store, "1", "Bottleneck", "WORKPULL_NO_LANE", AT)
 
 
 def test_list_done_offers_candidates_by_route() -> None:
@@ -3837,7 +3998,7 @@ def test_system_move_follows_route() -> None:
         ],
     )
     # WHEN
-    moved = backend.system_move(store, "2", "Review")
+    moved = backend.system_move(store, "2", "Review", AT)
     issue = store.get_issue("2")
     # THEN
     assert moved == "2"
@@ -3863,7 +4024,7 @@ def test_system_move_refuses_off_route_move() -> None:
     with pytest.raises(
         backend.AdapterFailure, match="ticket cannot move to: Bottleneck"
     ):
-        backend.system_move(store, "2", "Bottleneck")
+        backend.system_move(store, "2", "Bottleneck", AT)
 
 
 def test_system_move_refuses_ticket_off_its_route() -> None:
@@ -3882,7 +4043,7 @@ def test_system_move_refuses_ticket_off_its_route() -> None:
     )
     # WHEN / THEN
     with pytest.raises(backend.AdapterFailure, match="ticket cannot move to: Review"):
-        backend.system_move(store, "1", "Review")
+        backend.system_move(store, "1", "Review", AT)
 
 
 def test_system_move_into_last_state_closes_issue() -> None:
@@ -3899,7 +4060,7 @@ def test_system_move_into_last_state_closes_issue() -> None:
         ],
     )
     # WHEN
-    moved = backend.system_move(store, "2", "Done")
+    moved = backend.system_move(store, "2", "Done", AT)
     issue = store.get_issue("2")
     # THEN
     assert moved == "2"
@@ -3923,10 +4084,10 @@ def test_discard_strips_route_label() -> None:
             )
         ],
     )
-    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE")
-    claim = backend.claim_ticket(store, "Options")
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT)
+    claim = backend.claim_ticket(store, "Options", AT)
     # WHEN
-    discarded = backend.discard_ticket(store, "1", claim.token)
+    discarded = backend.discard_ticket(store, "1", claim.token, AT)
     issue = store.get_issue("1")
     # THEN
     assert discarded == "1"
@@ -3966,12 +4127,18 @@ def test_file_store_bottleneck_board_end_to_end(
             return env
 
         def _claim_and_finish(state: str, ticket: str) -> None:
-            code, output = backend.run_claim_ticket(_env(WORKPULL_STATE=state))
+            code, output = backend.run_claim_ticket(
+                _env(WORKPULL_STATE=state, WORKPULL_TIMESTAMP=AT)
+            )
             assert code == 0
             claim = tomllib.loads(output)
             assert claim["ticket"] == ticket
             code, output = backend.run_finish(
-                _env(WORKPULL_TICKET=ticket, WORKPULL_TOKEN=claim["token"])
+                _env(
+                    WORKPULL_TICKET=ticket,
+                    WORKPULL_TOKEN=claim["token"],
+                    WORKPULL_TIMESTAMP=AT,
+                )
             )
             assert (code, output) == (0, f"{ticket}\n")
 
@@ -3982,7 +4149,11 @@ def test_file_store_bottleneck_board_end_to_end(
 
         def _move(ticket: str, to_state: str) -> None:
             code, output = backend.run_system_move(
-                _env(WORKPULL_TICKET=ticket, WORKPULL_TO_STATE=to_state)
+                _env(
+                    WORKPULL_TICKET=ticket,
+                    WORKPULL_TO_STATE=to_state,
+                    WORKPULL_TIMESTAMP=AT,
+                )
             )
             assert (code, output) == (0, f"{ticket}\n")
 
@@ -3994,7 +4165,11 @@ def test_file_store_bottleneck_board_end_to_end(
         # WHEN both tickets are adopted and worked through Options
         for ticket in ("1", "2"):
             code, output = backend.run_adopt(
-                _env(WORKPULL_TICKET=ticket, WORKPULL_LANE="WORKPULL_NO_LANE")
+                _env(
+                    WORKPULL_TICKET=ticket,
+                    WORKPULL_LANE="WORKPULL_NO_LANE",
+                    WORKPULL_TIMESTAMP=AT,
+                )
             )
             assert (code, output) == (0, f"{ticket}\n")
         _claim_and_finish("Options", "1")
@@ -4049,3 +4224,378 @@ def test_file_store_bottleneck_board_end_to_end(
     assert by_number["2"]["state"] == "closed"
     assert by_number["2"]["state_reason"] == "completed"
     assert by_number["2"]["labels"] == ["workpull-route:bypass", "workpull:Done"]
+
+
+# Enter and exit times (design 029): core stamps each
+# mutating hook call with WORKPULL_TIMESTAMP, the adapter
+# records the history in the ticket's record, and
+# get-times answers the intervals derived from it.
+
+AT_ADOPT = "2026-12-09T18:00:00.000000Z"
+AT_CLAIM = "2026-12-09T18:05:00.000000Z"
+AT_FINISH = "2026-12-09T18:20:00.000000Z"
+AT_MOVE = "2026-12-09T18:21:00.000000Z"
+AT_STOP = "2026-12-09T18:10:00.000000Z"
+AT_CONTINUE = "2026-12-09T18:25:00.000000Z"
+
+
+def test_get_times_records_the_whole_lifecycle() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT_ADOPT)
+    claim = backend.claim_ticket(store, "Backlog", AT_CLAIM)
+    backend.finish_ticket(store, "1", claim.token, AT_FINISH)
+    backend.system_move(store, "1", "In Progress", AT_MOVE)
+    # WHEN
+    actual = backend.get_times(store, "1")
+    # THEN
+    assert actual == (
+        backend.Interval("Backlog", "wait", AT_ADOPT, AT_CLAIM),
+        backend.Interval("Backlog", "in_work", AT_CLAIM, AT_FINISH),
+        backend.Interval("Backlog", "done", AT_FINISH, AT_MOVE),
+        backend.Interval("In Progress", "wait", AT_MOVE, None),
+    )
+
+
+def test_get_times_stop_and_reclaim_split_touch_time() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT_ADOPT)
+    claim = backend.claim_ticket(store, "Backlog", AT_CLAIM)
+    backend.stop_ticket(store, "1", claim.token, AT_STOP)
+    backend.claim_ticket(store, "Backlog", AT_FINISH)
+    # WHEN
+    actual = backend.get_times(store, "1")
+    # THEN
+    assert actual == (
+        backend.Interval("Backlog", "wait", AT_ADOPT, AT_CLAIM),
+        backend.Interval("Backlog", "in_work", AT_CLAIM, AT_STOP),
+        backend.Interval("Backlog", "wait", AT_STOP, AT_FINISH),
+        backend.Interval("Backlog", "in_work", AT_FINISH, None),
+    )
+
+
+def test_get_times_claim_on_done_adds_no_interval() -> None:
+    # GIVEN a finished ticket claimed again, then continued
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT_ADOPT)
+    claim = backend.claim_ticket(store, "Backlog", AT_CLAIM)
+    backend.finish_ticket(store, "1", claim.token, AT_FINISH)
+    reclaim = backend.claim_ticket(store, "Backlog", AT_MOVE)
+    backend.continue_ticket(store, "1", reclaim.token, AT_CONTINUE)
+    # WHEN
+    actual = backend.get_times(store, "1")
+    # THEN the claim on the done ticket is a lock, not a
+    # sub-state: done runs until the continue
+    assert actual == (
+        backend.Interval("Backlog", "wait", AT_ADOPT, AT_CLAIM),
+        backend.Interval("Backlog", "in_work", AT_CLAIM, AT_FINISH),
+        backend.Interval("Backlog", "done", AT_FINISH, AT_CONTINUE),
+        backend.Interval("Backlog", "in_work", AT_CONTINUE, None),
+    )
+
+
+def test_get_times_adopt_closed_records_terminal_entry() -> None:
+    # GIVEN
+    store = FakeGithubStore(
+        CONFIG,
+        [
+            backend.Issue(
+                number="1",
+                body="Body of 1",
+                labels=(),
+                state="closed",
+                state_reason="completed",
+            )
+        ],
+    )
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT_ADOPT)
+    # WHEN
+    actual = backend.get_times(store, "1")
+    # THEN
+    assert actual == (backend.Interval("Done", "wait", AT_ADOPT, None),)
+
+
+def test_get_times_discarded_ticket_is_not_provided() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT_ADOPT)
+    claim = backend.claim_ticket(store, "Backlog", AT_CLAIM)
+    backend.discard_ticket(store, "1", claim.token, AT_FINISH)
+    # WHEN / THEN the record is gone with the ticket, so
+    # its times are not provided: the backend's choice
+    with pytest.raises(backend.AdapterFailure):
+        backend.get_times(store, "1")
+
+
+def test_get_times_unadopted_ticket_fails() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.get_times(store, "1")
+
+
+def test_get_times_record_without_history_answers_empty() -> None:
+    # GIVEN a record written before history existed
+    body = (
+        "Body of 1\n\n<!-- workpull:record:start -->\n"
+        '```toml\nkey = "5"\n```\n<!-- workpull:record:end -->\n'
+    )
+    store = FakeGithubStore(
+        CONFIG,
+        [
+            backend.Issue(
+                number="1",
+                body=body,
+                labels=("workpull:Backlog",),
+                state="open",
+                state_reason=None,
+            )
+        ],
+    )
+    # WHEN
+    actual = backend.get_times(store, "1")
+    # THEN history cannot be backfilled
+    assert actual == ()
+    # AND the next transition starts recording
+    backend.claim_ticket(store, "Backlog", AT_CLAIM)
+    assert backend.get_times(store, "1") == (
+        backend.Interval("Backlog", "in_work", AT_CLAIM, None),
+    )
+
+
+def test_prioritize_preserves_history() -> None:
+    # GIVEN
+    store = make_store(["1", "2"])
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT_ADOPT)
+    backend.adopt_ticket(store, "2", None, "WORKPULL_NO_LANE", AT_ADOPT)
+    # WHEN
+    backend.prioritize_ticket(store, "2", "WORKPULL_TOP")
+    # THEN
+    assert backend.get_times(store, "1") == (
+        backend.Interval("Backlog", "wait", AT_ADOPT, None),
+    )
+    assert backend.get_times(store, "2") == (
+        backend.Interval("Backlog", "wait", AT_ADOPT, None),
+    )
+
+
+class MalformedHistoryCase(NamedTuple):
+    case_name: str
+    history_toml: str
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        MalformedHistoryCase("not_a_list", "history = 1\n"),
+        MalformedHistoryCase(
+            "missing_entered",
+            '[[history]]\nstate = "Backlog"\nsubstate = "wait"\n',
+        ),
+        MalformedHistoryCase(
+            "unknown_substate",
+            "[[history]]\n"
+            'state = "Backlog"\n'
+            'substate = "blocked"\n'
+            f'entered = "{AT_ADOPT}"\n',
+        ),
+        MalformedHistoryCase(
+            "entered_not_a_timestamp",
+            "[[history]]\n"
+            'state = "Backlog"\n'
+            'substate = "wait"\n'
+            'entered = "yesterday"\n',
+        ),
+        MalformedHistoryCase(
+            "entered_missing_fraction",
+            "[[history]]\n"
+            'state = "Backlog"\n'
+            'substate = "wait"\n'
+            'entered = "2026-12-09T18:00:00Z"\n',
+        ),
+        MalformedHistoryCase(
+            "entered_one_digit_fraction",
+            "[[history]]\n"
+            'state = "Backlog"\n'
+            'substate = "wait"\n'
+            'entered = "2026-12-09T18:00:00.1Z"\n',
+        ),
+        MalformedHistoryCase(
+            "entered_seven_digit_fraction",
+            "[[history]]\n"
+            'state = "Backlog"\n'
+            'substate = "wait"\n'
+            'entered = "2026-12-09T18:00:00.0000000Z"\n',
+        ),
+        MalformedHistoryCase(
+            "entered_runs_backwards",
+            "[[history]]\n"
+            'state = "Backlog"\n'
+            'substate = "wait"\n'
+            'entered = "2026-12-09T18:05:00.000000Z"\n'
+            "[[history]]\n"
+            'state = "Backlog"\n'
+            'substate = "in_work"\n'
+            'entered = "2026-12-09T18:00:00.000000Z"\n',
+        ),
+    ],
+    ids=lambda case: case.case_name,
+)
+def test_parse_record_rejects_malformed_history(
+    case: MalformedHistoryCase,
+) -> None:
+    # GIVEN
+    body = (
+        "Body of 1\n\n<!-- workpull:record:start -->\n"
+        f'```toml\nkey = "5"\n{case.history_toml}```\n'
+        "<!-- workpull:record:end -->\n"
+    )
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.parse_record(body)
+
+
+def test_finish_without_state_label_fails() -> None:
+    # GIVEN a claimed ticket whose state label was removed
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT_ADOPT)
+    claim = backend.claim_ticket(store, "Backlog", AT_CLAIM)
+    issue = store.get_issue("1")
+    assert issue is not None
+    store.update_issue(
+        backend.Issue(
+            number="1",
+            body=issue.body,
+            labels=(),
+            state=issue.state,
+            state_reason=issue.state_reason,
+        )
+    )
+    # WHEN / THEN the entry cannot be recorded without a state
+    with pytest.raises(backend.AdapterFailure):
+        backend.finish_ticket(store, "1", claim.token, AT_FINISH)
+
+
+def test_run_get_times_prints_toml(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN
+    with isolated_filesystem():
+        Path("github_state.json").write_text(
+            json.dumps(
+                {
+                    "config": CONFIG,
+                    "issues": [
+                        {
+                            "number": "1",
+                            "body": backend.render_body(
+                                "Body of 1",
+                                backend.Record(
+                                    key="5",
+                                    finished=False,
+                                    token_hash=None,
+                                    history=(
+                                        backend.HistoryEntry(
+                                            "Backlog", "wait", AT_ADOPT
+                                        ),
+                                        backend.HistoryEntry(
+                                            "Backlog", "in_work", AT_CLAIM
+                                        ),
+                                    ),
+                                ),
+                            ),
+                            "labels": ["workpull:Backlog"],
+                        }
+                    ],
+                }
+            )
+        )
+        env = {
+            "WORKPULL_GITHUB_STATE_FILE": "github_state.json",
+            "WORKPULL_TICKET": "1",
+        }
+        # WHEN
+        code, output = backend.run_get_times(env)
+        # THEN
+        assert code == 0
+        assert output == (
+            "[[intervals]]\n"
+            'state = "Backlog"\n'
+            'substate = "wait"\n'
+            f'entered = "{AT_ADOPT}"\n'
+            f'exited = "{AT_CLAIM}"\n'
+            "[[intervals]]\n"
+            'state = "Backlog"\n'
+            'substate = "in_work"\n'
+            f'entered = "{AT_CLAIM}"\n'
+        )
+
+
+def test_run_get_times_missing_ticket_returns_failure() -> None:
+    # GIVEN
+    env = {"WORKPULL_GITHUB_STATE_FILE": "github_state.json"}
+    # WHEN
+    code, output = backend.run_get_times(env)
+    # THEN
+    assert (code, output) == (1, "")
+
+
+def test_run_finish_without_timestamp_fails_and_writes_nothing(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN
+    with isolated_filesystem():
+        store = make_store(["1"])
+        backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", AT_ADOPT)
+        claim = backend.claim_ticket(store, "Backlog", AT_CLAIM)
+        issue = store.get_issue("1")
+        assert issue is not None
+        Path("github_state.json").write_text(
+            json.dumps(
+                {
+                    "config": CONFIG,
+                    "issues": [
+                        {
+                            "number": "1",
+                            "body": issue.body,
+                            "labels": list(issue.labels),
+                        }
+                    ],
+                }
+            )
+        )
+        env = {
+            "WORKPULL_GITHUB_STATE_FILE": "github_state.json",
+            "WORKPULL_TICKET": "1",
+            "WORKPULL_TOKEN": claim.token,
+        }
+        # WHEN the stamp core always sends is missing
+        code, output = backend.run_finish(env)
+        # THEN
+        assert (code, output) == (1, "")
+        stored = json.loads(Path("github_state.json").read_text())
+        record = backend.parse_record(stored["issues"][0]["body"])
+        assert record is not None
+        assert record.finished is False
+
+
+def test_run_finish_with_malformed_timestamp_fails(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN
+    with isolated_filesystem():
+        Path("github_state.json").write_text(
+            json.dumps({"config": CONFIG, "issues": []})
+        )
+        env = {
+            "WORKPULL_GITHUB_STATE_FILE": "github_state.json",
+            "WORKPULL_TICKET": "1",
+            "WORKPULL_TOKEN": "token-1",
+            "WORKPULL_TIMESTAMP": "yesterday",
+        }
+        # WHEN
+        code, output = backend.run_finish(env)
+        # THEN
+        assert (code, output) == (1, "")

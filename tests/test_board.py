@@ -104,6 +104,10 @@ def run_board(runner: CliRunner) -> RunBoard:
             if hook == env.get("COUNT_HOOK"):
                 return hook_results["count:" + hook_env["WORKPULL_STATE"]]
             if hook == env.get("LIST_STATE_HOOK"):
+                # List-state is a read hook: its whole
+                # environment is the state, no timestamp
+                # (design 029).
+                assert hook_env == {"WORKPULL_STATE": hook_env["WORKPULL_STATE"]}
                 return hook_results["list:" + hook_env["WORKPULL_STATE"]]
             return HookResult(1, "", "")
 

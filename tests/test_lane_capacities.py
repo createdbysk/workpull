@@ -651,6 +651,10 @@ def run_slice_pull(runner: CliRunner) -> RunSlicePull:
         states = list(tomllib.loads(describe_result.stdout)["states"])
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+            # Core stamps mutating hooks with
+            # WORKPULL_TIMESTAMP (design 029); the
+            # exact stamp is pinned in test_times.py.
+            hook_env.pop("WORKPULL_TIMESTAMP", None)
             called_hooks.append(hook)
             if hook == env.get("DESCRIBE_HOOK"):
                 if hook_env != {}:
@@ -1156,6 +1160,10 @@ def run_slice_adopt(runner: CliRunner) -> RunSliceAdopt:
         captured_env: dict[str, str] = {}
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+            # Core stamps mutating hooks with
+            # WORKPULL_TIMESTAMP (design 029); the
+            # exact stamp is pinned in test_times.py.
+            hook_env.pop("WORKPULL_TIMESTAMP", None)
             called_hooks.append(hook)
             if hook == env.get("GET_STATE_HOOK"):
                 if hook_env != {"WORKPULL_TICKET": ticket}:
