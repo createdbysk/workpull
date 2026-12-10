@@ -103,11 +103,16 @@ tables giving each lane a dedicated slice of every
 working state — the slices in a state summing to
 its limit — plus a `[slack]` table of excess
 capacity on top of each working state's limit that
-any lane past its slice can borrow from;
+any lane past its slice can borrow from, and a
+`[lower_limits]` table naming columns to watch: a
+lower limit is a replenishment signal, never a gate,
+shown by `count` and the board header when a column
+falls below it;
 see `design/023-three-substate-model.md`,
 `design/025-expedite.md`,
-`design/026-backend-decided-routing.md`, and
-`design/027-dedicated-lane-capacity.md`.
+`design/026-backend-decided-routing.md`,
+`design/027-dedicated-lane-capacity.md`, and
+`design/037-lower-limits.md`.
 Declaration is the feature gate: a feature is off
 unless the board declares it, the declaration carries
 its configuration, and a partial or inconsistent

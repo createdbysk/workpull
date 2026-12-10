@@ -634,6 +634,7 @@ _CONFIG_KEYS = {
     "slack",
     "lane_capacities",
     "features",
+    "lower_limits",
     "github_project",
     "routes",
     "default_route",
@@ -711,6 +712,29 @@ def _validate_config(view: dict[str, Any]) -> None:
         if isinstance(project, bool) or not isinstance(project, int) or project <= 0:
             raise AdapterFailure("malformed workpull.toml")
     _validated_routes(view)
+    if "lower_limits" in view:
+        lower_limits = view["lower_limits"]
+        states = view.get("states")
+        wip_limits = view.get("wip_limits")
+        if (
+            not isinstance(lower_limits, dict)
+            or not lower_limits
+            or not isinstance(states, list)
+            or not isinstance(wip_limits, dict)
+            or any(state not in states for state in lower_limits)
+            or any(
+                isinstance(entry, bool)
+                or not isinstance(entry, int)
+                or entry < 0
+                or (
+                    isinstance(wip_limits.get(state), (int, float))
+                    and not isinstance(wip_limits.get(state), bool)
+                    and entry > wip_limits[state]
+                )
+                for state, entry in lower_limits.items()
+            )
+        ):
+            raise AdapterFailure("malformed workpull.toml")
     if "features" in view:
         features = view["features"]
         if (
@@ -1014,6 +1038,7 @@ def _render_describe(view: dict[str, Any]) -> str:
         "slack",
         "lane_capacities",
         "features",
+        "lower_limits",
     }
     # Adapter-private keys never reach core.
     private = {"github_project", "routes", "default_route"}
@@ -1034,6 +1059,14 @@ def _render_describe(view: dict[str, Any]) -> str:
     lines.append("[wip_limits]")
     for state, limit in wip_limits.items():
         lines.append(f"{json.dumps(state)} = {_toml_value(limit)}")
+    if "lower_limits" in view:
+        lower_limits = view["lower_limits"]
+        if not isinstance(lower_limits, dict):
+            raise AdapterFailure("malformed workpull.toml")
+        lines.append("")
+        lines.append("[lower_limits]")
+        for state in sorted(lower_limits):
+            lines.append(f"{json.dumps(state)} = {_toml_value(lower_limits[state])}")
     if "lane_limits" in view:
         lane_limits = view["lane_limits"]
         if not isinstance(lane_limits, dict):
