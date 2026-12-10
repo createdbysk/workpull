@@ -1133,7 +1133,54 @@ DEFAULT_STYLE = """table.board { border-collapse: collapse; }
 table.board th, table.board td { border: 1px solid #888; padding: 4px; vertical-align: top; }
 th.at-limit { background: #f8d7da; }
 .substate-name { font-weight: bold; }
-.substate ul { margin: 0; padding-left: 16px; }"""
+.substate ul { margin: 0; padding-left: 16px; }
+.collapse-toggle { margin-right: 4px; }
+th.collapsed, td.collapsed { width: 1%; }
+td.collapsed .substate { display: none; }"""
+
+# Collapse/expand for infinite-limit columns (design
+# 032). Static text: no hook value is interpolated
+# into the script; it reads the state name from the
+# header cell's data-state attribute and compares
+# dataset values, so no name is ever spliced into a
+# selector or a string literal. The choice persists
+# in localStorage keyed by state name. Without
+# JavaScript every column renders expanded.
+COLLAPSE_SCRIPT = """<script>
+(function () {
+  var buttons = document.querySelectorAll(".collapse-toggle");
+  function setCollapsed(state, collapsed) {
+    document.querySelectorAll("[data-state]").forEach(function (cell) {
+      if (cell.dataset.state === state) {
+        cell.classList.toggle("collapsed", collapsed);
+      }
+    });
+  }
+  buttons.forEach(function (button) {
+    var state = button.closest("th").dataset.state;
+    var key = "workpull-board-collapsed:" + state;
+    function apply(collapsed) {
+      setCollapsed(state, collapsed);
+      button.setAttribute("aria-expanded", String(!collapsed));
+      button.textContent = collapsed ? "+" : "-";
+    }
+    var stored = null;
+    try {
+      stored = window.localStorage.getItem(key);
+    } catch (error) {
+      stored = null;
+    }
+    apply(stored === "collapsed");
+    button.addEventListener("click", function () {
+      var collapsed = button.getAttribute("aria-expanded") === "true";
+      apply(collapsed);
+      try {
+        window.localStorage.setItem(key, collapsed ? "collapsed" : "expanded");
+      } catch (error) {}
+    });
+  });
+})();
+</script>"""
 
 _SUBSTATE_NAMES = {"wait": "wait", "in_work": "in work", "done": "done"}
 _SUBSTATE_CLASSES = {"wait": "wait", "in_work": "in-work", "done": "done"}
@@ -1165,14 +1212,32 @@ def _board_header_row(view: dict[str, Any], counts: dict[str, StateCounts]) -> s
         rendered = "inf" if cap == float("inf") else str(cap)
         at_limit = cap != float("inf") and not counts[state].count < cap
         cls = "state at-limit" if at_limit else "state"
-        cells.append(
-            f'<th class="{cls}">{html.escape(state)} '
-            f'<span class="wip">{counts[state].count}/{rendered}</span></th>'
-        )
+        # A column with no finite cap collapses to its
+        # header (design 032): the header cell and every
+        # body cell in the column carry the state name
+        # in data-state, and the header carries the
+        # toggle button. Finite columns are unchanged.
+        if cap == float("inf"):
+            escaped = html.escape(state, quote=True)
+            cells.append(
+                f'<th class="{cls} collapsible" data-state="{escaped}">'
+                '<button type="button" class="collapse-toggle" '
+                'aria-expanded="true" '
+                f'aria-label="Collapse or expand the {escaped} column">-</button>'
+                f"{html.escape(state)} "
+                f'<span class="wip">{counts[state].count}/{rendered}</span></th>'
+            )
+        else:
+            cells.append(
+                f'<th class="{cls}">{html.escape(state)} '
+                f'<span class="wip">{counts[state].count}/{rendered}</span></th>'
+            )
     return "<tr>" + "".join(cells) + "</tr>"
 
 
-def _board_cell(tickets_in_state: list[StateTicket], lane: str) -> str:
+def _board_cell(
+    tickets_in_state: list[StateTicket], lane: str, state: str, collapsible: bool
+) -> str:
     groups = []
     for substate in ("wait", "in_work", "done"):
         ids = [
@@ -1187,6 +1252,13 @@ def _board_cell(tickets_in_state: list[StateTicket], lane: str) -> str:
             f'<div class="substate {_SUBSTATE_CLASSES[substate]}">'
             f'<span class="substate-name">{_SUBSTATE_NAMES[substate]}</span>'
             f"<ul>{items}</ul></div>"
+        )
+    if collapsible:
+        escaped = html.escape(state, quote=True)
+        return (
+            f'<td class="collapsible" data-state="{escaped}">'
+            + "".join(groups)
+            + "</td>"
         )
     return "<td>" + "".join(groups) + "</td>"
 
@@ -1207,7 +1279,8 @@ def _board_lane_row(
             f'<span class="wip">{lane_totals[lane]}/{limit}</span></th>'
         )
     for state in view["states"]:
-        cells.append(_board_cell(tickets[state], lane))
+        collapsible = _state_cap(state, view) == float("inf")
+        cells.append(_board_cell(tickets[state], lane, state, collapsible))
     return "<tr>" + "".join(cells) + "</tr>"
 
 
@@ -1246,7 +1319,13 @@ def render_board(
     lanes = view.get("swimlanes", [NO_LANE])
     for lane in lanes:
         lines.append(_board_lane_row(view, tickets, lane_totals, lane))
-    lines += ["</tbody>", "</table>", "</body>", "</html>"]
+    lines += ["</tbody>", "</table>"]
+    # The collapse script rides along only when a
+    # column can collapse; an all-finite board is
+    # exactly the page it was before (design 032).
+    if any(_state_cap(state, view) == float("inf") for state in view["states"]):
+        lines.append(COLLAPSE_SCRIPT)
+    lines += ["</body>", "</html>"]
     return "\n".join(lines)
 
 

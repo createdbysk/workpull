@@ -90,6 +90,10 @@ hook:
   it enters the page. State and lane names are
   charset-validated by describe, ticket ids are not,
   so the escaping is what makes an id safe to print.
+- A column whose cap is infinite collapses to its
+  header and expands again in the browser, choice
+  remembered across generated pages; finite columns
+  render as above. Design 032 carries the contract.
 
 ## Adapter
 
