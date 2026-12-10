@@ -146,6 +146,7 @@ class StateTicket(NamedTuple):
     ticket: str
     substate: str
     lane: str | None
+    entered: str | None = None
 
 
 class GithubStore:
@@ -1425,6 +1426,22 @@ def list_done(store: GithubStore, state: str) -> tuple[str, ...]:
     return tuple(issue.number for issue, _ in done)
 
 
+def _entered_state_at(record: Record, state: str) -> str | None:
+    # When the ticket entered the state it sits in: the
+    # start of its current contiguous run in that state,
+    # so sub-state changes inside the column do not
+    # restart the age (design 034). No history, or a
+    # history ending in another state than the label
+    # reports, answers None: the board renders no age
+    # rather than a wrong one.
+    entered: str | None = None
+    for entry in reversed(record.history):
+        if entry.state != state:
+            break
+        entered = entry.entered
+    return entered
+
+
 def list_state(store: GithubStore, state: str) -> tuple[StateTicket, ...]:
     # The adopted tickets in the named state, grouped
     # by sub-state in wait, in work, done order. Within
@@ -1464,7 +1481,7 @@ def list_state(store: GithubStore, state: str) -> tuple[StateTicket, ...]:
         group.sort(
             key=lambda pair: _expedite_rank(expedite_lane, default_lane, pair[0])
         )
-        for issue, _record in group:
+        for issue, record in group:
             lane = lane_of(issue)
             if lane is None:
                 if swimlanes:
@@ -1472,7 +1489,12 @@ def list_state(store: GithubStore, state: str) -> tuple[StateTicket, ...]:
                     if lane is None:
                         raise AdapterFailure(f"ticket reports no lane: {issue.number}")
             listed.append(
-                StateTicket(ticket=issue.number, substate=substate, lane=lane)
+                StateTicket(
+                    ticket=issue.number,
+                    substate=substate,
+                    lane=lane,
+                    entered=_entered_state_at(record, state),
+                )
             )
     return tuple(listed)
 
@@ -1680,6 +1702,8 @@ def run_list_state(env: Mapping[str, str]) -> tuple[int, str]:
             lines.append(f'substate = "{ticket.substate}"')
             if ticket.lane is not None:
                 lines.append(f'lane = "{ticket.lane}"')
+            if ticket.entered is not None:
+                lines.append(f'entered = "{ticket.entered}"')
         output = "".join(line + "\n" for line in lines)
         return (0, output)
     except AdapterFailure:

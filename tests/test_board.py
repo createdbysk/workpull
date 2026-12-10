@@ -11,6 +11,8 @@ from collections.abc import Callable
 
 from workpull.cli import HookResult, cli
 
+NOW = "2026-12-10T12:00:00.000000Z"
+
 RunBoard = Callable[[dict[str, str], dict[str, HookResult], list[str]], Result]
 IsolatedFilesystem = Callable[[], contextlib.AbstractContextManager[str]]
 NormalizeHelp = Callable[[str], str]
@@ -74,6 +76,7 @@ th.at-limit { background: #f8d7da; }
 .collapse-toggle { margin-right: 4px; }
 th.collapsed, td.collapsed { width: 1%; }
 td.collapsed .substate { display: none; }
+.age { color: #666; }
 </style>
 </head>
 <body>
@@ -153,7 +156,7 @@ def run_board(runner: CliRunner) -> RunBoard:
             cli,
             args,
             env=env,
-            obj={"run_hook": _fake_run_hook},
+            obj={"run_hook": _fake_run_hook, "clock": lambda: NOW},
         )
 
     return _run
@@ -246,6 +249,7 @@ th.at-limit { background: #f8d7da; }
 .collapse-toggle { margin-right: 4px; }
 th.collapsed, td.collapsed { width: 1%; }
 td.collapsed .substate { display: none; }
+.age { color: #666; }
 </style>
 </head>
 <body>
@@ -424,6 +428,20 @@ def _invalid_case_id(case: ListStateInvalidCase) -> str:
             hook_stdout=('[[tickets]]\nid = "1"\nsubstate = 1\n' 'lane = "Standard"\n'),
         ),
         ListStateInvalidCase(
+            case_name="entry_bad_entered",
+            hook_stdout=(
+                '[[tickets]]\nid = "1"\nsubstate = "wait"\n'
+                'lane = "Standard"\nentered = "yesterday"\n'
+            ),
+        ),
+        ListStateInvalidCase(
+            case_name="entry_entered_wrong_type",
+            hook_stdout=(
+                '[[tickets]]\nid = "1"\nsubstate = "wait"\n'
+                'lane = "Standard"\nentered = 1\n'
+            ),
+        ),
+        ListStateInvalidCase(
             case_name="entry_not_a_table",
             hook_stdout='tickets = ["1"]\n',
         ),
@@ -511,6 +529,7 @@ th.at-limit { background: #f8d7da; }
 .collapse-toggle { margin-right: 4px; }
 th.collapsed, td.collapsed { width: 1%; }
 td.collapsed .substate { display: none; }
+.age { color: #666; }
 </style>
 </head>
 <body>
@@ -595,7 +614,8 @@ th.at-limit { background: #f8d7da; }
 .substate ul { margin: 0; padding-left: 16px; }
 .collapse-toggle { margin-right: 4px; }
 th.collapsed, td.collapsed { width: 1%; }
-td.collapsed .substate { display: none; }""",
+td.collapsed .substate { display: none; }
+.age { color: #666; }""",
             custom_style,
         ),
     }
@@ -706,6 +726,7 @@ th.at-limit { background: #f8d7da; }
 .collapse-toggle { margin-right: 4px; }
 th.collapsed, td.collapsed { width: 1%; }
 td.collapsed .substate { display: none; }
+.age { color: #666; }
 </style>
 </head>
 <body>
@@ -798,6 +819,7 @@ th.at-limit { background: #f8d7da; }
 .collapse-toggle { margin-right: 4px; }
 th.collapsed, td.collapsed { width: 1%; }
 td.collapsed .substate { display: none; }
+.age { color: #666; }
 </style>
 </head>
 <body>
@@ -809,6 +831,117 @@ td.collapsed .substate { display: none; }
 <tr><td><div class="substate wait"><span class="substate-name">wait</span><ul><li>7</li></ul></div></td><td></td></tr>
 </tbody>
 </table>
+</body>
+</html>""",
+    }
+    # WHEN
+    result = run_board(
+        board_env(),
+        board_hook_results(describe_text, counts_text, lists_text),
+        ["board"],
+    )
+    # THEN
+    assert result.exception is None
+    actual: BoardOutcome = board_outcome(result)
+    assert expected == actual
+
+
+def test_board_shows_age_in_column(run_board: RunBoard) -> None:
+    # GIVEN tickets that entered Backlog at known times
+    # (NOW is 2026-12-10T12:00:00Z) and one with no
+    # recorded entry: each shows its compact age in the
+    # column, the unrecorded one shows none, and a
+    # future entry (clock skew) clamps to <1m, and
+    # 5m59s floors to 5m
+    describe_text = """states = ["Backlog", "Done"]
+[wip_limits]
+Backlog = 9
+Done = inf
+"""
+    counts_text = {"Backlog": "count = 8\n", "Done": "count = 0\n"}
+    lists_text = {
+        "Backlog": (
+            '[[tickets]]\nid = "1"\nsubstate = "wait"\n'
+            'entered = "2026-12-10T11:59:30.000000Z"\n'
+            '[[tickets]]\nid = "2"\nsubstate = "wait"\n'
+            'entered = "2026-12-10T11:55:00.000000Z"\n'
+            '[[tickets]]\nid = "3"\nsubstate = "wait"\n'
+            'entered = "2026-12-10T09:00:00.000000Z"\n'
+            '[[tickets]]\nid = "4"\nsubstate = "wait"\n'
+            'entered = "2026-12-08T12:00:00.000000Z"\n'
+            '[[tickets]]\nid = "5"\nsubstate = "wait"\n'
+            'entered = "2026-11-19T12:00:00.000000Z"\n'
+            '[[tickets]]\nid = "6"\nsubstate = "wait"\n'
+            'entered = "2026-12-10T12:05:00.000000Z"\n'
+            '[[tickets]]\nid = "7"\nsubstate = "wait"\n'
+            '[[tickets]]\nid = "8"\nsubstate = "wait"\n'
+            'entered = "2026-12-10T11:54:01.000000Z"\n'
+        ),
+        "Done": "tickets = []\n",
+    }
+    expected: BoardOutcome = {
+        "exit_code": 0,
+        "output": """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workpull board</title>
+<style>
+table.board { border-collapse: collapse; }
+table.board th, table.board td { border: 1px solid #888; padding: 4px; vertical-align: top; }
+th.at-limit { background: #f8d7da; }
+.substate-name { font-weight: bold; }
+.substate ul { margin: 0; padding-left: 16px; }
+.collapse-toggle { margin-right: 4px; }
+th.collapsed, td.collapsed { width: 1%; }
+td.collapsed .substate { display: none; }
+.age { color: #666; }
+</style>
+</head>
+<body>
+<table class="board">
+<thead>
+<tr><th class="state">Backlog <span class="wip">8/9</span></th><th class="state collapsible" data-state="Done"><button type="button" class="collapse-toggle" aria-expanded="true" aria-label="Collapse or expand the Done column">-</button>Done <span class="wip">0/inf</span></th></tr>
+</thead>
+<tbody>
+<tr><td><div class="substate wait"><span class="substate-name">wait</span><ul><li>1 <span class="age" title="entered 2026-12-10T11:59:30.000000Z">&lt;1m</span></li><li>2 <span class="age" title="entered 2026-12-10T11:55:00.000000Z">5m</span></li><li>3 <span class="age" title="entered 2026-12-10T09:00:00.000000Z">3h</span></li><li>4 <span class="age" title="entered 2026-12-08T12:00:00.000000Z">2d</span></li><li>5 <span class="age" title="entered 2026-11-19T12:00:00.000000Z">3w</span></li><li>6 <span class="age" title="entered 2026-12-10T12:05:00.000000Z">&lt;1m</span></li><li>7</li><li>8 <span class="age" title="entered 2026-12-10T11:54:01.000000Z">5m</span></li></ul></div></td><td class="collapsible" data-state="Done"></td></tr>
+</tbody>
+</table>
+<script>
+(function () {
+  var buttons = document.querySelectorAll(".collapse-toggle");
+  function setCollapsed(state, collapsed) {
+    document.querySelectorAll("[data-state]").forEach(function (cell) {
+      if (cell.dataset.state === state) {
+        cell.classList.toggle("collapsed", collapsed);
+      }
+    });
+  }
+  buttons.forEach(function (button) {
+    var state = button.closest("th").dataset.state;
+    var key = "workpull-board-collapsed:" + state;
+    function apply(collapsed) {
+      setCollapsed(state, collapsed);
+      button.setAttribute("aria-expanded", String(!collapsed));
+      button.textContent = collapsed ? "+" : "-";
+    }
+    var stored = null;
+    try {
+      stored = window.localStorage.getItem(key);
+    } catch (error) {
+      stored = null;
+    }
+    apply(stored === "collapsed");
+    button.addEventListener("click", function () {
+      var collapsed = button.getAttribute("aria-expanded") === "true";
+      apply(collapsed);
+      try {
+        window.localStorage.setItem(key, collapsed ? "collapsed" : "expanded");
+      } catch (error) {}
+    });
+  });
+})();
+</script>
 </body>
 </html>""",
     }

@@ -958,6 +958,7 @@ class StateTicket(NamedTuple):
     ticket: str
     substate: str
     lane: str
+    entered: str | None = None
 
 
 def _fetch_lane(ticket: str, view: dict[str, Any], run_hook_fn: RunHook) -> str | None:
@@ -1058,10 +1059,15 @@ def validate_list_state(doc: dict[str, Any], view: dict[str, Any]) -> str | None
 
     Contract, for hook authors: exactly tickets, a list of
     tables, each one ticket in the named state. Each table
-    has exactly id, a non-empty string, substate, one of
+    has id, a non-empty string, substate, one of
     wait, in_work, done, and lane when describe declares
     swimlanes, naming a declared swimlane; a board with
-    no swimlanes takes no lane key. No ticket id appears
+    no swimlanes takes no lane key. An entry may also
+    carry entered, the timestamp the ticket entered
+    this state, in the stamp shape of design 029; a
+    backend with no recorded entry omits it and the
+    ticket renders without an age (design 034). No
+    ticket id appears
     twice in one state's answer. Within a sub-state the
     tickets are in priority order, highest first; core
     preserves the order it is given. The count is never
@@ -1077,12 +1083,13 @@ def validate_list_state(doc: dict[str, Any], view: dict[str, Any]) -> str | None
         if not isinstance(entry, dict):
             return "invalid list-state output: expected tickets"
         if "swimlanes" in view:
-            allowed_entry_keys = {"id", "substate", "lane"}
+            required_entry_keys = {"id", "substate", "lane"}
             expected_entry_keys = "id, substate, lane"
         else:
-            allowed_entry_keys = {"id", "substate"}
+            required_entry_keys = {"id", "substate"}
             expected_entry_keys = "id, substate"
-        if set(entry) != allowed_entry_keys:
+        allowed_entry_keys = required_entry_keys | {"entered"}
+        if not required_entry_keys <= set(entry) <= allowed_entry_keys:
             return (
                 f"invalid list-state output: expected {expected_entry_keys}"
             ) + _unknown_keys_suffix(set(entry), allowed_entry_keys)
@@ -1092,6 +1099,8 @@ def validate_list_state(doc: dict[str, Any], view: dict[str, Any]) -> str | None
             return "invalid list-state output: invalid substate"
         if "swimlanes" in view and entry["lane"] not in view["swimlanes"]:
             return "invalid list-state output: invalid lane"
+        if "entered" in entry and not _is_timestamp(entry["entered"]):
+            return "invalid list-state output: invalid entered"
         if entry["id"] in seen:
             return "invalid list-state output: duplicate ticket id"
         seen.add(entry["id"])
@@ -1124,6 +1133,7 @@ def _fetch_list_state(
                 ticket=entry["id"],
                 substate=entry["substate"],
                 lane=entry.get("lane", NO_LANE),
+                entered=entry.get("entered"),
             )
         )
     return tickets
@@ -1136,7 +1146,8 @@ th.at-limit { background: #f8d7da; }
 .substate ul { margin: 0; padding-left: 16px; }
 .collapse-toggle { margin-right: 4px; }
 th.collapsed, td.collapsed { width: 1%; }
-td.collapsed .substate { display: none; }"""
+td.collapsed .substate { display: none; }
+.age { color: #666; }"""
 
 # Collapse/expand for infinite-limit columns (design
 # 032). Static text: no hook value is interpolated
@@ -1235,19 +1246,61 @@ def _board_header_row(view: dict[str, Any], counts: dict[str, StateCounts]) -> s
     return "<tr>" + "".join(cells) + "</tr>"
 
 
+def _format_age(entered: str, now: str) -> str:
+    # Compact age in the column, one unit, floored:
+    # stale work reads at a glance and the exact entry
+    # time rides in the title attribute (design 034).
+    # A future entry is clock skew between the stamping
+    # core and this render; it clamps to the smallest
+    # age rather than rendering a negative one.
+    seconds = max(
+        0,
+        int(
+            (
+                datetime.datetime.fromisoformat(now.replace("Z", "+00:00"))
+                - datetime.datetime.fromisoformat(entered.replace("Z", "+00:00"))
+            ).total_seconds()
+        ),
+    )
+    if seconds < 60:
+        return "<1m"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h"
+    if seconds < 604800:
+        return f"{seconds // 86400}d"
+    return f"{seconds // 604800}w"
+
+
+def _board_ticket(ticket: StateTicket, now: str) -> str:
+    if ticket.entered is None:
+        return f"<li>{html.escape(ticket.ticket)}</li>"
+    age = _format_age(ticket.entered, now)
+    return (
+        f"<li>{html.escape(ticket.ticket)} "
+        f'<span class="age" title="entered {html.escape(ticket.entered, quote=True)}">'
+        f"{html.escape(age)}</span></li>"
+    )
+
+
 def _board_cell(
-    tickets_in_state: list[StateTicket], lane: str, state: str, collapsible: bool
+    tickets_in_state: list[StateTicket],
+    lane: str,
+    state: str,
+    collapsible: bool,
+    now: str,
 ) -> str:
     groups = []
     for substate in ("wait", "in_work", "done"):
-        ids = [
-            ticket.ticket
+        tickets = [
+            ticket
             for ticket in tickets_in_state
             if ticket.substate == substate and ticket.lane == lane
         ]
-        if not ids:
+        if not tickets:
             continue
-        items = "".join(f"<li>{html.escape(ticket)}</li>" for ticket in ids)
+        items = "".join(_board_ticket(ticket, now) for ticket in tickets)
         groups.append(
             f'<div class="substate {_SUBSTATE_CLASSES[substate]}">'
             f'<span class="substate-name">{_SUBSTATE_NAMES[substate]}</span>'
@@ -1268,6 +1321,7 @@ def _board_lane_row(
     tickets: dict[str, list[StateTicket]],
     lane_totals: dict[str, int],
     lane: str,
+    now: str,
 ) -> str:
     cells = []
     if lane != NO_LANE:
@@ -1280,7 +1334,7 @@ def _board_lane_row(
         )
     for state in view["states"]:
         collapsible = _state_cap(state, view) == float("inf")
-        cells.append(_board_cell(tickets[state], lane, state, collapsible))
+        cells.append(_board_cell(tickets[state], lane, state, collapsible, now))
     return "<tr>" + "".join(cells) + "</tr>"
 
 
@@ -1290,13 +1344,16 @@ def render_board(
     tickets: dict[str, list[StateTicket]],
     lane_totals: dict[str, int],
     css: str,
+    now: str,
 ) -> str:
     """Render the board as a standalone HTML page.
 
     An empty css means the default style. Every value
     from hook output is HTML-escaped before it enters
     the page; the CSS is the operator's own file, not
-    hook output, so it is embedded as-is.
+    hook output, so it is embedded as-is. Now is the
+    render time, one reading for every age on the
+    page (design 034).
     """
     style = css if css else DEFAULT_STYLE
     lines = [
@@ -1318,7 +1375,7 @@ def render_board(
     ]
     lanes = view.get("swimlanes", [NO_LANE])
     for lane in lanes:
-        lines.append(_board_lane_row(view, tickets, lane_totals, lane))
+        lines.append(_board_lane_row(view, tickets, lane_totals, lane, now))
     lines += ["</tbody>", "</table>"]
     # The collapse script rides along only when a
     # column can collapse; an all-finite board is
@@ -1329,7 +1386,7 @@ def render_board(
     return "\n".join(lines)
 
 
-def board(css: str, run_hook_fn: RunHook) -> None:
+def board(css: str, run_hook_fn: RunHook, clock: Clock) -> None:
     """Render the board as a static HTML page."""
     view = _fetch_describe_view(run_hook_fn)
     counts: dict[str, StateCounts] = {}
@@ -1338,7 +1395,7 @@ def board(css: str, run_hook_fn: RunHook) -> None:
         counts[state] = _fetch_counts(state, view, run_hook_fn)
         tickets[state] = _fetch_list_state(state, view, run_hook_fn)
     lane_totals = _lane_totals(view, counts, run_hook_fn) if "swimlanes" in view else {}
-    click.echo(render_board(view, counts, tickets, lane_totals, css))
+    click.echo(render_board(view, counts, tickets, lane_totals, css, clock()))
 
 
 def _system_move(
@@ -1960,4 +2017,4 @@ def board_command(ctx: click.Context, css: str | None) -> None:
     except UnicodeDecodeError:
         click.echo(f"css file {css!r} is not valid UTF-8", err=True)
         raise click.exceptions.Exit(2)
-    board(style, ctx.obj["run_hook"])
+    board(style, ctx.obj["run_hook"], ctx.obj["clock"])
