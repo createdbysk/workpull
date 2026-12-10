@@ -1,5 +1,14 @@
 # Design 025 — Expedite class of service
 
+Superseded in part by
+`design/027-dedicated-lane-capacity.md`: when a
+board declares `lane_capacities`, the expedite
+lane has no slice entries and its limit-1 rule
+is computed from counts rather than read from a
+`lane_limits` entry. The exemption, the count
+exclusion, and the outside-the-sums rule are
+unchanged.
+
 An expedite ticket is pulled ahead of ordinary
 work and is not held back by the limits that
 govern ordinary work. Expedite is a swimlane:
@@ -79,11 +88,13 @@ excludes expedite.
   counted WIP. Set-lane out of the expedite
   lane (de-escalation) needs the target lane's
   room and, in a working state, room under the
-  state limit: the count excludes expedite
-  tickets, so de-escalation raises the counted
-  WIP by one, and a state at its limit refuses
-  it. In a non-working state no capacity check
-  binds de-escalation, as for every set-lane.
+  state limit — the hard cap, limit plus
+  slack, under lane capacities (design 027):
+  the count excludes expedite tickets, so
+  de-escalation raises the counted WIP by one,
+  and a state at its cap refuses it. In a
+  non-working state no capacity check binds
+  de-escalation, as for every set-lane.
 
 ## Count
 

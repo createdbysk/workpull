@@ -92,7 +92,56 @@ routing. Do not assume them.
    - If you need the routing contract, read
      `../../design/026-backend-decided-routing.md`,
      then stop and return to this file.
-6. To see the board as a static HTML page, run `board`.
+6. If lanes need dedicated capacity in each column,
+   declare slices and slack.
+   - In `workpull.toml`, replace `[lane_limits]` with
+     one `[lane_capacities."State"]` table per working
+     state and a `[slack]` table:
+
+     ```toml
+     [lane_capacities."In Progress"]
+     Bug = 1
+     Feature = 1
+
+     [slack]
+     "In Progress" = 1
+     ```
+
+   - The slices in a working state sum to that state's
+     WIP limit — the limit is the dedicated WIP. Slack
+     sits on top of the limit: excess capacity any lane
+     past its slice may borrow from. A state's hard cap
+     is its limit plus its slack. Slack is not a lane;
+     nothing sits in it.
+   - `lane_capacities` and `slack` go together: slack
+     is required when slices are declared, rejected
+     without them. `lane_limits` and
+     `lane_capacities` must not both be declared.
+     Slices name exactly the non-expedite lanes,
+     including the default lane, normally zero; the
+     expedite lane has no slice, and its tickets
+     consume no slice and no slack.
+   - Adopt in progress and set-lane into a working
+     state need the lane's own slice room or unused
+     slack, for a non-expedite lane. The expedite
+     lane has no slice: it needs its total below 1.
+     Set-lane out of the expedite lane in a working
+     state also needs room under the hard cap:
+     de-escalation raises the counted WIP by one,
+     and slack room counts as room. Pull into a
+     working state needs the same slice room,
+     including a move within the working states.
+   - `count` reports `slack_borrowed` for working
+     states, zero included: the seats currently
+     borrowed from slack. Watch it over time to tune
+     the reservation — chronic borrowing means an
+     undersized slice, untouched slack means
+     oversized. Slack 0 is strict dedication: no
+     borrowing.
+   - If you need the capacities contract, read
+     `../../design/027-dedicated-lane-capacity.md`,
+     then stop and return to this file.
+7. To see the board as a static HTML page, run `board`.
    - It prints a standalone page to stdout: states as
      columns, swimlanes as rows, tickets grouped by
      sub-state in each cell, WIP limits beside the
@@ -105,7 +154,7 @@ routing. Do not assume them.
    - If you need the board contract, read
      `../../design/028-static-html-board-view.md`,
      then stop and return to this file.
-7. To measure how long a ticket sat in each state
+8. To measure how long a ticket sat in each state
    and sub-state, run `times <ticket>`.
    - It prints the ticket's intervals as TOML, in
      the order it lived them: state, sub-state

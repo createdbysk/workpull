@@ -240,6 +240,102 @@ def test_describe_with_github_project_and_unknown_key_fails() -> None:
         backend.describe_output(store)
 
 
+CONFIG_CAPACITIES = (
+    'states = ["Backlog", "In Progress", "Done"]\n'
+    'swimlanes = ["Bug", "Feature"]\n'
+    "\n"
+    "[wip_limits]\n"
+    "Backlog = inf\n"
+    '"In Progress" = 2\n'
+    "Done = inf\n"
+    "\n"
+    '[lane_capacities."In Progress"]\n'
+    "Bug = 1\n"
+    "Feature = 1\n"
+    "\n"
+    "[slack]\n"
+    '"In Progress" = 1\n'
+)
+
+
+def test_describe_renders_lane_capacities_and_slack() -> None:
+    # GIVEN
+    store = FakeGithubStore(CONFIG_CAPACITIES, [])
+    # WHEN
+    actual = backend.describe_output(store)
+    # THEN
+    assert actual == (
+        'states = ["Backlog", "In Progress", "Done"]\n'
+        'swimlanes = ["Bug", "Feature"]\n'
+        "\n"
+        "[wip_limits]\n"
+        '"Backlog" = inf\n'
+        '"In Progress" = 2\n'
+        '"Done" = inf\n'
+        "\n"
+        '[lane_capacities."In Progress"]\n'
+        '"Bug" = 1\n'
+        '"Feature" = 1\n'
+        "\n"
+        "[slack]\n"
+        '"In Progress" = 1\n'
+    )
+
+
+class DescribeCapacitiesMalformedCase(NamedTuple):
+    case_name: str
+    config: str
+
+
+def _describe_capacities_malformed_case_id(
+    case: DescribeCapacitiesMalformedCase,
+) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        DescribeCapacitiesMalformedCase(
+            case_name="lane_capacities_not_a_table",
+            config=CONFIG_CAPACITIES.replace(
+                '[lane_capacities."In Progress"]\n' "Bug = 1\n" "Feature = 1\n",
+                "",
+            ).replace(
+                'swimlanes = ["Bug", "Feature"]\n',
+                'swimlanes = ["Bug", "Feature"]\nlane_capacities = 1\n',
+            ),
+        ),
+        DescribeCapacitiesMalformedCase(
+            case_name="lane_capacities_state_not_a_table",
+            config=CONFIG_CAPACITIES.replace(
+                '[lane_capacities."In Progress"]\n' "Bug = 1\n" "Feature = 1\n",
+                '[lane_capacities]\n"In Progress" = 1\n',
+            ),
+        ),
+        DescribeCapacitiesMalformedCase(
+            case_name="slack_not_a_table",
+            config=CONFIG_CAPACITIES.replace(
+                "[slack]\n" '"In Progress" = 1\n',
+                "",
+            ).replace(
+                'swimlanes = ["Bug", "Feature"]\n',
+                'swimlanes = ["Bug", "Feature"]\nslack = 1\n',
+            ),
+        ),
+    ],
+    ids=_describe_capacities_malformed_case_id,
+)
+def test_describe_with_malformed_lane_capacities_fails(
+    case: DescribeCapacitiesMalformedCase,
+) -> None:
+    # GIVEN
+    store = FakeGithubStore(case.config, [])
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.describe_output(store)
+
+
 class DescribeMalformedCase(NamedTuple):
     case_name: str
     config: str

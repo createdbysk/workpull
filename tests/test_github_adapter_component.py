@@ -115,6 +115,24 @@ def write_lane_github_state(issues: list[FakeIssue]) -> None:
 CONFIG_PROJECT = "github_project = 3\n" + CONFIG
 
 
+def write_config_github_state(issues: list[FakeIssue], config: str) -> None:
+    Path("github_state.json").write_text(
+        json.dumps(
+            {
+                "config": config,
+                "issues": [
+                    {
+                        "number": issue.number,
+                        "body": issue.body,
+                        "labels": list(issue.labels),
+                    }
+                    for issue in issues
+                ],
+            }
+        )
+    )
+
+
 def write_project_github_state(issues: list[FakeIssue]) -> None:
     Path("github_state.json").write_text(
         json.dumps(
@@ -1037,6 +1055,225 @@ def test_component_expedite_flow(
         "workpull:In Progress",
         "workpull-lane:Expedite",
     ]
+
+
+CONFIG_CAPACITIES = (
+    'states = ["Backlog", "In Progress", "Done"]\n'
+    'swimlanes = ["Bug", "Feature", "Unsorted"]\n'
+    'default_lane = "Unsorted"\n'
+    "\n"
+    "[wip_limits]\n"
+    "Backlog = inf\n"
+    '"In Progress" = 2\n'
+    "Done = inf\n"
+    "\n"
+    '[lane_capacities."In Progress"]\n'
+    "Bug = 1\n"
+    "Feature = 1\n"
+    "Unsorted = 0\n"
+    "\n"
+    "[slack]\n"
+    '"In Progress" = 1\n'
+)
+
+
+def _claim_lane_finish(
+    runner: CliRunner, env: dict[str, str], number: str, lane: str
+) -> None:
+    claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
+    assert claim.exception is None
+    assert tomllib.loads(claim.output)["ticket"] == number
+    token = claim_token(claim.output)
+    laned = runner.invoke(cli, ["set-lane", number, lane, token], env=env, obj={})
+    assert laned.exception is None
+    assert laned.output.strip() == number
+    finished = runner.invoke(cli, ["finish", number, token], env=env, obj={})
+    assert finished.exception is None
+    assert finished.output.strip() == number
+
+
+def _claim_continue(runner: CliRunner, env: dict[str, str], number: str) -> str:
+    # A done ticket that could not pull stays claimable at
+    # the top of Backlog; claim and continue it so the next
+    # claim reaches the ticket behind it. Returns its token.
+    claim = runner.invoke(cli, ["claim-ticket", "Backlog"], env=env, obj={})
+    assert claim.exception is None
+    assert tomllib.loads(claim.output)["ticket"] == number
+    token = claim_token(claim.output)
+    continued = runner.invoke(cli, ["continue", number, token], env=env, obj={})
+    assert continued.exception is None
+    assert continued.output.strip() == number
+    return token
+
+
+def _finish(runner: CliRunner, env: dict[str, str], number: str, token: str) -> None:
+    finished = runner.invoke(cli, ["finish", number, token], env=env, obj={})
+    assert finished.exception is None
+    assert finished.output.strip() == number
+
+
+def test_component_lane_capacities_flow(
+    runner: CliRunner,
+    isolated_filesystem: IsolatedFilesystem,
+    hook_command: HookCommand,
+) -> None:
+    # GIVEN five issues; In Progress holds one Bug seat, one
+    # Feature seat, and one slack seat
+    issues = [
+        FakeIssue(number=str(number), body=f"Issue {number}", labels=())
+        for number in range(1, 6)
+    ]
+    # WHEN
+    with isolated_filesystem():
+        write_config_github_state(issues, CONFIG_CAPACITIES)
+        env = adapter_env(adapter_hooks(hook_command))
+        describe = runner.invoke(cli, ["describe"], env=env, obj={})
+        for number in ("1", "2", "3", "4", "5"):
+            runner.invoke(cli, ["adopt", number, "Unsorted"], env=env, obj={})
+        # Issue 1 takes Feature's dedicated seat.
+        _claim_lane_finish(runner, env, "1", "Feature")
+        # Issue 2 is past Feature's slice and borrows slack.
+        _claim_lane_finish(runner, env, "2", "Feature")
+        # Issue 3 takes Bug's dedicated seat: the tall Feature
+        # lane does not starve it.
+        _claim_lane_finish(runner, env, "3", "Bug")
+        # Issue 4 finds Feature at its slice and slack borrowed.
+        _claim_lane_finish(runner, env, "4", "Feature")
+        fourth_token = _claim_continue(runner, env, "4")
+        # Issue 5 finds Bug at its slice and slack borrowed.
+        _claim_lane_finish(runner, env, "5", "Bug")
+        _finish(runner, env, "4", fourth_token)
+        count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
+        stored = json.loads(Path("github_state.json").read_text())
+    # THEN
+    assert describe.exception is None
+    assert describe.output.strip() == (
+        'states = ["Backlog", "In Progress", "Done"]\n'
+        'swimlanes = ["Bug", "Feature", "Unsorted"]\n'
+        'default_lane = "Unsorted"\n'
+        "\n"
+        "[wip_limits]\n"
+        '"Backlog" = inf\n'
+        '"In Progress" = 2\n'
+        '"Done" = inf\n'
+        "\n"
+        '[lane_capacities."In Progress"]\n'
+        '"Bug" = 1\n'
+        '"Feature" = 1\n'
+        '"Unsorted" = 0\n'
+        "\n"
+        "[slack]\n"
+        '"In Progress" = 1'
+    )
+    # Feature shows 2 over its slice of 1: one borrowed seat.
+    assert count.exception is None
+    assert count.output.strip() == (
+        "count = 3\n"
+        'lanes = {"Bug" = 1, "Feature" = 2, "Unsorted" = 0}\n'
+        "slack_borrowed = 1"
+    )
+    labels_by_number = {issue["number"]: issue["labels"] for issue in stored["issues"]}
+    assert labels_by_number["1"] == ["workpull:In Progress", "workpull-lane:Feature"]
+    assert labels_by_number["2"] == ["workpull:In Progress", "workpull-lane:Feature"]
+    assert labels_by_number["3"] == ["workpull:In Progress", "workpull-lane:Bug"]
+    assert labels_by_number["4"] == ["workpull:Backlog", "workpull-lane:Feature"]
+    assert labels_by_number["5"] == ["workpull:Backlog", "workpull-lane:Bug"]
+
+
+CONFIG_CAPACITIES_NO_SLACK = CONFIG_CAPACITIES.replace(
+    '[slack]\n"In Progress" = 1\n', '[slack]\n"In Progress" = 0\n'
+)
+
+
+def test_component_dedicated_seat_is_never_borrowed(
+    runner: CliRunner,
+    isolated_filesystem: IsolatedFilesystem,
+    hook_command: HookCommand,
+) -> None:
+    # GIVEN a board whose slack is zero: no borrowing
+    issues = [
+        FakeIssue(number=str(number), body=f"Issue {number}", labels=())
+        for number in range(1, 4)
+    ]
+    # WHEN
+    with isolated_filesystem():
+        write_config_github_state(issues, CONFIG_CAPACITIES_NO_SLACK)
+        env = adapter_env(adapter_hooks(hook_command))
+        for number in ("1", "2", "3"):
+            runner.invoke(cli, ["adopt", number, "Unsorted"], env=env, obj={})
+        # Issue 1 takes Feature's dedicated seat.
+        _claim_lane_finish(runner, env, "1", "Feature")
+        # Issue 2 cannot take Bug's empty dedicated seat.
+        _claim_lane_finish(runner, env, "2", "Feature")
+        second_token = _claim_continue(runner, env, "2")
+        # Issue 3 takes Bug's dedicated seat.
+        _claim_lane_finish(runner, env, "3", "Bug")
+        _finish(runner, env, "2", second_token)
+        count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
+        stored = json.loads(Path("github_state.json").read_text())
+    # THEN
+    assert count.exception is None
+    assert count.output.strip() == (
+        "count = 2\n"
+        'lanes = {"Bug" = 1, "Feature" = 1, "Unsorted" = 0}\n'
+        "slack_borrowed = 0"
+    )
+    labels_by_number = {issue["number"]: issue["labels"] for issue in stored["issues"]}
+    assert labels_by_number["2"] == ["workpull:Backlog", "workpull-lane:Feature"]
+    assert labels_by_number["3"] == ["workpull:In Progress", "workpull-lane:Bug"]
+
+
+CONFIG_TWO_WORKING = (
+    'states = ["Backlog", "In Progress", "Review", "Done"]\n'
+    'swimlanes = ["Bug", "Feature", "Unsorted"]\n'
+    'default_lane = "Unsorted"\n'
+    "\n"
+    "[wip_limits]\n"
+    "Backlog = inf\n"
+    '"In Progress" = 2\n'
+    "Review = 2\n"
+    "Done = inf\n"
+    "\n"
+    "[lane_limits]\n"
+    "Bug = 2\n"
+    "Feature = 2\n"
+    "Unsorted = 0\n"
+)
+
+
+def test_component_board_without_capacities_keeps_lane_totals(
+    runner: CliRunner,
+    isolated_filesystem: IsolatedFilesystem,
+    hook_command: HookCommand,
+) -> None:
+    # GIVEN a board without slices: lane totals and the
+    # shared column limit, exactly as before design 027
+    issues = [
+        FakeIssue(number=str(number), body=f"Issue {number}", labels=())
+        for number in range(1, 4)
+    ]
+    # WHEN
+    with isolated_filesystem():
+        write_config_github_state(issues, CONFIG_TWO_WORKING)
+        env = adapter_env(adapter_hooks(hook_command))
+        for number in ("1", "2", "3"):
+            runner.invoke(cli, ["adopt", number, "Unsorted"], env=env, obj={})
+        # Two Feature tickets fill In Progress's shared limit.
+        _claim_lane_finish(runner, env, "1", "Feature")
+        _claim_lane_finish(runner, env, "2", "Feature")
+        # The Bug ticket waits: the column is full, though
+        # Bug's lane total is empty. This is the starvation
+        # slices exist to fix, unchanged without them.
+        _claim_lane_finish(runner, env, "3", "Bug")
+        count = runner.invoke(cli, ["count", "In Progress"], env=env, obj={})
+        stored = json.loads(Path("github_state.json").read_text())
+    # THEN
+    assert count.exception is None
+    assert count.output.strip() == (
+        "count = 2\n" 'lanes = {"Bug" = 0, "Feature" = 2, "Unsorted" = 0}'
+    )
+    labels_by_number = {issue["number"]: issue["labels"] for issue in stored["issues"]}
+    assert labels_by_number["3"] == ["workpull:Backlog", "workpull-lane:Bug"]
 
 
 def test_component_times_end_to_end(

@@ -230,7 +230,8 @@ def _describe_invalid_case_id(case: DescribeInvalidCase) -> str:
 _KEYS_MESSAGE = (
     "invalid describe output: describe output must contain states "
     "and wip_limits, and may contain swimlanes, "
-    "default_lane, expedite_lane, and lane_limits\n"
+    "default_lane, expedite_lane, lane_limits, slack, "
+    "and lane_capacities\n"
 )
 
 
@@ -455,6 +456,16 @@ Bug = 1
             expected_output=(
                 "invalid describe output: wip_limit must be finite when "
                 "swimlanes are declared: 'In Progress'\n"
+            ),
+        ),
+        DescribeInvalidCase(
+            case_name="lane_entry_invalid_and_working_state_inf",
+            body=LANE_VIEW.replace("Bug = 1", "Bug = -1").replace(
+                '"In Progress" = 3',
+                '"In Progress" = inf',
+            ),
+            expected_output=(
+                "invalid describe output: invalid wip_limit: 'Bug' -> -1\n"
             ),
         ),
         DescribeInvalidCase(

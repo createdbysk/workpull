@@ -929,6 +929,8 @@ def _render_describe(view: dict[str, Any]) -> str:
         "default_lane",
         "expedite_lane",
         "lane_limits",
+        "slack",
+        "lane_capacities",
     }
     # Adapter-private keys never reach core.
     private = {"github_project", "routes", "default_route"}
@@ -957,6 +959,25 @@ def _render_describe(view: dict[str, Any]) -> str:
         lines.append("[lane_limits]")
         for lane, limit in lane_limits.items():
             lines.append(f"{json.dumps(lane)} = {_toml_value(limit)}")
+    if "lane_capacities" in view:
+        capacities = view["lane_capacities"]
+        if not isinstance(capacities, dict):
+            raise AdapterFailure("malformed workpull.toml")
+        for state, slices in capacities.items():
+            if not isinstance(slices, dict):
+                raise AdapterFailure("malformed workpull.toml")
+            lines.append("")
+            lines.append(f"[lane_capacities.{json.dumps(state)}]")
+            for lane, capacity in slices.items():
+                lines.append(f"{json.dumps(lane)} = {_toml_value(capacity)}")
+    if "slack" in view:
+        slack = view["slack"]
+        if not isinstance(slack, dict):
+            raise AdapterFailure("malformed workpull.toml")
+        lines.append("")
+        lines.append("[slack]")
+        for state, quantity in slack.items():
+            lines.append(f"{json.dumps(state)} = {_toml_value(quantity)}")
     return "\n".join(lines) + "\n"
 
 

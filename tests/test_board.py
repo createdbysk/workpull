@@ -488,3 +488,78 @@ Done = inf
     # THEN
     actual: BoardOutcome = board_outcome(result)
     assert expected == actual
+
+
+def test_board_with_lane_capacities(run_board: RunBoard) -> None:
+    # GIVEN a board declaring dedicated lane capacities
+    # and slack in place of lane limits: the state header
+    # counts against the hard cap (limit plus slack), and
+    # a lane row counts against the sum of its slices
+    # (the expedite lane, which has no slice, against 1)
+    describe_text = """states = ["Options", "Backlog", "In Progress", "Done"]
+swimlanes = ["Bug", "Feature", "Expedite"]
+expedite_lane = "Expedite"
+[wip_limits]
+Options = inf
+Backlog = 2
+"In Progress" = 2
+Done = inf
+[lane_capacities.Backlog]
+Bug = 1
+Feature = 1
+[lane_capacities."In Progress"]
+Bug = 1
+Feature = 1
+[slack]
+Backlog = 1
+"In Progress" = 0
+"""
+    counts_text = {
+        "Options": 'count = 0\nlanes = {"Bug" = 0, "Feature" = 0, "Expedite" = 0}\n',
+        "Backlog": 'count = 2\nlanes = {"Bug" = 1, "Feature" = 1, "Expedite" = 0}\n',
+        "In Progress": 'count = 2\nlanes = {"Bug" = 2, "Feature" = 0, "Expedite" = 1}\n',
+        "Done": 'count = 0\nlanes = {"Bug" = 0, "Feature" = 0, "Expedite" = 0}\n',
+    }
+    lists_text = {
+        "Options": "tickets = []\n",
+        "Backlog": "tickets = []\n",
+        "In Progress": "tickets = []\n",
+        "Done": "tickets = []\n",
+    }
+    expected_page = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workpull board</title>
+<style>
+table.board { border-collapse: collapse; }
+table.board th, table.board td { border: 1px solid #888; padding: 4px; vertical-align: top; }
+th.at-limit { background: #f8d7da; }
+.substate-name { font-weight: bold; }
+.substate ul { margin: 0; padding-left: 16px; }
+</style>
+</head>
+<body>
+<table class="board">
+<thead>
+<tr><th class="corner"></th><th class="state">Options <span class="wip">0/inf</span></th><th class="state">Backlog <span class="wip">2/3</span></th><th class="state at-limit">In Progress <span class="wip">2/2</span></th><th class="state">Done <span class="wip">0/inf</span></th></tr>
+</thead>
+<tbody>
+<tr><th class="lane at-limit">Bug <span class="wip">3/2</span></th><td></td><td></td><td></td><td></td></tr>
+<tr><th class="lane">Feature <span class="wip">1/2</span></th><td></td><td></td><td></td><td></td></tr>
+<tr><th class="lane at-limit">Expedite <span class="wip">1/1</span></th><td></td><td></td><td></td><td></td></tr>
+</tbody>
+</table>
+</body>
+</html>"""
+    expected: BoardOutcome = {"exit_code": 0, "output": expected_page}
+    # WHEN
+    result = run_board(
+        board_env(),
+        board_hook_results(describe_text, counts_text, lists_text),
+        ["board"],
+    )
+    # THEN
+    actual: BoardOutcome = board_outcome(result)
+    assert result.exception is None
+    assert expected == actual
