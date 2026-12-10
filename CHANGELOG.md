@@ -111,6 +111,17 @@ may not have taken.
   tooling matches refusal text exactly — those messages
   gained the suffix where an unknown key is present,
   and are otherwise unchanged.
+- A hook failure refusal now names the hook and its
+  exit code and carries the hook's stderr, or says the
+  hook wrote nothing to stderr (#51, silent hook
+  failure): `DESCRIBE_HOOK failed with exit code 3:`
+  followed by the stderr, or `hook wrote nothing to
+  stderr` when it is empty. A claim token presented to
+  a hook is redacted from that stderr, and the claim
+  hook's stderr is withheld whole, because it may
+  carry the token it minted. Action: none, unless
+  scripts match exact refusal text — every
+  hook-failure message changed shape.
 
 ### Fixed
 

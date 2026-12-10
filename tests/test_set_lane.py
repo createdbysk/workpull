@@ -814,7 +814,7 @@ _OK_SET_LANE = HookResult(0, "ticket-1\n", "")
             get_lane_result=_OK_GET_LANE,
             set_lane_result=_OK_SET_LANE,
             expected_exit_code=3,
-            expected_output="",
+            expected_output="GET_STATE_HOOK failed with exit code 3: hook wrote nothing to stderr\n",
         ),
         SetLaneHookFailureCase(
             case_name="failing_describe_hook",
@@ -825,7 +825,7 @@ _OK_SET_LANE = HookResult(0, "ticket-1\n", "")
             get_lane_result=_OK_GET_LANE,
             set_lane_result=_OK_SET_LANE,
             expected_exit_code=3,
-            expected_output="",
+            expected_output="DESCRIBE_HOOK failed with exit code 3: hook wrote nothing to stderr\n",
         ),
         SetLaneHookFailureCase(
             case_name="failing_count_hook",
@@ -836,7 +836,7 @@ _OK_SET_LANE = HookResult(0, "ticket-1\n", "")
             get_lane_result=_OK_GET_LANE,
             set_lane_result=_OK_SET_LANE,
             expected_exit_code=3,
-            expected_output="",
+            expected_output="COUNT_HOOK failed with exit code 3: hook wrote nothing to stderr\n",
         ),
         SetLaneHookFailureCase(
             case_name="failing_set_lane_hook",
@@ -847,7 +847,7 @@ _OK_SET_LANE = HookResult(0, "ticket-1\n", "")
             get_lane_result=_OK_GET_LANE,
             set_lane_result=HookResult(3, "", ""),
             expected_exit_code=3,
-            expected_output="",
+            expected_output="SET_LANE_HOOK failed with exit code 3: hook wrote nothing to stderr\n",
         ),
         SetLaneHookFailureCase(
             case_name="empty_get_state_output",

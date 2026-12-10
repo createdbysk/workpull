@@ -189,7 +189,11 @@ def test_claim_ticket_missing_hook(run_claim_ticket: RunClaimTicket) -> None:
 
 def test_claim_ticket_failing_hook(run_claim_ticket: RunClaimTicket) -> None:
     # GIVEN
-    expected: ClaimOutcome = {"exit_code": 3, "output": "", "claim_file": None}
+    expected: ClaimOutcome = {
+        "exit_code": 3,
+        "output": "CLAIM_TICKET_HOOK failed with exit code 3: hook wrote nothing to stderr\n",
+        "claim_file": None,
+    }
     # WHEN
     env = dict(os.environ)
     env["CLAIM_TICKET_HOOK"] = "fake-hook"

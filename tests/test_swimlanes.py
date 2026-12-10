@@ -2419,7 +2419,10 @@ def test_pull_working_to_working_moves_despite_unrelated_count_failure(
     )
     # THEN
     assert run.result.exit_code == 3
-    assert run.result.output == "ticket-bug\n"
+    assert run.result.output == (
+        "ticket-bug\n"
+        "COUNT_HOOK failed with exit code 3: hook wrote nothing to stderr\n"
+    )
     assert run.moved == ("ticket-bug",)
 
 

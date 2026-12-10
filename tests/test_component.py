@@ -1186,7 +1186,9 @@ def test_component_finish_with_another_ticket_token_does_not_move(
         # THEN the finish exits 1 with no output
         assert isinstance(finish_result.exception, SystemExit)
         assert finish_result.exit_code == 1
-        assert finish_result.output == ""
+        assert finish_result.output == (
+            "FINISH_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
 
         # AND the mock backend still holds both tickets with their own tokens
         assert read_mock_backend_state() == MockBackendState(
@@ -2068,7 +2070,9 @@ def test_component_discard_removes_claimed_ticket_and_its_wip(
 
         # THEN the read exits 1 because the ticket is gone
         assert state_result.exit_code == 1
-        assert state_result.output == ""
+        assert state_result.output == (
+            "GET_STATE_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
 
         # WHEN the operator counts Backlog and In Progress
         backlog_count_result = CliRunner().invoke(
@@ -2205,12 +2209,18 @@ def test_component_discard_makes_token_invalid(
         # THEN each later command exits 1 with no output
         assert isinstance(stop_result.exception, SystemExit)
         assert stop_result.exit_code == 1
-        assert stop_result.output == ""
+        assert stop_result.output == (
+            "STOP_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
         assert isinstance(finish_result.exception, SystemExit)
         assert finish_result.exit_code == 1
-        assert finish_result.output == ""
+        assert finish_result.output == (
+            "FINISH_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
         assert second_discard_result.exit_code == 1
-        assert second_discard_result.output == ""
+        assert second_discard_result.output == (
+            "DISCARD_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
 
         # AND the mock backend holds only ticket-2
         assert read_mock_backend_state() == MockBackendState(
@@ -2299,7 +2309,9 @@ def test_component_discard_with_another_tickets_token_keeps_claim(
 
         # THEN the discard exits 1 with no output
         assert discard_result.exit_code == 1
-        assert discard_result.output == ""
+        assert discard_result.output == (
+            "DISCARD_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
 
         # AND the mock backend still holds both tickets with their own tokens
         assert read_mock_backend_state() == MockBackendState(
@@ -2364,7 +2376,9 @@ def test_component_discard_without_claim_fails(
 
         # THEN the discard exits 1 with no output
         assert discard_result.exit_code == 1
-        assert discard_result.output == ""
+        assert discard_result.output == (
+            "DISCARD_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
 
         # AND the mock backend is unchanged
         assert read_mock_backend_state() == MockBackendState(
@@ -2576,7 +2590,9 @@ def test_component_stop_ends_claim_and_ticket_can_be_claimed_again(
         # THEN the finish exits 1 because the claim is gone
         assert isinstance(finish_result.exception, SystemExit)
         assert finish_result.exit_code == 1
-        assert finish_result.output == ""
+        assert finish_result.output == (
+            "FINISH_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
 
         # WHEN the worker claims the top ticket from Backlog again
         second_claim_result = CliRunner().invoke(
@@ -2701,7 +2717,9 @@ def test_component_stop_with_another_tickets_token_keeps_claim(
         # THEN the stop exits 1 with no output
         assert isinstance(stop_result.exception, SystemExit)
         assert stop_result.exit_code == 1
-        assert stop_result.output == ""
+        assert stop_result.output == (
+            "STOP_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
 
         # AND the mock backend still holds both tickets with their own tokens
         assert read_mock_backend_state() == MockBackendState(
@@ -2767,7 +2785,9 @@ def test_component_stop_without_claim_fails(
         # THEN the stop exits 1 with no output
         assert isinstance(stop_result.exception, SystemExit)
         assert stop_result.exit_code == 1
-        assert stop_result.output == ""
+        assert stop_result.output == (
+            "STOP_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
 
         # AND the mock backend is unchanged
         assert read_mock_backend_state() == MockBackendState(
@@ -2953,7 +2973,9 @@ def test_component_adopt_rejects_ticket_already_in_system(
 
         # THEN the adopt exits 1 with no output
         assert adopt_result.exit_code == 1
-        assert adopt_result.output == ""
+        assert adopt_result.output == (
+            "ADOPT_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
 
         # AND the mock backend is unchanged
         assert read_mock_backend_state() == case.initial_state
@@ -3146,7 +3168,9 @@ def test_component_prioritize_with_unknown_after_ticket_fails(
 
         # THEN the prioritize exits 1 with no output
         assert prioritize_result.exit_code == 1
-        assert prioritize_result.output == ""
+        assert prioritize_result.output == (
+            "PRIORITIZE_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
 
         # AND the mock backend is unchanged
         assert read_mock_backend_state() == MockBackendState(
@@ -3647,12 +3671,18 @@ def test_component_fabricated_token_cannot_act_on_ticket(
         # THEN each command exits 1 with no output
         assert isinstance(finish_result.exception, SystemExit)
         assert finish_result.exit_code == 1
-        assert finish_result.output == ""
+        assert finish_result.output == (
+            "FINISH_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
         assert isinstance(stop_result.exception, SystemExit)
         assert stop_result.exit_code == 1
-        assert stop_result.output == ""
+        assert stop_result.output == (
+            "STOP_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
         assert discard_result.exit_code == 1
-        assert discard_result.output == ""
+        assert discard_result.output == (
+            "DISCARD_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
 
         # WHEN the closing command runs
         closing_hook = (
@@ -4206,7 +4236,9 @@ def test_component_continue_without_claim_fails(
         # THEN the continue exits 1 with no output
         assert isinstance(continue_result.exception, SystemExit)
         assert continue_result.exit_code == 1
-        assert continue_result.output == ""
+        assert continue_result.output == (
+            "CONTINUE_HOOK failed with exit code 1: hook wrote nothing to stderr\n"
+        )
 
         # AND the mock backend is unchanged
         assert read_mock_backend_state() == MockBackendState(
