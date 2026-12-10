@@ -153,13 +153,25 @@ routing. Do not assume them.
      columns, swimlanes as rows, tickets grouped by
      sub-state in each cell, WIP limits beside the
      counts, at-limit columns and rows marked.
+   - A column with an infinite WIP limit — intake,
+     terminal — has a `-` button in its header.
+     Clicking it collapses the column to its header,
+     count still showing, and clicking `+` expands it
+     again. The page remembers the choice, so a
+     regenerated board opens as it was left. Finite
+     columns do not collapse; their height is bounded
+     by the limit. Without JavaScript every column
+     renders expanded.
    - `--css FILE` replaces the default styling with
-     the file's contents.
+     the file's contents. Collapse rides on the
+     `collapsible`, `collapse-toggle`, and `collapsed`
+     classes, which the file may restyle.
    - It reads describe, count, and the list-state hook
      (`LIST_STATE_HOOK`), which lists the tickets in a
      state with their sub-state and lane.
    - If you need the board contract, read
-     `../../design/028-static-html-board-view.md`,
+     `../../design/028-static-html-board-view.md` and
+     `../../design/032-collapse-infinite-columns.md`,
      then stop and return to this file.
 8. To measure how long a ticket sat in each state
    and sub-state, run `times <ticket>`.
