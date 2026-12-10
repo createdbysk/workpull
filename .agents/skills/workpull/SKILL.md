@@ -66,6 +66,11 @@ routing. Do not assume them.
   dark. If you need the contract, read
   `../../design/035-declaration-is-the-feature-gate.md`,
   then stop and return to this file.
+- When a hook fails, the refusal names the hook and
+  its exit code and carries its stderr, or says the
+  hook wrote nothing. Fix the named hook; a claim
+  token in its stderr is redacted, and the claim
+  hook's stderr is withheld whole.
 - Release notes land with the change. Every landing
   that changes operator-visible behavior — commands,
   config, hooks, refusals, rendered output — adds its

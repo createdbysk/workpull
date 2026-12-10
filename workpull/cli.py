@@ -208,6 +208,46 @@ def run_hook(hook_command: str, env: dict[str, str]) -> HookResult:
     return HookResult(result.returncode, result.stdout, result.stderr)
 
 
+def _raise_hook_failure(
+    name: str,
+    result: HookResult,
+    secret: str | None = None,
+    withhold_stderr: bool = False,
+) -> None:
+    """Refuse a failed hook, never silently (design 033).
+
+    The refusal names the hook's env var and the exit
+    code, and carries the hook's stderr. Empty or
+    whitespace-only stderr is said out loud. A secret
+    the hook was presented is redacted from its stderr;
+    the claim hook mints the token, so its stderr is
+    withheld whole: it may carry a token core has
+    never seen. The hook's exit code is preserved.
+    """
+    stderr = result.stderr.strip()
+    if not stderr:
+        click.echo(
+            f"{name} failed with exit code {result.returncode}: "
+            "hook wrote nothing to stderr",
+            err=True,
+        )
+    elif withhold_stderr:
+        click.echo(
+            f"{name} failed with exit code {result.returncode}: "
+            "hook stderr withheld because it may contain "
+            "the claim token",
+            err=True,
+        )
+    else:
+        if secret:
+            stderr = stderr.replace(secret, "[redacted]")
+        click.echo(
+            f"{name} failed with exit code {result.returncode}:\n{stderr}",
+            err=True,
+        )
+    raise click.exceptions.Exit(result.returncode)
+
+
 def _limit_error(name: str, limit: Any, minimum: int, allow_inf: bool) -> str | None:
     if isinstance(limit, bool):
         return f"invalid wip_limit: {name!r} -> {limit!r}"
@@ -607,7 +647,7 @@ def claim_ticket(
             hook, {"WORKPULL_STATE": state, "WORKPULL_TIMESTAMP": clock()}
         )
         if result.returncode != 0:
-            raise click.exceptions.Exit(result.returncode)
+            _raise_hook_failure("CLAIM_TICKET_HOOK", result, withhold_stderr=True)
         try:
             claim = tomllib.loads(result.stdout)
         except tomllib.TOMLDecodeError as exc:
@@ -654,11 +694,7 @@ def describe(run_hook_fn: RunHook) -> None:
         raise click.exceptions.Exit(2)
     result = run_hook_fn(hook, {})
     if result.returncode != 0:
-        if result.stderr:
-            click.echo(result.stderr, err=True, nl=False)
-        else:
-            click.echo("describe hook failed", err=True)
-        raise click.exceptions.Exit(result.returncode or 1)
+        _raise_hook_failure("DESCRIBE_HOOK", result)
     try:
         view = tomllib.loads(result.stdout)
     except tomllib.TOMLDecodeError as exc:
@@ -768,7 +804,7 @@ def adopt(ticket: str, lane: str, run_hook_fn: RunHook, clock: Clock) -> None:
         hook_env["WORKPULL_TO_STATE"] = to_state
     result = run_hook_fn(hook, hook_env)
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("ADOPT_HOOK", result)
     ticket_id = result.stdout.strip()
     if not ticket_id:
         click.echo("adopt hook returned no ticket id", err=True)
@@ -784,7 +820,7 @@ def prioritize(ticket: str, after: str, run_hook_fn: RunHook) -> None:
         raise click.exceptions.Exit(2)
     result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_AFTER": after})
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("PRIORITIZE_HOOK", result)
     ticket_id = result.stdout.strip()
     if not ticket_id:
         click.echo("prioritize hook returned no ticket id", err=True)
@@ -810,7 +846,7 @@ def discard(
         },
     )
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("DISCARD_HOOK", result, secret=token)
     ticket_id = result.stdout.strip()
     if not ticket_id:
         click.echo("discard hook returned no ticket id", err=True)
@@ -894,7 +930,7 @@ def count(state: str, run_hook_fn: RunHook) -> None:
         raise click.exceptions.Exit(2)
     result = run_hook_fn(hook, {"WORKPULL_STATE": state})
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("COUNT_HOOK", result)
     try:
         counts = tomllib.loads(result.stdout)
     except tomllib.TOMLDecodeError as exc:
@@ -933,7 +969,7 @@ def get_state(ticket: str, run_hook_fn: RunHook) -> None:
         raise click.exceptions.Exit(2)
     result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket})
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("GET_STATE_HOOK", result)
     state = result.stdout.strip()
     if not state:
         click.echo("get-state hook returned no state", err=True)
@@ -948,7 +984,7 @@ def _fetch_current_state(ticket: str, run_hook_fn: RunHook) -> str:
         raise click.exceptions.Exit(2)
     result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket})
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("GET_STATE_HOOK", result)
     state = result.stdout.strip()
     if not state:
         click.echo("get-state hook returned no state", err=True)
@@ -963,7 +999,7 @@ def _fetch_describe_view(run_hook_fn: RunHook) -> dict[str, Any]:
         raise click.exceptions.Exit(2)
     result = run_hook_fn(hook, {})
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("DESCRIBE_HOOK", result)
     try:
         view = tomllib.loads(result.stdout)
     except tomllib.TOMLDecodeError as exc:
@@ -1068,7 +1104,7 @@ def _fetch_counts(
         raise click.exceptions.Exit(2)
     result = run_hook_fn(hook, {"WORKPULL_STATE": to_state})
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("COUNT_HOOK", result)
     try:
         counts = tomllib.loads(result.stdout)
     except tomllib.TOMLDecodeError as exc:
@@ -1143,7 +1179,7 @@ def _fetch_list_state(
         raise click.exceptions.Exit(2)
     result = run_hook_fn(hook, {"WORKPULL_STATE": state})
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("LIST_STATE_HOOK", result)
     try:
         doc = tomllib.loads(result.stdout)
     except tomllib.TOMLDecodeError as exc:
@@ -1443,7 +1479,7 @@ def _system_move(
         },
     )
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("SYSTEM_MOVE_HOOK", result)
     if not result.stdout.strip():
         click.echo("system move hook returned no ticket id", err=True)
         raise click.exceptions.Exit(2)
@@ -1482,7 +1518,7 @@ def _fetch_pull_candidates(state: str, run_hook_fn: RunHook) -> list[str]:
     hook = os.environ["LIST_DONE_HOOK"]
     result = run_hook_fn(hook, {"WORKPULL_STATE": state})
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("LIST_DONE_HOOK", result)
     try:
         done = tomllib.loads(result.stdout)
     except tomllib.TOMLDecodeError as exc:
@@ -1730,7 +1766,7 @@ def set_lane(ticket: str, lane: str, token_file: TextIO, run_hook_fn: RunHook) -
         },
     )
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("SET_LANE_HOOK", result, secret=token)
     ticket_id = result.stdout.strip()
     if not ticket_id:
         click.echo("set-lane hook returned no ticket id", err=True)
@@ -1772,7 +1808,7 @@ def finish(ticket: str, token_file: TextIO, run_hook_fn: RunHook, clock: Clock) 
         },
     )
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("FINISH_HOOK", result, secret=token)
     ticket_id = result.stdout.strip()
     if not ticket_id:
         click.echo("finish hook returned no ticket id", err=True)
@@ -1817,7 +1853,7 @@ def continue_ticket(
         },
     )
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("CONTINUE_HOOK", result, secret=token)
     ticket_id = result.stdout.strip()
     if not ticket_id:
         click.echo("continue hook returned no ticket id", err=True)
@@ -1855,7 +1891,7 @@ def stop(ticket: str, token_file: TextIO, run_hook_fn: RunHook, clock: Clock) ->
         },
     )
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("STOP_HOOK", result, secret=token)
     ticket_id = result.stdout.strip()
     if not ticket_id:
         click.echo("stop hook returned no ticket id", err=True)
@@ -1999,7 +2035,7 @@ def times(ticket: str, run_hook_fn: RunHook) -> None:
         raise click.exceptions.Exit(2)
     result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket})
     if result.returncode != 0:
-        raise click.exceptions.Exit(result.returncode)
+        _raise_hook_failure("GET_TIMES_HOOK", result)
     try:
         doc = tomllib.loads(result.stdout)
     except tomllib.TOMLDecodeError as exc:

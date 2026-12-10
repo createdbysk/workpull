@@ -321,7 +321,11 @@ def test_pull_failure_mid_sweep_leaves_earlier_moves_standing(
         FakeTicket("ticket-2", "In Progress", "a0", True),
         FakeTicket("ticket-3", "Backlog", "a0", True),
     )
-    expected: PullOutcome = {"exit_code": 3, "output": "ticket-1\n"}
+    expected: PullOutcome = {
+        "exit_code": 3,
+        "output": "ticket-1\n"
+        + "SYSTEM_MOVE_HOOK failed with exit code 3: hook wrote nothing to stderr\n",
+    }
     expected_tickets = (
         FakeTicket("ticket-1", "Done", "a0", False),
         FakeTicket("ticket-2", "In Progress", "a0", True),
@@ -361,13 +365,15 @@ def _pull_hook_failure_mid_sweep_case_id(
             case_name="count_fails_mid_sweep",
             overrides={"count:In Work": HookResult(3, "", "")},
             expected_exit_code=3,
-            expected_output="ticket-1\n",
+            expected_output="ticket-1\n"
+            + "COUNT_HOOK failed with exit code 3: hook wrote nothing to stderr\n",
         ),
         PullHookFailureMidSweepCase(
             case_name="list_done_fails_mid_sweep",
             overrides={"list-done:In Work": HookResult(3, "", "")},
             expected_exit_code=3,
-            expected_output="ticket-1\n",
+            expected_output="ticket-1\n"
+            + "LIST_DONE_HOOK failed with exit code 3: hook wrote nothing to stderr\n",
         ),
     ],
     ids=_pull_hook_failure_mid_sweep_case_id,
@@ -445,7 +451,7 @@ def _pull_failure_case_id(case: PullFailureCase) -> str:
             unset_hooks=(),
             overrides={"describe": HookResult(3, "", "")},
             expected_exit_code=3,
-            expected_output="",
+            expected_output="DESCRIBE_HOOK failed with exit code 3: hook wrote nothing to stderr\n",
         ),
         PullFailureCase(
             case_name="invalid_describe_toml",

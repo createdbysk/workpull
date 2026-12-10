@@ -964,7 +964,7 @@ def _list_done_failure_case_id(case: ListDoneFailureCase) -> str:
             case_name="failing_hook",
             list_done_result=HookResult(3, "", ""),
             expected_exit_code=3,
-            expected_output="",
+            expected_output="LIST_DONE_HOOK failed with exit code 3: hook wrote nothing to stderr\n",
         ),
         ListDoneFailureCase(
             case_name="invalid_toml",
@@ -1076,7 +1076,10 @@ def test_finish_pull_count_failure(run_finish: RunFinish) -> None:
     # THEN
     actual: TicketOutcome = finish_outcome(result)
     assert expected == actual
-    assert result.output == ""
+    assert (
+        result.output
+        == "COUNT_HOOK failed with exit code 3: hook wrote nothing to stderr\n"
+    )
     assert "fake-list-done" in run.called_hooks
     assert run.called_hooks.count("fake-system-move") == 1
 
@@ -1268,7 +1271,7 @@ def _pull_system_move_failure_case_id(case: PullSystemMoveFailureCase) -> str:
             case_name="failing_hook",
             pull_system_move_result=HookResult(3, "", ""),
             expected_exit_code=3,
-            expected_output="",
+            expected_output="SYSTEM_MOVE_HOOK failed with exit code 3: hook wrote nothing to stderr\n",
         ),
         PullSystemMoveFailureCase(
             case_name="empty_ticket_id",
@@ -1444,7 +1447,7 @@ def _walk_failure_case_id(case: WalkFailureCase) -> str:
             list_in_progress_result=HookResult(3, "", ""),
             system_move_in_progress_result=HookResult(0, "ticket-4\n", ""),
             expected_exit_code=3,
-            expected_output="",
+            expected_output="LIST_DONE_HOOK failed with exit code 3: hook wrote nothing to stderr\n",
             expected_list_calls=5,
             expected_count_calls=5,
             expected_system_move_calls=2,
@@ -1455,7 +1458,7 @@ def _walk_failure_case_id(case: WalkFailureCase) -> str:
             list_in_progress_result=HookResult(0, 'tickets = ["ticket-4"]\n', ""),
             system_move_in_progress_result=HookResult(3, "", ""),
             expected_exit_code=3,
-            expected_output="",
+            expected_output="SYSTEM_MOVE_HOOK failed with exit code 3: hook wrote nothing to stderr\n",
             expected_list_calls=5,
             expected_count_calls=5,
             expected_system_move_calls=3,

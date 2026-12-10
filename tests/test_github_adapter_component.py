@@ -287,7 +287,9 @@ def test_component_end_to_end_flow(
     assert adopt_two.exception is None
     assert adopt_two.output.strip() == "2"
     assert adopt_again.exit_code == 1
-    assert adopt_again.output.strip() == ""
+    assert adopt_again.output.strip() == (
+        "ADOPT_HOOK failed with exit code 1: hook wrote nothing to stderr"
+    )
     assert first_claim.exception is None
     assert first_claim.output.strip() == "1"
     assert first_move.exception is None
@@ -355,7 +357,9 @@ def test_component_prioritize_changes_claim_order(
     assert stop.exception is None
     assert stop.output.strip() == "2"
     assert wrong_stop.exit_code == 1
-    assert wrong_stop.output.strip() == ""
+    assert wrong_stop.output.strip() == (
+        "STOP_HOOK failed with exit code 1: hook wrote nothing to stderr"
+    )
 
 
 def test_component_adopt_in_progress_issue_enters_matching_state(
