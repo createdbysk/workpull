@@ -101,6 +101,22 @@ may not have taken.
   Absent or `false` is dark; an empty table is refused.
   Action: none unless a toggle is declared for your
   board.
+- Columns can declare a lower limit as well as their
+  upper WIP limit (#56, lower limits). A
+  `[lower_limits]` table in `workpull.toml`, naming
+  only the columns to watch — typically Options and
+  Backlog — is a replenishment signal, never a gate:
+  nothing refuses because a column is below it.
+  `count <state>` appends `below_lower_limit = true`
+  or `false` for a watched column, and the board
+  header of a column below its lower limit is tinted
+  and reads `below lower limit N`. A partial or
+  inconsistent declaration — an undeclared state, a
+  negative or non-integer entry, an empty table, or
+  a lower limit above the WIP limit — refuses where
+  the config is read. Action: none unless adopting;
+  a board declaring no lower limits is unchanged.
+  See `design/037-lower-limits.md`.
 
 ### Changed
 
