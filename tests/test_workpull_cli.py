@@ -52,6 +52,7 @@ def test_top_level_help_lists_commands(
               pull          Pull done tickets into open slots.
               set-lane      Set a ticket's lane.
               stop          Stop work on a ticket.
+              times         Show a ticket's enter and exit times per state and sub-state.
             """),
     }
     # WHEN

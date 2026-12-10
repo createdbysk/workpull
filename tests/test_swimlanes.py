@@ -869,6 +869,10 @@ def run_lane_finish(runner: CliRunner) -> RunLaneFinish:
         moved_tickets: set[str] = set()
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+            # Core stamps mutating hooks with
+            # WORKPULL_TIMESTAMP (design 029); the
+            # exact stamp is pinned in test_times.py.
+            hook_env.pop("WORKPULL_TIMESTAMP", None)
             called_hooks.append(hook)
             if hook == env.get("GET_STATE_HOOK"):
                 if hook_env != {"WORKPULL_TICKET": ticket}:
@@ -1209,6 +1213,10 @@ def test_claim_in_default_lane_then_finish_then_set_lane_then_continue_then_fini
     called_hooks: list[str] = []
 
     def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+        # Core stamps mutating hooks with
+        # WORKPULL_TIMESTAMP (design 029); the
+        # exact stamp is pinned in test_times.py.
+        hook_env.pop("WORKPULL_TIMESTAMP", None)
         called_hooks.append(hook)
         if hook == "fake-claim-ticket":
             if hook_env != {"WORKPULL_STATE": "Backlog"}:
@@ -1379,6 +1387,10 @@ def run_lane_pull(runner: CliRunner) -> RunLanePull:
         states = list(tomllib.loads(describe_result.stdout)["states"])
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+            # Core stamps mutating hooks with
+            # WORKPULL_TIMESTAMP (design 029); the
+            # exact stamp is pinned in test_times.py.
+            hook_env.pop("WORKPULL_TIMESTAMP", None)
             called_hooks.append(hook)
             if hook == env.get("DESCRIBE_HOOK"):
                 if hook_env != {}:
@@ -1692,6 +1704,10 @@ def test_finish_walk_lane_room_in_priority_order(
     moved: list[str] = []
 
     def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+        # Core stamps mutating hooks with
+        # WORKPULL_TIMESTAMP (design 029); the
+        # exact stamp is pinned in test_times.py.
+        hook_env.pop("WORKPULL_TIMESTAMP", None)
         if hook == "fake-get-state":
             if set(hook_env) != {"WORKPULL_TICKET"}:
                 return HookResult(1, "", "")
@@ -1788,6 +1804,10 @@ def run_lane_adopt(runner: CliRunner) -> RunLaneAdopt:
         captured_env: dict[str, str] = {}
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+            # Core stamps mutating hooks with
+            # WORKPULL_TIMESTAMP (design 029); the
+            # exact stamp is pinned in test_times.py.
+            hook_env.pop("WORKPULL_TIMESTAMP", None)
             called_hooks.append(hook)
             if hook == env.get("GET_STATE_HOOK"):
                 if hook_env != {"WORKPULL_TICKET": ticket}:
@@ -2090,6 +2110,10 @@ def _run_multi_finish(
     ticket_moved = {"moved": False}
 
     def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+        # Core stamps mutating hooks with
+        # WORKPULL_TIMESTAMP (design 029); the
+        # exact stamp is pinned in test_times.py.
+        hook_env.pop("WORKPULL_TIMESTAMP", None)
         called_hooks.append(hook)
         if hook == "fake-get-state":
             if hook_env != {"WORKPULL_TICKET": "ticket-1"}:
@@ -2350,6 +2374,10 @@ def _run_multi_adopt(
     captured_env: dict[str, str] = {}
 
     def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+        # Core stamps mutating hooks with
+        # WORKPULL_TIMESTAMP (design 029); the
+        # exact stamp is pinned in test_times.py.
+        hook_env.pop("WORKPULL_TIMESTAMP", None)
         called_hooks.append(hook)
         if hook == "fake-get-state":
             if hook_env != {"WORKPULL_TICKET": "ticket-1"}:

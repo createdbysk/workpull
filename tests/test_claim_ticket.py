@@ -39,7 +39,7 @@ def write_mock_hook(ticket_id: str, token: str, hook_command: HookCommand) -> st
         "import os, sys\n"
         "if os.environ.get('WORKPULL_STATE') != 'Develop':\n"
         "    sys.exit(1)\n"
-        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_STATE'}:\n"
+        "if {key for key in os.environ if key.startswith('WORKPULL_')} != {'WORKPULL_STATE', 'WORKPULL_TIMESTAMP'}:\n"
         "    sys.exit(1)\n"
         f'sys.stdout.write(\'ticket = "{ticket_id}"\\ntoken = "{token}"\\n\')\n'
     )
@@ -59,6 +59,10 @@ def claim_ticket_outcome(result: Result) -> ClaimOutcome:
 def run_claim_ticket(runner: CliRunner) -> RunClaimTicket:
     def _run(state: str, env: dict[str, str], hook_result: HookResult) -> Result:
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+            # Core stamps mutating hooks with
+            # WORKPULL_TIMESTAMP (design 029); the
+            # exact stamp is pinned in test_times.py.
+            hook_env.pop("WORKPULL_TIMESTAMP", None)
             if hook != env.get("CLAIM_TICKET_HOOK"):
                 return HookResult(1, "", "")
             if hook_env != {"WORKPULL_STATE": state}:

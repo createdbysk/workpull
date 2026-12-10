@@ -166,7 +166,7 @@ def main():
             sys.exit(1)
         sys.stdout.write(ticket["state"] + "\n")
     elif hook == "claim-ticket":
-        check_env({"WORKPULL_STATE"})
+        check_env({"WORKPULL_STATE", "WORKPULL_TIMESTAMP"})
         state_name = os.environ["WORKPULL_STATE"]
         candidates = [
             ticket
@@ -183,7 +183,7 @@ def main():
         ticket_id = ticket["ticket"]
         sys.stdout.write('ticket = "' + ticket_id + '"\ntoken = "token-' + ticket_id + '"\n')
     elif hook == "finish":
-        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN"})
+        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN", "WORKPULL_TIMESTAMP"})
         ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
         if (
             ticket is None
@@ -196,7 +196,7 @@ def main():
         save_state(state)
         sys.stdout.write(ticket["ticket"] + "\n")
     elif hook == "continue":
-        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN"})
+        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN", "WORKPULL_TIMESTAMP"})
         ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
         if (
             ticket is None
@@ -208,7 +208,7 @@ def main():
         save_state(state)
         sys.stdout.write(ticket["ticket"] + "\n")
     elif hook == "stop":
-        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN"})
+        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN", "WORKPULL_TIMESTAMP"})
         ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
         if (
             ticket is None
@@ -233,7 +233,7 @@ def main():
         names = ", ".join('"' + ticket["ticket"] + '"' for ticket in done)
         sys.stdout.write("tickets = [" + names + "]\n")
     elif hook == "system-move":
-        check_env({"WORKPULL_TICKET", "WORKPULL_TO_STATE"})
+        check_env({"WORKPULL_TICKET", "WORKPULL_TO_STATE", "WORKPULL_TIMESTAMP"})
         ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
         to_state = os.environ["WORKPULL_TO_STATE"]
         if (
@@ -248,7 +248,7 @@ def main():
         save_state(state)
         sys.stdout.write(ticket["ticket"] + "\n")
     elif hook == "discard":
-        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN"})
+        check_env({"WORKPULL_TICKET", "WORKPULL_TOKEN", "WORKPULL_TIMESTAMP"})
         ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
         if ticket is None or ticket["token"] != os.environ["WORKPULL_TOKEN"]:
             sys.exit(1)
@@ -256,7 +256,7 @@ def main():
         save_state(state)
         sys.stdout.write(ticket["ticket"] + "\n")
     elif hook == "adopt":
-        check_env({"WORKPULL_TICKET", "WORKPULL_LANE"})
+        check_env({"WORKPULL_TICKET", "WORKPULL_LANE", "WORKPULL_TIMESTAMP"})
         ticket_id = os.environ["WORKPULL_TICKET"]
         if ticket_id not in state["unadopted"]:
             sys.exit(1)
@@ -540,31 +540,50 @@ def _two_backlog_tickets_state() -> MockBackendState:
         MockBackendEnvCase(
             case_name="claim_ticket",
             hook="claim-ticket",
-            env={"WORKPULL_STATE": "Backlog"},
+            env={
+                "WORKPULL_STATE": "Backlog",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_unclaimed_ticket_1_state(),
         ),
         MockBackendEnvCase(
             case_name="finish",
             hook="finish",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-1"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TOKEN": "token-ticket-1",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_claimed_ticket_1_state(),
         ),
         MockBackendEnvCase(
             case_name="continue",
             hook="continue",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-1"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TOKEN": "token-ticket-1",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_done_ticket_1_state(),
         ),
         MockBackendEnvCase(
             case_name="stop",
             hook="stop",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-1"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TOKEN": "token-ticket-1",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_claimed_ticket_1_state(),
         ),
         MockBackendEnvCase(
             case_name="system_move",
             hook="system-move",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TO_STATE": "In Progress"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TO_STATE": "In Progress",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_done_unclaimed_ticket_1_state(),
         ),
         MockBackendEnvCase(
@@ -576,13 +595,21 @@ def _two_backlog_tickets_state() -> MockBackendState:
         MockBackendEnvCase(
             case_name="discard",
             hook="discard",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-1"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TOKEN": "token-ticket-1",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_claimed_ticket_1_state(),
         ),
         MockBackendEnvCase(
             case_name="adopt",
             hook="adopt",
-            env={"WORKPULL_TICKET": "ticket-9", "WORKPULL_LANE": "WORKPULL_NO_LANE"},
+            env={
+                "WORKPULL_TICKET": "ticket-9",
+                "WORKPULL_LANE": "WORKPULL_NO_LANE",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_unadopted_ticket_9_state(),
         ),
         MockBackendEnvCase(
@@ -642,79 +669,131 @@ def test_mock_backend_rejects_extra_workpull_env(
         MockBackendErrorCase(
             case_name="finish_rejects_unknown_ticket",
             hook="finish",
-            env={"WORKPULL_TICKET": "ticket-9", "WORKPULL_TOKEN": "token-ticket-9"},
+            env={
+                "WORKPULL_TICKET": "ticket-9",
+                "WORKPULL_TOKEN": "token-ticket-9",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_claimed_ticket_1_state(),
         ),
         MockBackendErrorCase(
             case_name="finish_rejects_wrong_token",
             hook="finish",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-2"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TOKEN": "token-ticket-2",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_claimed_ticket_1_state(),
         ),
         MockBackendErrorCase(
             case_name="finish_rejects_done_ticket",
             hook="finish",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-1"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TOKEN": "token-ticket-1",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_done_ticket_1_state(),
         ),
         MockBackendErrorCase(
             case_name="continue_rejects_unknown_ticket",
             hook="continue",
-            env={"WORKPULL_TICKET": "ticket-9", "WORKPULL_TOKEN": "token-ticket-9"},
+            env={
+                "WORKPULL_TICKET": "ticket-9",
+                "WORKPULL_TOKEN": "token-ticket-9",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_claimed_ticket_1_state(),
         ),
         MockBackendErrorCase(
             case_name="continue_rejects_wrong_token",
             hook="continue",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-2"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TOKEN": "token-ticket-2",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_claimed_ticket_1_state(),
         ),
         MockBackendErrorCase(
             case_name="continue_rejects_in_work_ticket",
             hook="continue",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-1"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TOKEN": "token-ticket-1",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_claimed_ticket_1_state(),
         ),
         MockBackendErrorCase(
             case_name="stop_rejects_unknown_ticket",
             hook="stop",
-            env={"WORKPULL_TICKET": "ticket-9", "WORKPULL_TOKEN": "token-ticket-9"},
+            env={
+                "WORKPULL_TICKET": "ticket-9",
+                "WORKPULL_TOKEN": "token-ticket-9",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_claimed_ticket_1_state(),
         ),
         MockBackendErrorCase(
             case_name="stop_rejects_wrong_token",
             hook="stop",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-2"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TOKEN": "token-ticket-2",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_claimed_ticket_1_state(),
         ),
         MockBackendErrorCase(
             case_name="stop_rejects_done_ticket",
             hook="stop",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-1"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TOKEN": "token-ticket-1",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_done_ticket_1_state(),
         ),
         MockBackendErrorCase(
             case_name="system_move_rejects_unknown_ticket",
             hook="system-move",
-            env={"WORKPULL_TICKET": "ticket-9", "WORKPULL_TO_STATE": "Done"},
+            env={
+                "WORKPULL_TICKET": "ticket-9",
+                "WORKPULL_TO_STATE": "Done",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_done_ticket_1_state(),
         ),
         MockBackendErrorCase(
             case_name="system_move_rejects_in_work_ticket",
             hook="system-move",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TO_STATE": "Done"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TO_STATE": "Done",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_claimed_ticket_1_state(),
         ),
         MockBackendErrorCase(
             case_name="system_move_rejects_claimed_done_ticket",
             hook="system-move",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TO_STATE": "In Progress"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TO_STATE": "In Progress",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_done_ticket_1_state(),
         ),
         MockBackendErrorCase(
             case_name="system_move_rejects_wrong_to_state",
             hook="system-move",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TO_STATE": "Done"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TO_STATE": "Done",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_done_unclaimed_ticket_1_state(),
         ),
         MockBackendErrorCase(
@@ -732,13 +811,21 @@ def test_mock_backend_rejects_extra_workpull_env(
         MockBackendErrorCase(
             case_name="discard_rejects_unknown_ticket",
             hook="discard",
-            env={"WORKPULL_TICKET": "ticket-9", "WORKPULL_TOKEN": "token-ticket-9"},
+            env={
+                "WORKPULL_TICKET": "ticket-9",
+                "WORKPULL_TOKEN": "token-ticket-9",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_claimed_ticket_1_state(),
         ),
         MockBackendErrorCase(
             case_name="discard_rejects_wrong_token",
             hook="discard",
-            env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_TOKEN": "token-ticket-2"},
+            env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_TOKEN": "token-ticket-2",
+                "WORKPULL_TIMESTAMP": "2026-12-09T19:00:00.000000Z",
+            },
             initial_state=_claimed_ticket_1_state(),
         ),
         MockBackendErrorCase(

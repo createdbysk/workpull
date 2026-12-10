@@ -105,6 +105,31 @@ routing. Do not assume them.
    - If you need the board contract, read
      `../../design/028-static-html-board-view.md`,
      then stop and return to this file.
+7. To measure how long a ticket sat in each state
+   and sub-state, run `times <ticket>`.
+   - It prints the ticket's intervals as TOML, in
+     the order it lived them: state, sub-state
+     (wait, in work, done), entered, and exited
+     when the interval has closed. The interval it
+     sits in now has no exited yet.
+   - Queue time is the wait intervals, touch time
+     the in-work intervals, and
+     finished-but-not-pulled time the done
+     intervals. Lead time and the flow charts
+     derive from these intervals; they are not
+     computed here.
+   - Core stamps every mutating hook call with
+     `WORKPULL_TIMESTAMP`, one clock in UTC, and
+     the backend records the history. A ticket
+     adopted before recording began answers only
+     the intervals recorded since; an empty answer
+     is `intervals = []`.
+   - It reads the get-times hook
+     (`GET_TIMES_HOOK`), which answers one ticket's
+     intervals.
+   - If you need the times contract, read
+     `../../design/029-enter-exit-times.md`, then
+     stop and return to this file.
 
 ## Progressive discovery
 
@@ -116,6 +141,6 @@ not load a document for a later step while you are on an earlier one.
 
 The available commands are describe, claim-ticket, adopt,
 prioritize, get-state, count, finish, continue, stop,
-discard, pull, set-lane, and board. Do not use ready,
+discard, pull, set-lane, board, and times. Do not use ready,
 and do not invent its command, until its requirement,
 design, and implementation documents exist.

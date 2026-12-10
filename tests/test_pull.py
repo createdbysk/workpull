@@ -98,6 +98,10 @@ def run_pull(runner: CliRunner) -> RunPull:
         system_moves: list[SystemMoveCall] = []
 
         def _fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
+            # Core stamps mutating hooks with
+            # WORKPULL_TIMESTAMP (design 029); the
+            # exact stamp is pinned in test_times.py.
+            hook_env.pop("WORKPULL_TIMESTAMP", None)
             called_hooks.append(hook)
             if hook == env.get("DESCRIBE_HOOK"):
                 if hook_env != {}:
@@ -554,7 +558,7 @@ def main():
         names = ", ".join('"' + ticket["ticket"] + '"' for ticket in done)
         sys.stdout.write("tickets = [" + names + "]\n")
     elif hook == "system-move":
-        check_env({"WORKPULL_TICKET", "WORKPULL_TO_STATE"})
+        check_env({"WORKPULL_TICKET", "WORKPULL_TO_STATE", "WORKPULL_TIMESTAMP"})
         ticket_id = os.environ["WORKPULL_TICKET"]
         to_state = os.environ["WORKPULL_TO_STATE"]
         for ticket in state["tickets"]:
