@@ -60,28 +60,38 @@ the hooks inherit:
   not set, the file is read from the repository's
   default branch.
 
-Point each Workpull hook at the matching script,
+Point each Workpull hook at the matching script, in
+one `workpull-hooks.toml` in the working directory,
 replacing `<python>` with the Python 3.12 interpreter
 and `<path>` with this directory's path:
 
-- `DESCRIBE_HOOK="<python> <path>/describe.py"`
-- `ADOPT_HOOK="<python> <path>/adopt.py"`
-- `PRIORITIZE_HOOK="<python> <path>/prioritize.py"`
-- `CLAIM_TICKET_HOOK="<python> <path>/claim_ticket.py"`
-- `STOP_HOOK="<python> <path>/stop.py"`
-- `FINISH_HOOK="<python> <path>/finish.py"`
-- `CONTINUE_HOOK="<python> <path>/continue.py"`
-- `DISCARD_HOOK="<python> <path>/discard.py"`
-- `COUNT_HOOK="<python> <path>/count.py"`
-- `GET_STATE_HOOK="<python> <path>/get_state.py"`
-- `LIST_DONE_HOOK="<python> <path>/list_done.py"`
-- `LIST_STATE_HOOK="<python> <path>/list_state.py"`
-- `SYSTEM_MOVE_HOOK="<python> <path>/system_move.py"`
-- `GET_LANE_HOOK="<python> <path>/get_lane.py"`
-- `SET_LANE_HOOK="<python> <path>/set_lane.py"`
-- `GET_TIMES_HOOK="<python> <path>/get_times.py"`
-- `GET_TYPE_HOOK="<python> <path>/get_type.py"`
-- `RELEASE_HOOK="<python> <path>/release.py"`
+```toml
+[hooks]
+describe = "<python> <path>/describe.py"
+adopt = "<python> <path>/adopt.py"
+prioritize = "<python> <path>/prioritize.py"
+claim-ticket = "<python> <path>/claim_ticket.py"
+stop = "<python> <path>/stop.py"
+finish = "<python> <path>/finish.py"
+continue = "<python> <path>/continue.py"
+discard = "<python> <path>/discard.py"
+count = "<python> <path>/count.py"
+get-state = "<python> <path>/get_state.py"
+list-done = "<python> <path>/list_done.py"
+list-state = "<python> <path>/list_state.py"
+system-move = "<python> <path>/system_move.py"
+get-lane = "<python> <path>/get_lane.py"
+set-lane = "<python> <path>/set_lane.py"
+get-times = "<python> <path>/get_times.py"
+get-type = "<python> <path>/get_type.py"
+release = "<python> <path>/release.py"
+```
+
+An env var still wins over the file for its command —
+`DESCRIBE_HOOK`, `ADOPT_HOOK`, and so on, one per
+command name above — so an existing env-var setup
+keeps working; see
+`../../design/040-single-backend-config.md`.
 
 The lane hooks are called only when `workpull.toml`
 declares `swimlanes`; a lane-free configuration never
