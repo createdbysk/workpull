@@ -1,0 +1,192 @@
+# Changelog
+
+What changed for an operator pulling a new version: what
+breaks, what is new, and what action a board's config or
+tooling needs. Entries land in Unreleased with the change
+that makes them true. There are no version numbers yet;
+Unreleased is everything since the last pull an operator
+may not have taken.
+
+## Unreleased
+
+### Breaking / Action required
+
+- Claim tokens travel by file, never by stdout or argv
+  (#49, claim token by file). `claim-ticket` now takes a
+  required claim-file argument —
+  `workpull claim-ticket <state> <claim-file>` — creates
+  it mode 600, writes the claim TOML there, and prints
+  only the ticket id; `-` is refused, there is no stdout
+  form. `finish`, `stop`, `continue`, and `discard` take
+  `<ticket> <token-file>` and `set-lane` takes
+  `<ticket> <lane> <token-file>`, where the token file
+  holds the claim TOML or the raw token, or is `-` for
+  stdin. Action: update every script and wrapper that
+  captured the claim from stdout or passed the token as
+  an argument, in the same pull; the old forms refuse.
+  The claim file must not already exist — each claim
+  takes a fresh path. Delete the claim file when the
+  claim ends.
+- A partial or inconsistent board declaration now
+  refuses where the config is read, on the first
+  operation, instead of being silently ignored or
+  failing only where the feature is exercised (#58,
+  declaration is the feature gate). This covers routes
+  declared without a `default_route`, a `default_route`
+  with no routes or naming none, an empty or malformed
+  routes table — a route that is not a list, names an
+  undeclared or repeated state, or does not run from
+  the first state to the last — a `github_project`
+  that is not a positive integer, a default or
+  expedite lane beside no swimlanes, naming no
+  declared swimlane, or equal to each other, a
+  malformed `[features]` table, and unknown keys in
+  `workpull.toml`. The refusal is the generic
+  `malformed workpull.toml` and names nothing. Action:
+  if the first command after pulling refuses that way,
+  diff your config against the list above and fix the
+  declaration that matches; a valid config is
+  unchanged and needs nothing.
+
+### Added
+
+- A lost claim token no longer locks a ticket forever
+  (#29, lost claim token). `workpull release <ticket>`
+  ends the claim without the token: the backend clears
+  it, the ticket returns to wait in its state, and the
+  lost token can never act again. Release refuses an
+  unclaimed ticket. Action: wire `RELEASE_HOOK` to use
+  the `release` command — with the GitHub adapter,
+  `RELEASE_HOOK="<python> <path>/release.py"`. See
+  `design/039-lost-claim-token.md`.
+- Dedicated lane capacity with shared slack is on the
+  mainline, gated by declaration (#42, dedicated lane
+  capacity; #57, capacities mainline). A board may
+  declare `[lane_capacities]` — each lane's dedicated
+  slice of every working column, slices summing to the
+  column's WIP limit — plus a `[slack]` table of excess
+  capacity on top of each limit that any lane past its
+  slice can borrow, in place of `[lane_limits]`. The
+  expedite lane stands outside the slices. Action:
+  none. A board that does not declare slices keeps lane
+  totals exactly as before; declare slices and slack
+  together to adopt it. See
+  `design/027-dedicated-lane-capacity.md`.
+- Enter and exit times are recorded, and
+  `workpull times <ticket>` reads a ticket's intervals
+  back (#43, enter/exit times). Core stamps mutating
+  hook calls with `WORKPULL_TIMESTAMP`, except
+  `prioritize` and `set-lane`, which are not stamped;
+  the
+  GitHub adapter stores the history in the ticket's
+  record and answers from it. Action: wire
+  `GET_TIMES_HOOK` to use the `times` command — with
+  the GitHub adapter,
+  `GET_TIMES_HOOK="<python> <path>/get_times.py"`. A
+  custom backend records the stamp its own way or
+  ignores it; history starts at each ticket's next
+  transition and cannot be backfilled. See
+  `design/029-enter-exit-times.md`.
+- The board page shows how long each ticket has been
+  in its column (#54, board age in column), as a
+  compact floored age — `<1m`, `5m`, `3h`, `2d`, `3w` —
+  with the exact entry time in the hover title.
+  Action: none with the GitHub adapter, which derives
+  the entry from recorded history. A custom list-state
+  hook may add the optional `entered` timestamp to a
+  ticket entry; omitting it renders the ticket without
+  an age, as before.
+- Infinite-limit board columns collapse to their
+  header and expand again in the browser (#59,
+  collapse infinite-limit columns), and the choice
+  persists across regenerations. Action: none. A
+  custom `--css` stylesheet that wants the collapsed
+  look styles the `collapsible`, `collapse-toggle`,
+  and `collapsed` classes; without those rules the
+  toggle still works and the column stays full width.
+- A temporary feature toggle is a boolean in one
+  `[features]` table in `workpull.toml`, passed through
+  describe (#58, declaration is the feature gate).
+  Absent or `false` is dark; an empty table is refused.
+- A backend is configured once, in one file, instead
+  of one env var per hook (#2, single backend config).
+  `workpull-hooks.toml` in the working directory
+  carries a `[hooks]` table mapping the eighteen
+  command names to hook commands;
+  `WORKPULL_HOOKS_CONFIG` names a different path. An
+  env var still wins over the file for its command, and
+  a missing file means env-only, so existing setups
+  keep working byte-identical. Action: none unless
+  adopting — copy the template from the GitHub
+  adapter README into `workpull-hooks.toml` and drop
+  the env vars. A malformed file refuses before any
+  hook runs, naming the offending command. See
+  `design/040-single-backend-config.md`.
+  Action: none unless a toggle is declared for your
+  board.
+- Columns can declare a lower limit as well as their
+  upper WIP limit (#56, lower limits). A
+  `[lower_limits]` table in `workpull.toml`, naming
+  only the columns to watch — typically Options and
+  Backlog — is a replenishment signal, never a gate:
+  nothing refuses because a column is below it.
+  `count <state>` appends `below_lower_limit = true`
+  or `false` for a watched column, and the board
+  header of a column below its lower limit is tinted
+  and reads `below lower limit N`. A partial or
+  inconsistent declaration — an undeclared state, a
+  negative or non-integer entry, an empty table, or
+  a lower limit above the WIP limit — refuses where
+  the config is read. Action: none unless adopting;
+  a board declaring no lower limits is unchanged.
+  See `design/037-lower-limits.md`.
+- Work items can carry a type distinct from their
+  route (#53, work item type). A `types` list in
+  `workpull.toml` — `types = ["Bug", "Feature"]` —
+  is passed through describe; `adopt` then takes
+  the type as a third argument, required and
+  checked against the declaration, and the GitHub
+  adapter stores it as a `workpull-type:` label.
+  `workpull get-type <ticket>` reads it back, the
+  board shows it beside the ticket id, and `times`
+  carries it above the intervals, so measurement
+  groups by type. A ticket adopted before types
+  were declared is untyped and renders as before.
+  Action: none unless adopting; a board declaring
+  no types is unchanged, and adopt refuses a type
+  argument there. To adopt types, declare the list,
+  wire `GET_TYPE_HOOK` with the GitHub adapter
+  (`GET_TYPE_HOOK="<python> <path>/get_type.py"`),
+  and pass the type at adopt from then on. See
+  `design/038-work-item-types.md`.
+
+### Changed
+
+- A refusal over an unrecognized key in a hook answer
+  now names the key (#50, unknown keys named):
+  `; unknown key: 'extra'`, or several sorted. Only
+  key names print, never values. Action: none, unless
+  tooling matches refusal text exactly — those messages
+  gained the suffix where an unknown key is present,
+  and are otherwise unchanged.
+- A hook failure refusal now names the hook and its
+  exit code and carries the hook's stderr, or says the
+  hook wrote nothing to stderr (#51, silent hook
+  failure): `DESCRIBE_HOOK failed with exit code 3:`
+  followed by the stderr, or `hook wrote nothing to
+  stderr` when it is empty. A claim token presented to
+  a hook is redacted from that stderr, and the claim
+  hook's stderr is withheld whole, because it may
+  carry the token it minted. Action: none, unless
+  scripts match exact refusal text — every
+  hook-failure message changed shape.
+
+### Fixed
+
+- De-escalating a ticket out of the expedite lane
+  respects the state limit (#55, de-escalation
+  refusal). In a working state at its cap — the limit,
+  plus slack under lane capacities — `set-lane` out of
+  expedite now refuses, because the move raises the
+  counted WIP by one; before, it could push the state
+  over its limit. Action: none.

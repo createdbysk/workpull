@@ -1,1 +1,177 @@
-# workpull
+# Workpull
+
+Workpull is a backend-agnostic, pluggable pull system. Pull work,
+claim it, finish it, then pull again. The backend defines its own
+states and limits, and decides its own routing.
+Workpull never assumes them.
+
+## Current scope
+
+The CLI has fifteen commands: `describe`, `claim-ticket`,
+`adopt`, `prioritize`, `get-state`, `get-type`, `count`, `finish`,
+`continue`, `stop`, `discard`, `pull`, `set-lane`,
+`board`, and `times`.
+`describe` returns a backend's states and limits as
+TOML. `pull` walks the whole board backwards, moving
+finished tickets into open slots; which tickets may
+enter a state is the backend's routing. Do not invent commands
+beyond these.
+
+## Install
+
+```bash
+git clone https://github.com/createdbysk/workpull.git
+```
+
+Find a Python 3.12 interpreter, in order `python`, `python3`,
+`py -3.12`, and run `<interpreter> scripts/dev.py setup`.
+
+This creates a venv and installs dev dependencies. There is no
+supported system install. After setup, use the venv Python.
+The entry point is the `workpull` command, installed in the venv.
+Plugins and adapters in this repo are examples for a checkout,
+not installed package contents.
+
+## Describe, with the mock
+
+```bash
+DESCRIBE_HOOK="python adapters/mock_describe.py" \
+  workpull describe
+```
+
+Output:
+
+```toml
+states = ["Backlog", "Done"]
+
+[wip_limits]
+"Backlog" = inf
+"Done" = inf
+```
+
+## Describe, with the GitHub issues mock
+
+```bash
+DESCRIBE_HOOK="python plugins/github/describe.py" \
+  workpull describe
+```
+
+Output:
+
+```toml
+states = ["Open", "Closed"]
+
+[wip_limits]
+"Open" = inf
+"Closed" = inf
+```
+
+The GitHub mock validates the shape of the describe contract.
+GitHub's issue states are schema, not data, so it needs no
+network call and no token, and it is not a live backend adapter.
+
+## Claim a ticket
+
+```bash
+workpull claim-ticket Backlog claim.toml
+workpull finish <ticket> claim.toml
+```
+
+`claim-ticket` writes the claim TOML, ticket and token, to
+the claim file — a new file, created mode 600 — and prints
+only the ticket id. The token is a bearer credential while
+the claim lives, so it never appears in stdout or argv:
+`finish`, `stop`, `continue`, `discard`, and `set-lane`
+read it from the claim file (or a raw token file, or `-`
+for stdin), never from a command-line argument. Delete the
+claim file when the claim ends.
+
+## Add a backend
+
+Configure a backend once, in `workpull-hooks.toml` in
+the working directory, with one `[hooks]` table mapping
+command names to hook commands — `describe`, `adopt`,
+`claim-ticket`, `prioritize`, `discard`, `count`,
+`get-state`, `get-times`, `list-done`, `list-state`,
+`system-move`, `set-lane`, `finish`, `continue`,
+`stop`, `get-lane`, `get-type`, and `release`.
+`WORKPULL_HOOKS_CONFIG` names a different path. An
+env var, for example `DESCRIBE_HOOK`, still wins over
+the file for its command, so existing setups keep
+working; a missing file means env-only. A malformed
+file refuses before any hook runs, naming the
+offending command. See
+`design/040-single-backend-config.md`. Hook commands
+are in canonical POSIX form, on every platform: POSIX
+quoting, forward slashes for paths.
+The hook's stdout must be TOML with
+`states`, a non-empty list of unique state names in walk
+order, and a `[wip_limits]` table with one entry per state:
+a positive integer for a finite limit, or `inf` for unlimited.
+It may also carry a `swimlanes` list, a `default_lane`,
+an `expedite_lane`, and
+a `[lane_limits]` table with one limit per lane —
+or, in place of `[lane_limits]`, `[lane_capacities]`
+tables giving each lane a dedicated slice of every
+working state — the slices in a state summing to
+its limit — plus a `[slack]` table of excess
+capacity on top of each working state's limit that
+any lane past its slice can borrow from, and a
+`[lower_limits]` table naming columns to watch: a
+lower limit is a replenishment signal, never a gate,
+shown by `count` and the board header when a column
+falls below it, and a `types` list naming the work
+item types: a ticket's type is set at adopt, distinct
+from its route, and read back by `get-type`, the
+board, and `times`;
+see `design/023-three-substate-model.md`,
+`design/025-expedite.md`,
+`design/026-backend-decided-routing.md`,
+`design/027-dedicated-lane-capacity.md`,
+`design/037-lower-limits.md`,
+`design/038-work-item-types.md`, and
+`design/040-single-backend-config.md`. A claim whose
+token is lost is released, without the token, by
+`release`, through `RELEASE_HOOK`; see
+`design/039-lost-claim-token.md`.
+Declaration is the feature gate: a feature is off
+unless the board declares it, the declaration carries
+its configuration, and a partial or inconsistent
+declaration is refused where the config is read. A
+temporary toggle for a feature with no config shape
+is a boolean in a `[features]` table, passed through
+describe; see
+`design/035-declaration-is-the-feature-gate.md`.
+State names use letters, digits, space, hyphen, or underscore
+only. The first state is intake and the last state is
+the single terminal for all tickets. Routing — which
+states a ticket passes through — is the backend's
+decision and never reaches Workpull.
+Hooks are operator-trusted code: they run with no shell, their
+output is parsed and schema-validated, never evaluated, and
+printed output must still be treated as untrusted text by the
+consumer.
+When a hook exits non-zero, the refusal names the hook and
+its exit code and carries its stderr, or says the hook wrote
+nothing; a claim token is redacted from that stderr, and the
+claim hook's stderr is withheld whole.
+
+## Develop
+
+```bash
+python scripts/dev.py test
+python scripts/dev.py lint
+python scripts/dev.py type
+python scripts/dev.py coverage
+```
+
+See `AGENTS.md` for the full workflow. Every landing
+that changes operator-visible behavior adds its entry
+to the Unreleased section of `CHANGELOG.md` in the
+same change, stating the operator action or explicitly
+none; an operator pulling a new version reads
+`CHANGELOG.md` first.
+
+## License
+
+Apache-2.0. See `LICENSE`.
