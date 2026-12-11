@@ -9,8 +9,8 @@ What this code guarantees, and what it does not:
   interpolated into a command string.
 - Hook output is parsed as TOML and schema-validated, never
   evaluated or executed.
-- Hook commands come only from operator-set environment, never
-  from backend output.
+- Hook commands come from operator-set environment, or the
+  operator's workpull-hooks.toml, never from backend output.
 - Hooks are operator-trusted code. They inherit the operator's
   environment, and printed output must still be treated as
   untrusted text by the consumer. This code does not make
@@ -206,6 +206,106 @@ def run_hook(hook_command: str, env: dict[str, str]) -> HookResult:
     except (OSError, subprocess.SubprocessError) as exc:
         return HookResult(2, "", f"hook failed to run: {exc}\n")
     return HookResult(result.returncode, result.stdout, result.stderr)
+
+
+HOOK_COMMANDS: dict[str, str] = {
+    "describe": "DESCRIBE_HOOK",
+    "adopt": "ADOPT_HOOK",
+    "claim-ticket": "CLAIM_TICKET_HOOK",
+    "prioritize": "PRIORITIZE_HOOK",
+    "discard": "DISCARD_HOOK",
+    "count": "COUNT_HOOK",
+    "get-state": "GET_STATE_HOOK",
+    "get-times": "GET_TIMES_HOOK",
+    "list-done": "LIST_DONE_HOOK",
+    "list-state": "LIST_STATE_HOOK",
+    "system-move": "SYSTEM_MOVE_HOOK",
+    "set-lane": "SET_LANE_HOOK",
+    "finish": "FINISH_HOOK",
+    "continue": "CONTINUE_HOOK",
+    "stop": "STOP_HOOK",
+    "get-lane": "GET_LANE_HOOK",
+    "get-type": "GET_TYPE_HOOK",
+    "release": "RELEASE_HOOK",
+}
+
+HOOKS_CONFIG_FILENAME = "workpull-hooks.toml"
+
+
+def _load_hooks_config() -> dict[str, str]:
+    """Load the single backend config, if one exists.
+
+    The file is workpull-hooks.toml in the current
+    directory, or the path named by WORKPULL_HOOKS_CONFIG.
+    A missing default file means env-only, unchanged; a
+    missing override path refuses, because the operator
+    pointed at it. A malformed file refuses before any
+    hook runs, naming the offending command, so a bad
+    config never half-runs a board operation.
+    """
+    override = os.environ.get("WORKPULL_HOOKS_CONFIG")
+    path = Path(override) if override else Path(HOOKS_CONFIG_FILENAME)
+    if not path.exists():
+        if override:
+            click.echo(f"invalid hooks config: {path} does not exist", err=True)
+            raise click.exceptions.Exit(2)
+        return {}
+    try:
+        text = path.read_text()
+    except OSError as exc:
+        click.echo(f"invalid hooks config: cannot read {path}: {exc}", err=True)
+        raise click.exceptions.Exit(2)
+    try:
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        click.echo(
+            f"invalid hooks config: {path} is not valid TOML: {exc}",
+            err=True,
+        )
+        raise click.exceptions.Exit(2)
+    for key in sorted(set(doc) - {"hooks"}):
+        click.echo(f"invalid hooks config: unknown key: '{key}'", err=True)
+        raise click.exceptions.Exit(2)
+    hooks = doc.get("hooks", {})
+    if not isinstance(hooks, dict):
+        click.echo("invalid hooks config: [hooks] must be a table", err=True)
+        raise click.exceptions.Exit(2)
+    for name in sorted(hooks):
+        if name not in HOOK_COMMANDS:
+            click.echo(
+                f"invalid hooks config: unknown command: '{name}'",
+                err=True,
+            )
+            raise click.exceptions.Exit(2)
+        value = hooks[name]
+        if not isinstance(value, str):
+            click.echo(
+                f"invalid hooks config: hook for '{name}' " "must be a string",
+                err=True,
+            )
+            raise click.exceptions.Exit(2)
+        if not value.strip():
+            click.echo(
+                f"invalid hooks config: hook for '{name}' " "must not be empty",
+                err=True,
+            )
+            raise click.exceptions.Exit(2)
+    return dict(hooks)
+
+
+def _hook_command(command: str) -> str | None:
+    """Resolve one hook command: env var wins, then the
+    single backend config, then unset.
+
+    The config is loaded on every resolution, so a
+    malformed file refuses before any hook runs even
+    when the env var would have supplied this hook.
+    """
+    config = _load_hooks_config()
+    hook = os.environ.get(HOOK_COMMANDS[command])
+    if hook:
+        return hook
+    return config.get(command)
 
 
 def _raise_hook_failure(
@@ -716,7 +816,7 @@ def claim_ticket(
     appears in stdout, argv, logs, or transcripts.
     """
     try:
-        hook = os.environ.get("CLAIM_TICKET_HOOK")
+        hook = _hook_command("claim-ticket")
         if not hook:
             click.echo("CLAIM_TICKET_HOOK is not set", err=True)
             raise click.exceptions.Exit(2)
@@ -765,7 +865,7 @@ def claim_ticket(
 
 def describe(run_hook_fn: RunHook) -> None:
     """Describe a backend's states and limits."""
-    hook = os.environ.get("DESCRIBE_HOOK")
+    hook = _hook_command("describe")
     if not hook:
         click.echo("DESCRIBE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -846,7 +946,7 @@ def _adopt_target_state(
     ticket: str, lane: str, view: dict[str, Any], run_hook_fn: RunHook
 ) -> str | None:
     """The state an in-progress ticket enters, or None for first-state adopt."""
-    get_state_hook = os.environ.get("GET_STATE_HOOK")
+    get_state_hook = _hook_command("get-state")
     if not get_state_hook:
         return None
     result = run_hook_fn(get_state_hook, {"WORKPULL_TICKET": ticket})
@@ -898,7 +998,7 @@ def adopt(
     clock: Clock,
 ) -> None:
     """Adopt a ticket."""
-    hook = os.environ.get("ADOPT_HOOK")
+    hook = _hook_command("adopt")
     if not hook:
         click.echo("ADOPT_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -927,7 +1027,7 @@ def adopt(
 
 def prioritize(ticket: str, after: str, run_hook_fn: RunHook) -> None:
     """Move a ticket to a new priority."""
-    hook = os.environ.get("PRIORITIZE_HOOK")
+    hook = _hook_command("prioritize")
     if not hook:
         click.echo("PRIORITIZE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -946,7 +1046,7 @@ def discard(
 ) -> None:
     """Discard a ticket."""
     token = read_token(ticket, token_file)
-    hook = os.environ.get("DISCARD_HOOK")
+    hook = _hook_command("discard")
     if not hook:
         click.echo("DISCARD_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -1036,8 +1136,8 @@ def count(state: str, run_hook_fn: RunHook) -> None:
     # as before, shape only; the required-or-rejected
     # lanes rule is enforced wherever counts feed a
     # capacity decision, where describe is already fetched.
-    view = _fetch_describe_view(run_hook_fn) if os.environ.get("DESCRIBE_HOOK") else {}
-    hook = os.environ.get("COUNT_HOOK")
+    view = _fetch_describe_view(run_hook_fn) if _hook_command("describe") else {}
+    hook = _hook_command("count")
     if not hook:
         click.echo("COUNT_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -1090,7 +1190,7 @@ def count(state: str, run_hook_fn: RunHook) -> None:
 
 def get_state(ticket: str, run_hook_fn: RunHook) -> None:
     """Get a ticket's current state."""
-    hook = os.environ.get("GET_STATE_HOOK")
+    hook = _hook_command("get-state")
     if not hook:
         click.echo("GET_STATE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -1110,7 +1210,7 @@ def get_type(ticket: str, run_hook_fn: RunHook) -> None:
     if "types" not in view:
         click.echo("get-type refused: describe declares no types", err=True)
         raise click.exceptions.Exit(2)
-    hook = os.environ.get("GET_TYPE_HOOK")
+    hook = _hook_command("get-type")
     if not hook:
         click.echo("GET_TYPE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -1131,7 +1231,7 @@ def get_type(ticket: str, run_hook_fn: RunHook) -> None:
 
 
 def _fetch_current_state(ticket: str, run_hook_fn: RunHook) -> str:
-    hook = os.environ.get("GET_STATE_HOOK")
+    hook = _hook_command("get-state")
     if not hook:
         click.echo("GET_STATE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -1146,7 +1246,7 @@ def _fetch_current_state(ticket: str, run_hook_fn: RunHook) -> str:
 
 
 def _fetch_describe_view(run_hook_fn: RunHook) -> dict[str, Any]:
-    hook = os.environ.get("DESCRIBE_HOOK")
+    hook = _hook_command("describe")
     if not hook:
         click.echo("DESCRIBE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -1183,7 +1283,7 @@ def _fetch_lane(ticket: str, view: dict[str, Any], run_hook_fn: RunHook) -> str 
     # hook is called only then, so a lane-free backend
     # never sees it. A non-zero exit means the ticket
     # reports no lane; the caller decides what that means.
-    hook = os.environ.get("GET_LANE_HOOK")
+    hook = _hook_command("get-lane")
     if not hook:
         click.echo("GET_LANE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -1252,7 +1352,7 @@ def _lane_totals(
 def _fetch_counts(
     to_state: str, view: dict[str, Any], run_hook_fn: RunHook
 ) -> StateCounts:
-    hook = os.environ.get("COUNT_HOOK")
+    hook = _hook_command("count")
     if not hook:
         click.echo("COUNT_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -1336,7 +1436,7 @@ def validate_list_state(doc: dict[str, Any], view: dict[str, Any]) -> str | None
 def _fetch_list_state(
     state: str, view: dict[str, Any], run_hook_fn: RunHook
 ) -> list[StateTicket]:
-    hook = os.environ.get("LIST_STATE_HOOK")
+    hook = _hook_command("list-state")
     if not hook:
         click.echo("LIST_STATE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -1657,7 +1757,7 @@ def _system_move(
 ) -> None:
     # Callers check capacity first, in the state and in
     # the ticket's lane; this only runs the hook.
-    hook = os.environ.get("SYSTEM_MOVE_HOOK")
+    hook = _hook_command("system-move")
     if not hook:
         click.echo("SYSTEM_MOVE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -1706,7 +1806,10 @@ def _fetch_pull_candidates(state: str, run_hook_fn: RunHook) -> list[str]:
     # hook answers the candidates to pull into the
     # named state, from wherever the backend's routing
     # places them (design 026).
-    hook = os.environ["LIST_DONE_HOOK"]
+    hook = _hook_command("list-done")
+    if not hook:
+        click.echo("LIST_DONE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
     result = run_hook_fn(hook, {"WORKPULL_STATE": state})
     if result.returncode != 0:
         _raise_hook_failure("LIST_DONE_HOOK", result)
@@ -1728,7 +1831,7 @@ def _pull_one_candidate_into(
     # No list hook means no pull is attempted, so the
     # walk moves nothing and finish keeps only its
     # mark-done.
-    if not os.environ.get("LIST_DONE_HOOK"):
+    if not _hook_command("list-done"):
         return None
     counts = _fetch_counts(state, view, run_hook_fn)
     expedite_lane = view.get("expedite_lane")
@@ -1960,7 +2063,7 @@ def set_lane(ticket: str, lane: str, token_file: TextIO, run_hook_fn: RunHook) -
                         err=True,
                     )
                     raise click.exceptions.Exit(2)
-    hook = os.environ.get("SET_LANE_HOOK")
+    hook = _hook_command("set-lane")
     if not hook:
         click.echo("SET_LANE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -2002,7 +2105,7 @@ def finish(ticket: str, token_file: TextIO, run_hook_fn: RunHook, clock: Clock) 
     """Finish work on a ticket."""
     token = read_token(ticket, token_file)
     view = _fetch_describe_view(run_hook_fn)
-    hook = os.environ.get("FINISH_HOOK")
+    hook = _hook_command("finish")
     if not hook:
         click.echo("FINISH_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -2047,7 +2150,7 @@ def continue_ticket(
 ) -> None:
     """Continue work on a ticket."""
     token = read_token(ticket, token_file)
-    hook = os.environ.get("CONTINUE_HOOK")
+    hook = _hook_command("continue")
     if not hook:
         click.echo("CONTINUE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -2085,7 +2188,7 @@ def continue_command(ctx: click.Context, ticket: str, token_file: TextIO) -> Non
 def stop(ticket: str, token_file: TextIO, run_hook_fn: RunHook, clock: Clock) -> None:
     """Stop work on a ticket."""
     token = read_token(ticket, token_file)
-    hook = os.environ.get("STOP_HOOK")
+    hook = _hook_command("stop")
     if not hook:
         click.echo("STOP_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -2127,7 +2230,7 @@ def release(ticket: str, run_hook_fn: RunHook, clock: Clock) -> None:
     administrative action, and the backend clears
     it. The lost token can never act again.
     """
-    hook = os.environ.get("RELEASE_HOOK")
+    hook = _hook_command("release")
     if not hook:
         click.echo("RELEASE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
@@ -2303,8 +2406,8 @@ def times(ticket: str, run_hook_fn: RunHook) -> None:
     # Describe is fetched only when its hook is set, as
     # count does: the type key is checked against the
     # declared types wherever describe is available.
-    view = _fetch_describe_view(run_hook_fn) if os.environ.get("DESCRIBE_HOOK") else {}
-    hook = os.environ.get("GET_TIMES_HOOK")
+    view = _fetch_describe_view(run_hook_fn) if _hook_command("describe") else {}
+    hook = _hook_command("get-times")
     if not hook:
         click.echo("GET_TIMES_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)

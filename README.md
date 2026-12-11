@@ -88,9 +88,22 @@ claim file when the claim ends.
 
 ## Add a backend
 
-Write a hook command and set it in the environment, for example
-`DESCRIBE_HOOK`. Hook commands are in canonical POSIX form, on
-every platform: POSIX quoting, forward slashes for paths.
+Configure a backend once, in `workpull-hooks.toml` in
+the working directory, with one `[hooks]` table mapping
+command names to hook commands — `describe`, `adopt`,
+`claim-ticket`, `prioritize`, `discard`, `count`,
+`get-state`, `get-times`, `list-done`, `list-state`,
+`system-move`, `set-lane`, `finish`, `continue`,
+`stop`, `get-lane`, `get-type`, and `release`.
+`WORKPULL_HOOKS_CONFIG` names a different path. An
+env var, for example `DESCRIBE_HOOK`, still wins over
+the file for its command, so existing setups keep
+working; a missing file means env-only. A malformed
+file refuses before any hook runs, naming the
+offending command. See
+`design/040-single-backend-config.md`. Hook commands
+are in canonical POSIX form, on every platform: POSIX
+quoting, forward slashes for paths.
 The hook's stdout must be TOML with
 `states`, a non-empty list of unique state names in walk
 order, and a `[wip_limits]` table with one entry per state:
@@ -115,8 +128,9 @@ see `design/023-three-substate-model.md`,
 `design/025-expedite.md`,
 `design/026-backend-decided-routing.md`,
 `design/027-dedicated-lane-capacity.md`,
-`design/037-lower-limits.md`, and
-`design/038-work-item-types.md`. A claim whose
+`design/037-lower-limits.md`,
+`design/038-work-item-types.md`, and
+`design/040-single-backend-config.md`. A claim whose
 token is lost is released, without the token, by
 `release`, through `RELEASE_HOOK`; see
 `design/039-lost-claim-token.md`.
