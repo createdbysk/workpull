@@ -51,6 +51,7 @@ def test_top_level_help_lists_commands(
               get-type      Get a ticket's work item type.
               prioritize    Move a ticket to a new priority.
               pull          Pull done tickets into open slots.
+              release       Release a ticket whose claim token is lost.
               set-lane      Set a ticket's lane.
               stop          Stop work on a ticket.
               times         Show a ticket's enter and exit times per state and sub-state.

@@ -1276,6 +1276,151 @@ def test_stop_on_finished_ticket_fails() -> None:
     )
 
 
+def test_release_clears_claim_and_returns_ticket_to_wait() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", None, AT)
+    backend.claim_ticket(store, "Backlog", AT)
+    # WHEN
+    released = backend.release_ticket(store, "1", AT)
+    issue = store.get_issue("1")
+    # THEN
+    assert released == "1"
+    assert record_of(store, "1") == backend.Record(
+        key="5",
+        finished=False,
+        token_hash=None,
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+            entered("Backlog", "wait"),
+        ),
+    )
+    assert issue is not None
+    assert issue.labels == ("workpull:Backlog",)
+    reclaimed = backend.claim_ticket(store, "Backlog", AT)
+    assert reclaimed.ticket == "1"
+
+
+def test_release_on_unclaimed_ticket_fails_and_changes_nothing() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", None, AT)
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.release_ticket(store, "1", AT)
+    assert record_of(store, "1") == backend.Record(
+        key="5",
+        finished=False,
+        token_hash=None,
+        history=(entered("Backlog", "wait"),),
+    )
+    # A second release refuses the same way: release
+    # is safe to run once, and only once.
+    with pytest.raises(backend.AdapterFailure):
+        backend.release_ticket(store, "1", AT)
+
+
+def test_release_on_finished_claimed_ticket_keeps_done() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", None, AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.finish_ticket(store, "1", claim.token, AT)
+    done_claim = backend.claim_ticket(store, "Backlog", AT)
+    # WHEN
+    released = backend.release_ticket(store, "1", AT)
+    # THEN
+    assert released == "1"
+    assert record_of(store, "1") == backend.Record(
+        key="5",
+        finished=True,
+        token_hash=None,
+        history=(
+            entered("Backlog", "wait"),
+            entered("Backlog", "in_work"),
+            entered("Backlog", "done"),
+        ),
+    )
+
+
+class OldTokenCase(NamedTuple):
+    case_name: str
+    act: Callable[[FakeGithubStore, str, str, str], str]
+
+
+def _old_token_case_id(case: OldTokenCase) -> str:
+    return case.case_name
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        OldTokenCase(case_name="finish", act=backend.finish_ticket),
+        OldTokenCase(case_name="stop", act=backend.stop_ticket),
+        OldTokenCase(case_name="continue", act=backend.continue_ticket),
+        OldTokenCase(case_name="discard", act=backend.discard_ticket),
+    ],
+    ids=_old_token_case_id,
+)
+def test_old_token_cannot_act_after_release(case: OldTokenCase) -> None:
+    # GIVEN
+    store = make_store(["1"])
+    backend.adopt_ticket(store, "1", None, "WORKPULL_NO_LANE", None, AT)
+    claim = backend.claim_ticket(store, "Backlog", AT)
+    backend.release_ticket(store, "1", AT)
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure, match="token does not match the claim"):
+        case.act(store, "1", claim.token, AT)
+    assert record_of(store, "1").token_hash is None
+
+
+def test_release_unknown_ticket_fails() -> None:
+    # GIVEN
+    store = make_store(["1"])
+    # WHEN / THEN
+    with pytest.raises(backend.AdapterFailure):
+        backend.release_ticket(store, "9", AT)
+
+
+def test_run_release_against_file_store(
+    isolated_filesystem: IsolatedFilesystem,
+) -> None:
+    # GIVEN
+    with isolated_filesystem():
+        write_file_store(["1"])
+        base_env = {"WORKPULL_GITHUB_STATE_FILE": "github_state.json"}
+        adopt_env = dict(base_env)
+        adopt_env["WORKPULL_TICKET"] = "1"
+        adopt_env["WORKPULL_LANE"] = "WORKPULL_NO_LANE"
+        adopt_env["WORKPULL_TIMESTAMP"] = AT
+        backend.run_adopt(adopt_env)
+        claim_env = dict(base_env)
+        claim_env["WORKPULL_STATE"] = "Backlog"
+        claim_env["WORKPULL_TIMESTAMP"] = AT
+        backend.run_claim_ticket(claim_env)
+        release_env = dict(base_env)
+        release_env["WORKPULL_TICKET"] = "1"
+        release_env["WORKPULL_TIMESTAMP"] = AT
+        # WHEN
+        released = backend.run_release(release_env)
+        refused = backend.run_release(release_env)
+        claim_code, _ = backend.run_claim_ticket(claim_env)
+    # THEN
+    assert released == (0, "1\n")
+    assert refused == (1, "")
+    assert claim_code == 0
+
+
+def test_run_release_with_missing_context_fails() -> None:
+    # GIVEN
+    env = {"WORKPULL_GITHUB_STATE_FILE": "github_state.json"}
+    # WHEN
+    actual = backend.run_release(env)
+    # THEN
+    assert actual == (1, "")
+
+
 def test_continue_returns_finished_ticket_to_work_keeping_claim() -> None:
     # GIVEN
     store = make_store(["1"])

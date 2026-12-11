@@ -50,6 +50,15 @@ may not have taken.
 
 ### Added
 
+- A lost claim token no longer locks a ticket forever
+  (#29, lost claim token). `workpull release <ticket>`
+  ends the claim without the token: the backend clears
+  it, the ticket returns to wait in its state, and the
+  lost token can never act again. Release refuses an
+  unclaimed ticket. Action: wire `RELEASE_HOOK` to use
+  the `release` command — with the GitHub adapter,
+  `RELEASE_HOOK="<python> <path>/release.py"`. See
+  `design/039-lost-claim-token.md`.
 - Dedicated lane capacity with shared slack is on the
   mainline, gated by declaration (#42, dedicated lane
   capacity; #57, capacities mainline). A board may
