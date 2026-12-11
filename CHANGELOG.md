@@ -108,6 +108,20 @@ may not have taken.
   `[features]` table in `workpull.toml`, passed through
   describe (#58, declaration is the feature gate).
   Absent or `false` is dark; an empty table is refused.
+- A backend is configured once, in one file, instead
+  of one env var per hook (#2, single backend config).
+  `workpull-hooks.toml` in the working directory
+  carries a `[hooks]` table mapping the eighteen
+  command names to hook commands;
+  `WORKPULL_HOOKS_CONFIG` names a different path. An
+  env var still wins over the file for its command, and
+  a missing file means env-only, so existing setups
+  keep working byte-identical. Action: none unless
+  adopting — copy the template from the GitHub
+  adapter README into `workpull-hooks.toml` and drop
+  the env vars. A malformed file refuses before any
+  hook runs, naming the offending command. See
+  `design/040-single-backend-config.md`.
   Action: none unless a toggle is declared for your
   board.
 - Columns can declare a lower limit as well as their

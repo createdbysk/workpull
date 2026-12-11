@@ -71,6 +71,13 @@ routing. Do not assume them.
   hook wrote nothing. Fix the named hook; a claim
   token in its stderr is redacted, and the claim
   hook's stderr is withheld whole.
+- Configure a backend once, in `workpull-hooks.toml`
+  in the working directory: one `[hooks]` table
+  mapping command names to hook commands. An env var
+  still wins over the file for its command; a missing
+  file means env-only. A malformed file refuses before
+  any hook runs, naming the offending command — fix
+  the file, do not work around the refusal.
 - Release notes land with the change. Every landing
   that changes operator-visible behavior — commands,
   config, hooks, refusals, rendered output — adds its
@@ -89,19 +96,27 @@ routing. Do not assume them.
    - Do not read any other Workpull document yet.
    - If you need the describe contract, read
      `../../requirements/001-describe.md`, then stop and return to this file.
-2. Run the describe hook, only if you need hook details.
+2. Configure the backend once, only if you need hook details.
+   - Write `workpull-hooks.toml` in the working
+     directory, one `[hooks]` table mapping
+     command names to hook commands. An env var
+     still wins over the file for its command.
+   - If you need the format, read
+     `../../design/040-single-backend-config.md`,
+     then stop and return to this file.
+3. Run the describe hook, only if you need hook details.
    - If you need hook details, read `../../design/001-describe.md`,
      then stop and return to this file.
-3. Run the CLI, only if you need concrete CLI details.
+4. Run the CLI, only if you need concrete CLI details.
    - If you need CLI details, read
      `../../implementation/001-describe.md`, then stop and return to this file.
-4. If the backend is GitHub issues, use the GitHub mock.
+5. If the backend is GitHub issues, use the GitHub mock.
    - Read `../../requirements/002-github-describe.md` and
      `../../design/002-github-describe.md`, then stop and return
      to this file.
    - Run `DESCRIBE_HOOK="python plugins/github/describe.py"
      workpull describe`.
-5. If different tickets follow different paths, the
+6. If different tickets follow different paths, the
    backend routes them.
    - On the GitHub adapter, declare named routes in
      `workpull.toml`:
@@ -131,7 +146,7 @@ routing. Do not assume them.
    - If you need the routing contract, read
      `../../design/026-backend-decided-routing.md`,
      then stop and return to this file.
-6. If lanes need dedicated capacity in each column,
+7. If lanes need dedicated capacity in each column,
    declare slices and slack.
    - In `workpull.toml`, replace `[lane_limits]` with
      one `[lane_capacities."State"]` table per working
@@ -180,7 +195,7 @@ routing. Do not assume them.
    - If you need the capacities contract, read
      `../../design/027-dedicated-lane-capacity.md`,
      then stop and return to this file.
-7. If an upstream column must not run dry, declare a
+8. If an upstream column must not run dry, declare a
    lower limit on it.
    - In `workpull.toml`, add a `[lower_limits]` table
      naming only the columns to watch — typically
@@ -212,7 +227,7 @@ routing. Do not assume them.
    - If you need the lower-limits contract, read
      `../../design/037-lower-limits.md`, then stop and
      return to this file.
-8. If work items need a type distinct from their
+9. If work items need a type distinct from their
    route, declare the types.
    - In `workpull.toml`, add a `types` list naming
      every work item type:
@@ -246,41 +261,41 @@ routing. Do not assume them.
    - If you need the types contract, read
      `../../design/038-work-item-types.md`, then stop
      and return to this file.
-9. To see the board as a static HTML page, run `board`.
-   - It prints a standalone page to stdout: states as
-     columns, swimlanes as rows, tickets grouped by
-     sub-state in each cell, WIP limits beside the
-     counts, at-limit columns and rows marked. Each
-     ticket with a recorded entry into its column
-     shows its age there beside its id — `5m`, `3h`,
-     `2d`, `3w` — with the exact entry time on hover;
-     a ticket with no recorded entry shows no age.
-     Claiming and finishing inside the column do not
-     restart the age.
-   - A column with an infinite WIP limit — intake,
-     terminal — has a `-` button in its header.
-     Clicking it collapses the column to its header,
-     count still showing, and clicking `+` expands it
-     again. The page remembers the choice, so a
-     regenerated board opens as it was left. Finite
-     columns do not collapse; their height is bounded
-     by the limit. Without JavaScript every column
-     renders expanded.
-   - `--css FILE` replaces the default styling with
-     the file's contents. Collapse rides on the
-     `collapsible`, `collapse-toggle`, and `collapsed`
-     classes, and the age on the `age` class, which
-     the file may restyle.
-   - It reads describe, count, and the list-state hook
-     (`LIST_STATE_HOOK`), which lists the tickets in a
-     state with their sub-state, lane, and entry time
-     into the state when the backend records one.
-   - If you need the board contract, read
-     `../../design/028-static-html-board-view.md`,
-     `../../design/032-collapse-infinite-columns.md`,
-     and `../../design/034-board-age-in-column.md`,
-     then stop and return to this file.
-10. To measure how long a ticket sat in each state
+10. To see the board as a static HTML page, run `board`.
+    - It prints a standalone page to stdout: states as
+      columns, swimlanes as rows, tickets grouped by
+      sub-state in each cell, WIP limits beside the
+      counts, at-limit columns and rows marked. Each
+      ticket with a recorded entry into its column
+      shows its age there beside its id — `5m`, `3h`,
+      `2d`, `3w` — with the exact entry time on hover;
+      a ticket with no recorded entry shows no age.
+      Claiming and finishing inside the column do not
+      restart the age.
+    - A column with an infinite WIP limit — intake,
+      terminal — has a `-` button in its header.
+      Clicking it collapses the column to its header,
+      count still showing, and clicking `+` expands it
+      again. The page remembers the choice, so a
+      regenerated board opens as it was left. Finite
+      columns do not collapse; their height is bounded
+      by the limit. Without JavaScript every column
+      renders expanded.
+    - `--css FILE` replaces the default styling with
+      the file's contents. Collapse rides on the
+      `collapsible`, `collapse-toggle`, and `collapsed`
+      classes, and the age on the `age` class, which
+      the file may restyle.
+    - It reads describe, count, and the list-state hook
+      (`LIST_STATE_HOOK`), which lists the tickets in a
+      state with their sub-state, lane, and entry time
+      into the state when the backend records one.
+    - If you need the board contract, read
+      `../../design/028-static-html-board-view.md`,
+      `../../design/032-collapse-infinite-columns.md`,
+      and `../../design/034-board-age-in-column.md`,
+      then stop and return to this file.
+11. To measure how long a ticket sat in each state
     and sub-state, run `times <ticket>`.
     - It prints the ticket's intervals as TOML, in
       the order it lived them: state, sub-state
@@ -305,7 +320,7 @@ routing. Do not assume them.
     - If you need the times contract, read
       `../../design/029-enter-exit-times.md`, then
       stop and return to this file.
-11. Claim an item, work it, then finish it.
+12. Claim an item, work it, then finish it.
     - `workpull claim-ticket <state> <claim-file>` claims
       the top ticket in the state. The claim file must not
       exist yet; Workpull creates it mode 600 and writes
