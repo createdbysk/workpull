@@ -1451,6 +1451,40 @@ def stop_ticket(store: GithubStore, ticket: str, token: str, at: str) -> str:
     return ticket
 
 
+def release_ticket(store: GithubStore, ticket: str, at: str) -> str:
+    # No token is presented: the administrator holds
+    # backend write access, the same trust as editing
+    # a label by hand. The ticket must be claimed;
+    # releasing an unclaimed ticket refuses, so a
+    # second release is a refusal, not a second
+    # write. Clearing the hash invalidates the lost
+    # token: any later use of it fails the token
+    # check. An unfinished ticket returns to wait,
+    # stamped like a stop; a finished ticket stays
+    # done — its claim was only a lock — with its
+    # history untouched.
+    issue = _require_issue(store, ticket)
+    record = _require_record(issue)
+    if record.token_hash is None:
+        raise AdapterFailure(f"ticket is not claimed: {ticket}")
+    history = (
+        record.history
+        if record.finished
+        else _entered(record, _current_state(issue, ticket), "wait", at)
+    )
+    _save_record(
+        store,
+        issue,
+        Record(
+            key=record.key,
+            finished=record.finished,
+            token_hash=None,
+            history=history,
+        ),
+    )
+    return ticket
+
+
 def finish_ticket(store: GithubStore, ticket: str, token: str, at: str) -> str:
     issue = _require_issue(store, ticket)
     record = _validate_token(issue, token)
@@ -1813,6 +1847,15 @@ def run_stop(env: Mapping[str, str]) -> tuple[int, str]:
         token = _require_env(env, "WORKPULL_TOKEN")
         at = _require_timestamp(env)
         return (0, stop_ticket(store_from_env(env), ticket, token, at) + "\n")
+    except AdapterFailure:
+        return (1, "")
+
+
+def run_release(env: Mapping[str, str]) -> tuple[int, str]:
+    try:
+        ticket = _require_env(env, "WORKPULL_TICKET")
+        at = _require_timestamp(env)
+        return (0, release_ticket(store_from_env(env), ticket, at) + "\n")
     except AdapterFailure:
         return (1, "")
 

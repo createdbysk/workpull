@@ -327,6 +327,19 @@ routing. Do not assume them.
     - If you need the claim-token contract, read
       `../../design/030-claim-token-by-file.md`, then stop
       and return to this file.
+    - If the claim file is gone — deleted, or a session
+      restarted without it — the ticket is still locked
+      and no new claim can take it. Release it, without
+      the token: `workpull release <ticket>`. The backend
+      clears the claim and the ticket returns to wait in
+      its state, stamped like a stop; the lost token can
+      never act again. Release refuses an unclaimed
+      ticket, so a second release is a refusal, not a
+      second write. Only an operator with backend write
+      access releases a ticket.
+    - If you need the release contract, read
+      `../../design/039-lost-claim-token.md`, then stop
+      and return to this file.
 
 ## Progressive discovery
 
@@ -338,6 +351,6 @@ not load a document for a later step while you are on an earlier one.
 
 The available commands are describe, claim-ticket, adopt,
 prioritize, get-state, get-type, count, finish, continue, stop,
-discard, pull, set-lane, board, and times. Do not use ready,
+discard, pull, set-lane, board, times, and release. Do not use ready,
 and do not invent its command, until its requirement,
 design, and implementation documents exist.

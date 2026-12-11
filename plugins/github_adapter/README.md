@@ -81,6 +81,7 @@ and `<path>` with this directory's path:
 - `SET_LANE_HOOK="<python> <path>/set_lane.py"`
 - `GET_TIMES_HOOK="<python> <path>/get_times.py"`
 - `GET_TYPE_HOOK="<python> <path>/get_type.py"`
+- `RELEASE_HOOK="<python> <path>/release.py"`
 
 The lane hooks are called only when `workpull.toml`
 declares `swimlanes`; a lane-free configuration never
