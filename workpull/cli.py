@@ -2120,6 +2120,48 @@ def stop_command(ctx: click.Context, ticket: str, token_file: TextIO) -> None:
     stop(ticket, token_file, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
+def release(ticket: str, run_hook_fn: RunHook, clock: Clock) -> None:
+    """Release a ticket whose claim token is lost.
+
+    No token is presented: the claim ends by
+    administrative action, and the backend clears
+    it. The lost token can never act again.
+    """
+    hook = os.environ.get("RELEASE_HOOK")
+    if not hook:
+        click.echo("RELEASE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(
+        hook,
+        {
+            "WORKPULL_TICKET": ticket,
+            "WORKPULL_TIMESTAMP": clock(),
+        },
+    )
+    if result.returncode != 0:
+        _raise_hook_failure("RELEASE_HOOK", result)
+    ticket_id = result.stdout.strip()
+    if not ticket_id:
+        click.echo("release hook returned no ticket id", err=True)
+        raise click.exceptions.Exit(2)
+    click.echo(ticket_id)
+
+
+@cli.command(name="release")
+@click.argument("ticket")
+@click.pass_context
+def release_command(ctx: click.Context, ticket: str) -> None:
+    """Release a ticket whose claim token is lost.
+
+    The claim ends without the token: the backend
+    clears the claim and the ticket returns to
+    wait in its state. The lost token can never
+    act again. Only an operator with backend
+    write access releases a ticket.
+    """
+    release(ticket, ctx.obj["run_hook"], ctx.obj["clock"])
+
+
 @cli.command(name="describe")
 @click.pass_context
 def describe_command(ctx: click.Context) -> None:

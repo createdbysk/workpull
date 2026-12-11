@@ -116,7 +116,10 @@ see `design/023-three-substate-model.md`,
 `design/026-backend-decided-routing.md`,
 `design/027-dedicated-lane-capacity.md`,
 `design/037-lower-limits.md`, and
-`design/038-work-item-types.md`.
+`design/038-work-item-types.md`. A claim whose
+token is lost is released, without the token, by
+`release`, through `RELEASE_HOOK`; see
+`design/039-lost-claim-token.md`.
 Declaration is the feature gate: a feature is off
 unless the board declares it, the declaration carries
 its configuration, and a partial or inconsistent
