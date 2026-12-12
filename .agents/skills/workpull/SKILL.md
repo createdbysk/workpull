@@ -355,6 +355,37 @@ routing. Do not assume them.
     - If you need the release contract, read
       `../../design/039-lost-claim-token.md`, then stop
       and return to this file.
+13. If a column runs by stated policies, track them
+    on the board.
+    - In `workpull.toml`, add a `[policies]` table
+      naming only the columns whose policies you
+      track:
+
+      ```toml
+      [policies]
+      Backlog = ["Triage complete before entry", "One owner named"]
+      "In Progress" = ["Work started only after review"]
+      ```
+
+    - A policy is free text: what a ticket must
+      meet to enter the column, start work in it,
+      finish in it, and leave it. In most cases the
+      entry and wait criteria are the same, and the
+      done and exit criteria are the same. Each
+      entry is a non-empty list of non-empty
+      strings; an empty table, an undeclared state,
+      a value that is not a list, an empty list, or
+      an empty policy refuses where the config is
+      read.
+    - Policies are tracked, not enforced: nothing
+      refuses a transition on them, and no
+      criterion is tagged mechanical or judgment
+      yet. Read them on the board, in a second
+      header row, one cell per column. A board
+      declaring none renders exactly as before.
+    - If you need the policies contract, read
+      `../../design/041-column-policies.md`, then stop
+      and return to this file.
 
 ## Progressive discovery
 

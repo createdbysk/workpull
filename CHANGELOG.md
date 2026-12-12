@@ -50,6 +50,17 @@ may not have taken.
 
 ### Added
 
+- Columns can carry their own policies (#52, column
+  policies). A `[policies]` table in `workpull.toml`
+  names, per column, the criteria a ticket must meet
+  to enter, start work in, finish in, and leave the
+  column; describe carries them through and the board
+  shows them in a second header row, one cell per
+  column. This step only tracks policies: nothing is
+  tagged mechanical or judgment, and nothing refuses
+  a transition on them. Action: none unless adopting;
+  a partial or inconsistent table refuses where the
+  config is read. See `design/041-column-policies.md`.
 - A lost claim token no longer locks a ticket forever
   (#29, lost claim token). `workpull release <ticket>`
   ends the claim without the token: the backend clears

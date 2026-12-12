@@ -19,6 +19,7 @@ What this code guarantees, and what it does not:
 
 import datetime
 import html
+import json
 import os
 import re
 import shlex
@@ -455,6 +456,13 @@ def validate_describe(view: dict[str, Any]) -> str | None:
       declared false, is dark. An empty table
       declares nothing and is refused: omit the key
       instead.
+    - policies (optional, design 041): a table
+      with at least one entry, each naming a
+      declared state, each a non-empty list of
+      non-empty policy strings. Policies are a
+      place to track what a column requires: they
+      are carried and shown, never enforced. States
+      absent from the table carry no policies.
     """
     allowed_keys = {
         "states",
@@ -468,13 +476,15 @@ def validate_describe(view: dict[str, Any]) -> str | None:
         "features",
         "lower_limits",
         "types",
+        "policies",
     }
     if not {"states", "wip_limits"} <= set(view) or not set(view) <= allowed_keys:
         return (
             "describe output must contain states and wip_limits, "
             "and may contain swimlanes, default_lane, "
             "expedite_lane, lane_limits, slack, "
-            "lane_capacities, features, lower_limits, and types"
+            "lane_capacities, features, lower_limits, types, "
+            "and policies"
         ) + _unknown_keys_suffix(set(view), allowed_keys)
     states = view["states"]
     if not isinstance(states, list) or not states:
@@ -596,6 +606,27 @@ def validate_describe(view: dict[str, Any]) -> str | None:
                     f"lower limit for {state!r} ({entry}) must not "
                     f"exceed its wip limit ({wip_limits[state]})"
                 )
+    if "policies" in view:
+        policies = view["policies"]
+        if not isinstance(policies, dict):
+            return "policies must be a table"
+        if not policies:
+            return "policies must declare at least one state"
+        if not set(policies) <= set(states):
+            return "policies must contain only declared states" + (
+                _unknown_keys_suffix(set(policies), set(states))
+            )
+        for state in states:
+            if state not in policies:
+                continue
+            entries = policies[state]
+            if not isinstance(entries, list):
+                return f"policies for {state!r} must be a list"
+            if not entries:
+                return f"policies for {state!r} must declare " "at least one policy"
+            for entry in entries:
+                if not isinstance(entry, str) or not entry.strip():
+                    return f"invalid policy for {state!r}: {entry!r}"
     if "swimlanes" in view:
         expedite_lane = view.get("expedite_lane")
         working_states = _working_states(view)
@@ -769,6 +800,15 @@ def format_describe(view: dict[str, Any]) -> str:
         for state in view["states"]:
             if state in view["lower_limits"]:
                 lines.append(f'"{state}" = {view["lower_limits"][state]}')
+    if "policies" in view:
+        lines.append("")
+        lines.append("[policies]")
+        for state in view["states"]:
+            if state in view["policies"]:
+                rendered = ", ".join(
+                    json.dumps(entry) for entry in view["policies"][state]
+                )
+                lines.append(f'"{state}" = [{rendered}]')
     if "lane_capacities" in view:
         expedite_lane = view.get("expedite_lane")
         sliced_lanes = [lane for lane in view["swimlanes"] if lane != expedite_lane]
@@ -1688,6 +1728,26 @@ def _board_lane_row(
     return "<tr>" + "".join(cells) + "</tr>"
 
 
+def _board_policies_row(view: dict[str, Any]) -> str:
+    # A second header row carrying each column's
+    # policies (design 041): the place policies are
+    # read. A column with none renders an empty cell,
+    # so the row lines up with the header above it.
+    # Policy text is hook output and is escaped like
+    # every other value on the page.
+    cells = []
+    if "swimlanes" in view:
+        cells.append('<th class="corner"></th>')
+    for state in view["states"]:
+        entries = view.get("policies", {}).get(state, [])
+        if entries:
+            items = "".join(f"<li>{html.escape(entry)}</li>" for entry in entries)
+            cells.append(f'<td class="policies"><ul>{items}</ul></td>')
+        else:
+            cells.append('<td class="policies"></td>')
+    return "<tr>" + "".join(cells) + "</tr>"
+
+
 def render_board(
     view: dict[str, Any],
     counts: dict[str, StateCounts],
@@ -1710,6 +1770,12 @@ def render_board(
         style += "\nth.below-lower-limit { background: #fff3cd; }"
     if not css and "types" in view:
         style += "\n.type { color: #555; }"
+    # The policies row rides along only when policies
+    # are declared; an undeclared board is exactly the
+    # page it was before (design 041).
+    header_rows = [_board_header_row(view, counts)]
+    if "policies" in view:
+        header_rows.append(_board_policies_row(view))
     lines = [
         "<!DOCTYPE html>",
         '<html lang="en">',
@@ -1723,7 +1789,7 @@ def render_board(
         "<body>",
         '<table class="board">',
         "<thead>",
-        _board_header_row(view, counts),
+        *header_rows,
         "</thead>",
         "<tbody>",
     ]

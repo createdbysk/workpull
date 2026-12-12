@@ -224,7 +224,7 @@ def test_transitions_key_is_rejected(
         "invalid describe output: describe output must contain states "
         "and wip_limits, and may contain swimlanes, default_lane, "
         "expedite_lane, lane_limits, slack, lane_capacities, "
-        "features, lower_limits, and types; "
+        "features, lower_limits, types, and policies; "
         "unknown key: 'transitions'\n"
     )
     # WHEN
@@ -521,7 +521,7 @@ def test_multiple_unknown_keys_are_named_sorted(
         "invalid describe output: describe output must contain states "
         "and wip_limits, and may contain swimlanes, default_lane, "
         "expedite_lane, lane_limits, slack, lane_capacities, "
-        "features, lower_limits, and types; "
+        "features, lower_limits, types, and policies; "
         "unknown keys: 'alpha', 'zeta'\n"
     )
     body = """states = ["Backlog", "Done"]
