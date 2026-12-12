@@ -645,6 +645,7 @@ _CONFIG_KEYS = {
     "features",
     "lower_limits",
     "types",
+    "policies",
     "github_project",
     "routes",
     "default_route",
@@ -757,6 +758,24 @@ def _validate_config(view: dict[str, Any]) -> None:
                 or work_type != work_type.strip()
                 or not work_type.strip()
                 for work_type in types
+            )
+        ):
+            raise AdapterFailure("malformed workpull.toml")
+    if "policies" in view:
+        policies = view["policies"]
+        states = view.get("states")
+        if (
+            not isinstance(policies, dict)
+            or not policies
+            or not isinstance(states, list)
+            or any(state not in states for state in policies)
+            or any(
+                not isinstance(entries, list)
+                or not entries
+                or any(
+                    not isinstance(entry, str) or not entry.strip() for entry in entries
+                )
+                for entries in policies.values()
             )
         ):
             raise AdapterFailure("malformed workpull.toml")
@@ -1076,6 +1095,7 @@ def _render_describe(view: dict[str, Any]) -> str:
         "features",
         "lower_limits",
         "types",
+        "policies",
     }
     # Adapter-private keys never reach core.
     private = {"github_project", "routes", "default_route"}
@@ -1106,6 +1126,14 @@ def _render_describe(view: dict[str, Any]) -> str:
         lines.append("[lower_limits]")
         for state in sorted(lower_limits):
             lines.append(f"{json.dumps(state)} = {_toml_value(lower_limits[state])}")
+    if "policies" in view:
+        policies = view["policies"]
+        if not isinstance(policies, dict):
+            raise AdapterFailure("malformed workpull.toml")
+        lines.append("")
+        lines.append("[policies]")
+        for state in sorted(policies):
+            lines.append(f"{json.dumps(state)} = {_toml_value(policies[state])}")
     if "lane_limits" in view:
         lane_limits = view["lane_limits"]
         if not isinstance(lane_limits, dict):
