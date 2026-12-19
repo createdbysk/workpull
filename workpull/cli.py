@@ -1806,8 +1806,200 @@ def render_board(
     return "\n".join(lines)
 
 
-def board(css: str, run_hook_fn: RunHook, clock: Clock) -> None:
-    """Render the board as a static HTML page."""
+def _model_limit(limit: float) -> int | str:
+    # JSON has no infinity, so an unlimited limit
+    # renders as the string describe renders it with:
+    # "inf" (design 042).
+    return "inf" if limit == float("inf") else int(limit)
+
+
+def _board_breaches(
+    view: dict[str, Any],
+    counts: dict[str, StateCounts],
+    lane_totals: dict[str, int],
+) -> list[dict[str, Any]]:
+    # Every breach core can derive from the declaration
+    # and the live counts, named distinctly as data
+    # (design 042), so a client renders them instead
+    # of recomputing: a state over its hard cap, a
+    # state below its lower limit, a lane over its
+    # dedicated slice in a working state that is over
+    # its hard cap, and a lane over its limit.
+    # Borrowing inside the declared slack is not a
+    # breach at any grain: a lane over its slice in a
+    # state inside its hard cap is borrowing, named
+    # by the borrowed-slack figure, the way a state
+    # over its WIP limit inside its slack is. The
+    # lane limit is a real cap only under
+    # lane_limits; under lane capacities a lane's
+    # total over its slice sum is borrowing, already
+    # named per state, except the expedite lane,
+    # which has no slice and a limit of one in both
+    # regimes.
+    breaches: list[dict[str, Any]] = []
+    for state in view["states"]:
+        cap = _state_cap(state, view)
+        if cap != float("inf") and counts[state].count > cap:
+            breaches.append(
+                {
+                    "kind": "over_hard_cap",
+                    "state": state,
+                    "count": counts[state].count,
+                    "hard_cap": _model_limit(cap),
+                }
+            )
+        below = _below_lower_limit(state, counts[state].count, view)
+        if below is not None:
+            breaches.append(
+                {
+                    "kind": "below_lower_limit",
+                    "state": state,
+                    "count": counts[state].count,
+                    "lower_limit": below,
+                }
+            )
+    if "lane_capacities" in view:
+        for state in _working_states(view):
+            cap = _state_cap(state, view)
+            if cap == float("inf") or not counts[state].count > cap:
+                continue
+            for lane in view["swimlanes"]:
+                if lane == view.get("expedite_lane"):
+                    continue
+                slice_ = view["lane_capacities"][state][lane]
+                if counts[state].lanes[lane] > slice_:
+                    breaches.append(
+                        {
+                            "kind": "lane_over_slice",
+                            "state": state,
+                            "lane": lane,
+                            "count": counts[state].lanes[lane],
+                            "slice": slice_,
+                        }
+                    )
+    if "swimlanes" in view:
+        for lane in view["swimlanes"]:
+            if "lane_capacities" in view and lane != view.get("expedite_lane"):
+                continue
+            limit = _lane_limit(view, lane)
+            if lane_totals[lane] > limit:
+                breaches.append(
+                    {
+                        "kind": "lane_over_limit",
+                        "lane": lane,
+                        "total": lane_totals[lane],
+                        "limit": limit,
+                    }
+                )
+    return breaches
+
+
+def format_board_model(
+    view: dict[str, Any],
+    counts: dict[str, StateCounts],
+    tickets: dict[str, list[StateTicket]],
+    lane_totals: dict[str, int],
+    now: str,
+) -> str:
+    """Render the board as a JSON data model (design 042).
+
+    Everything core tracks or derives: the declaration
+    describe carries and the live counts, tickets, and
+    derived figures — hard caps, at-limit, borrowed
+    slack, below-lower-limit, breaches — so a client
+    builds its own view without recomputing or going
+    without. A feature the board does not declare is
+    absent, never fabricated, the way describe and
+    count omit it. Now is the render time, one reading
+    for every age in the model, and rides in the model
+    as generated_at.
+    """
+    model: dict[str, Any] = {"generated_at": now}
+    if "types" in view:
+        model["types"] = view["types"]
+    if "default_lane" in view:
+        model["default_lane"] = view["default_lane"]
+    if "expedite_lane" in view:
+        model["expedite_lane"] = view["expedite_lane"]
+    if "features" in view:
+        model["features"] = {
+            name: view["features"][name] for name in sorted(view["features"])
+        }
+    states: list[dict[str, Any]] = []
+    for state in view["states"]:
+        cap = _state_cap(state, view)
+        entry: dict[str, Any] = {
+            "name": state,
+            "working": state in _working_states(view),
+            "wip_limit": _model_limit(view["wip_limits"][state]),
+            "hard_cap": _model_limit(cap),
+            "collapsible": cap == float("inf"),
+            "count": counts[state].count,
+            "at_limit": cap != float("inf") and not counts[state].count < cap,
+            "substate_counts": {
+                substate: sum(
+                    1 for ticket in tickets[state] if ticket.substate == substate
+                )
+                for substate in ("wait", "in_work", "done")
+            },
+        }
+        if state in view.get("lower_limits", {}):
+            entry["lower_limit"] = view["lower_limits"][state]
+            entry["below_lower_limit"] = (
+                _below_lower_limit(state, counts[state].count, view) is not None
+            )
+        if state in view.get("policies", {}):
+            entry["policies"] = view["policies"][state]
+        if "swimlanes" in view:
+            entry["lanes"] = {
+                lane: counts[state].lanes[lane] for lane in view["swimlanes"]
+            }
+        if "lane_capacities" in view and state in _working_states(view):
+            entry["slack"] = view["slack"][state]
+            entry["slack_borrowed"] = _borrowed_seats(state, counts[state], view)
+            entry["slack_unused"] = _unused_slack(state, counts[state], view)
+        state_tickets: list[dict[str, Any]] = []
+        for ticket in tickets[state]:
+            ticket_entry: dict[str, Any] = {
+                "id": ticket.ticket,
+                "substate": ticket.substate,
+            }
+            if "swimlanes" in view:
+                ticket_entry["lane"] = ticket.lane
+            if ticket.work_type is not None:
+                ticket_entry["type"] = ticket.work_type
+            if ticket.entered is not None:
+                ticket_entry["entered"] = ticket.entered
+                ticket_entry["age"] = _format_age(ticket.entered, now)
+            state_tickets.append(ticket_entry)
+        entry["tickets"] = state_tickets
+        states.append(entry)
+    model["states"] = states
+    if "swimlanes" in view:
+        lanes: list[dict[str, Any]] = []
+        for lane in view["swimlanes"]:
+            limit = _lane_limit(view, lane)
+            lane_entry: dict[str, Any] = {
+                "name": lane,
+                "limit": limit,
+                "total": lane_totals[lane],
+                "at_limit": not lane_totals[lane] < limit,
+                "default": lane == view.get("default_lane"),
+                "expedite": lane == view.get("expedite_lane"),
+            }
+            if "lane_capacities" in view and lane != view.get("expedite_lane"):
+                lane_entry["capacities"] = {
+                    state: view["lane_capacities"][state][lane]
+                    for state in _working_states(view)
+                }
+            lanes.append(lane_entry)
+        model["lanes"] = lanes
+    model["breaches"] = _board_breaches(view, counts, lane_totals)
+    return json.dumps(model, indent=2)
+
+
+def board(css: str, board_format: str, run_hook_fn: RunHook, clock: Clock) -> None:
+    """Render the board: HTML, or the JSON data model."""
     view = _fetch_describe_view(run_hook_fn)
     counts: dict[str, StateCounts] = {}
     tickets: dict[str, list[StateTicket]] = {}
@@ -1815,6 +2007,9 @@ def board(css: str, run_hook_fn: RunHook, clock: Clock) -> None:
         counts[state] = _fetch_counts(state, view, run_hook_fn)
         tickets[state] = _fetch_list_state(state, view, run_hook_fn)
     lane_totals = _lane_totals(view, counts, run_hook_fn) if "swimlanes" in view else {}
+    if board_format == "json":
+        click.echo(format_board_model(view, counts, tickets, lane_totals, clock()))
+        return
     click.echo(render_board(view, counts, tickets, lane_totals, css, clock()))
 
 
@@ -2511,17 +2706,31 @@ def times_command(ctx: click.Context, ticket: str) -> None:
 
 @cli.command(name="board")
 @click.option(
+    "--format",
+    "board_format",
+    type=click.Choice(["html", "json"]),
+    default="html",
+    help=(
+        "html renders the static page (deprecated); "
+        "json prints the board data model a client "
+        "renders its own view from."
+    ),
+)
+@click.option(
     "--css",
     type=click.Path(exists=True, dir_okay=False, readable=True),
     default=None,
     help="Use the file's contents as the page's style, instead of the default.",
 )
 @click.pass_context
-def board_command(ctx: click.Context, css: str | None) -> None:
-    """Render the board as a static HTML page."""
+def board_command(ctx: click.Context, board_format: str, css: str | None) -> None:
+    """Render the board as HTML, or as a JSON data model."""
+    if board_format == "json" and css is not None:
+        click.echo("--css applies to the html format only", err=True)
+        raise click.exceptions.Exit(2)
     try:
         style = Path(css).read_text(encoding="utf-8") if css is not None else ""
     except UnicodeDecodeError:
         click.echo(f"css file {css!r} is not valid UTF-8", err=True)
         raise click.exceptions.Exit(2)
-    board(style, ctx.obj["run_hook"], ctx.obj["clock"])
+    board(style, board_format, ctx.obj["run_hook"], ctx.obj["clock"])

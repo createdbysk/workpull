@@ -50,6 +50,27 @@ may not have taken.
 
 ### Added
 
+- The board state is a data model a client renders
+  its own view from (#62, board data model).
+  `workpull board --format json` prints one JSON
+  document carrying everything Workpull tracks or
+  derives: states with limits, hard caps,
+  collapsible, counts, sub-state counts, tickets,
+  policies, and slack figures; lanes with limits,
+  totals, and dedicated capacity slices; breaches
+  named distinctly — over hard cap, below lower
+  limit, lane over slice, lane over limit — with
+  borrowing inside the declared slack named by the
+  borrowed figure, never as a breach; and the
+  render time. A feature the board does
+  not declare is absent, never fabricated. The
+  HTML board stays the default output and is
+  deprecated: it will be deleted once everyone has
+  moved to rendering from the data model, so new
+  tooling reads the JSON. Action: none unless
+  adopting; no backend change, the model reads the
+  same hooks as the HTML board. See
+  `design/042-board-data-model.md`.
 - Columns can carry their own policies (#52, column
   policies). A `[policies]` table in `workpull.toml`
   names, per column, the criteria a ticket must meet

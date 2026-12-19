@@ -189,9 +189,10 @@ def test_board_help(runner: CliRunner, normalize_help: NormalizeHelp) -> None:
         "exit_code": 0,
         "help_text": normalize_help("""Usage: cli board [OPTIONS]
 
-            Render the board as a static HTML page.
+            Render the board as HTML, or as a JSON data model.
 
             Options:
+              --format [html|json]  html renders the static page (deprecated); json prints the board data model a client renders its own view from.
               --css FILE  Use the file's contents as the page's style, instead of the default.
               --help  Show this message and exit.
             """),

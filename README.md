@@ -159,6 +159,35 @@ its exit code and carries its stderr, or says the hook wrote
 nothing; a claim token is redacted from that stderr, and the
 claim hook's stderr is withheld whole.
 
+## The board
+
+`workpull board --format json` prints the board state as
+one JSON document: everything Workpull tracks or derives —
+states with limits, hard caps, collapsible, counts,
+sub-state counts, tickets, policies, and slack figures;
+lanes with limits, totals, and dedicated capacity slices;
+breaches named distinctly; the render time. A client
+builds its own front-end view from the model and never
+recomputes a figure core already knows. A feature the
+board does not declare is absent from the model, never
+fabricated. Under lane capacities a lane's `limit` is its
+total dedicated capacity and `at_limit` means at or over
+that capacity — a borrowing signal, not a breach;
+borrowing inside the declared slack is named by the
+borrowed-slack figure, and a lane over its slice breaches
+only in a state over its hard cap. A state's `count`
+excludes expedite-lane tickets, while its sub-state
+counts and ticket list include them, so the sub-state
+counts can sum to more than `count`. See
+`design/042-board-data-model.md`.
+
+`workpull board` prints a static HTML page, and
+`--format html` names that output explicitly. The HTML
+board is deprecated: it is not customizable beyond a
+stylesheet (`--css`), and it will be deleted once
+everyone has moved to rendering from the data model.
+New tooling reads the JSON model.
+
 ## Develop
 
 ```bash

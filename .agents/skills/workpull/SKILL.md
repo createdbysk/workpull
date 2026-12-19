@@ -218,8 +218,9 @@ routing. Do not assume them.
    - Read the signal two ways: `count <state>` appends
      `below_lower_limit = true` when the column is
      below its lower limit (`false` at or above it),
-     and the board header for such a column is tinted
-     and reads `below lower limit N` beside its count.
+     and the board data model carries
+     `below_lower_limit` on the state, named again in
+     its breaches list.
    - When the signal shows, replenish the column —
      adopt or prioritize work into it — before
      downstream starves. The decision is yours; the
@@ -248,7 +249,7 @@ routing. Do not assume them.
      none are declared, passing one refuses. There
      is no set-type command.
    - Read the type back with `get-type <ticket>`;
-     the board shows it beside the ticket id, and
+     the board data model carries it on the ticket, and
      `times <ticket>` carries it above the
      intervals. A ticket adopted before types were
      declared is untyped: it renders as before, and
@@ -261,40 +262,71 @@ routing. Do not assume them.
    - If you need the types contract, read
      `../../design/038-work-item-types.md`, then stop
      and return to this file.
-10. To see the board as a static HTML page, run `board`.
-    - It prints a standalone page to stdout: states as
-      columns, swimlanes as rows, tickets grouped by
-      sub-state in each cell, WIP limits beside the
-      counts, at-limit columns and rows marked. Each
-      ticket with a recorded entry into its column
-      shows its age there beside its id — `5m`, `3h`,
-      `2d`, `3w` — with the exact entry time on hover;
-      a ticket with no recorded entry shows no age.
-      Claiming and finishing inside the column do not
-      restart the age.
-    - A column with an infinite WIP limit — intake,
-      terminal — has a `-` button in its header.
-      Clicking it collapses the column to its header,
-      count still showing, and clicking `+` expands it
-      again. The page remembers the choice, so a
-      regenerated board opens as it was left. Finite
-      columns do not collapse; their height is bounded
-      by the limit. Without JavaScript every column
-      renders expanded.
-    - `--css FILE` replaces the default styling with
-      the file's contents. Collapse rides on the
-      `collapsible`, `collapse-toggle`, and `collapsed`
-      classes, and the age on the `age` class, which
-      the file may restyle.
-    - It reads describe, count, and the list-state hook
-      (`LIST_STATE_HOOK`), which lists the tickets in a
-      state with their sub-state, lane, and entry time
-      into the state when the backend records one.
+10. To see the board, read its data model:
+    `workpull board --format json`.
+    - It prints one JSON document with everything
+      Workpull tracks or derives: states in order
+      with WIP limits, hard caps, collapsible,
+      counts, sub-state counts, tickets (sub-state,
+      lane, type, entry time, age), column
+      policies, and slack figures; lanes with
+      limits, working-state totals, and dedicated
+      capacity slices; types, feature toggles, and
+      the default and expedite lanes where
+      declared; breaches named distinctly —
+      `over_hard_cap`, `below_lower_limit`,
+      `lane_over_slice`, `lane_over_limit`; and
+      `generated_at`, the render time. Render your
+      own view from it; never recompute a figure
+      the model already carries.
+    - Borrowing inside the declared slack is not
+      a breach at any grain: `slack_borrowed` names
+      it, and `lane_over_slice` appears only for a
+      lane over its slice in a state over its hard
+      cap. Under capacities a lane's `limit` is
+      its total dedicated capacity and `at_limit`
+      means at or over that capacity — a borrowing
+      signal, not a breach. A state's `count`
+      excludes expedite-lane tickets, while its
+      sub-state counts and ticket list include
+      them, so the sub-state counts can sum to
+      more than `count`.
+    - A feature the board does not declare is
+      absent from the model, never fabricated: no
+      capacities declared, no slice or slack
+      fields; no lower limit on a state, no
+      below-lower-limit signal on it. An unlimited
+      limit renders as the string `"inf"`. The
+      breaches list is always present, empty when
+      nothing breaches.
+    - It reads describe, count, and the list-state
+      hook (`LIST_STATE_HOOK`), which lists the
+      tickets in a state with their sub-state,
+      lane, and entry time into the state when the
+      backend records one. A ticket with no
+      recorded entry carries no age; claiming and
+      finishing inside the column do not restart
+      the age.
+    - `workpull board` prints a static HTML page,
+      and `--format html` names that output
+      explicitly; `--css FILE` replaces its
+      styling. The page still shows the whole
+      board: columns in order with count against
+      hard cap, swimlane rows, tickets grouped by
+      sub-state with type and age where recorded,
+      a collapse toggle on each infinite-cap
+      column, the below-lower-limit signal in the
+      column header, and column policies in a
+      second header row where declared. The HTML
+      board is deprecated: it is not customizable
+      beyond the stylesheet, and it will be
+      deleted once everyone has moved to rendering
+      from the data model. Do not build new
+      tooling on the HTML. `--css` with
+      `--format json` refuses.
     - If you need the board contract, read
-      `../../design/028-static-html-board-view.md`,
-      `../../design/032-collapse-infinite-columns.md`,
-      and `../../design/034-board-age-in-column.md`,
-      then stop and return to this file.
+      `../../design/042-board-data-model.md`, then
+      stop and return to this file.
 11. To measure how long a ticket sat in each state
     and sub-state, run `times <ticket>`.
     - It prints the ticket's intervals as TOML, in
@@ -380,9 +412,9 @@ routing. Do not assume them.
     - Policies are tracked, not enforced: nothing
       refuses a transition on them, and no
       criterion is tagged mechanical or judgment
-      yet. Read them on the board, in a second
-      header row, one cell per column. A board
-      declaring none renders exactly as before.
+      yet. Read them in the board data model, on
+      each state that declares them. A board
+      declaring none carries none in the model.
     - If you need the policies contract, read
       `../../design/041-column-policies.md`, then stop
       and return to this file.
