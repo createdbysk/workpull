@@ -7,10 +7,10 @@ Workpull never assumes them.
 
 ## Current scope
 
-The CLI has fifteen commands: `describe`, `claim-ticket`,
+The CLI has seventeen commands: `describe`, `claim-ticket`,
 `adopt`, `prioritize`, `get-state`, `get-type`, `count`, `finish`,
 `continue`, `stop`, `discard`, `pull`, `set-lane`,
-`board`, and `times`.
+`board`, `times`, `metrics`, and `release`.
 `describe` returns a backend's states and limits as
 TOML. `pull` walks the whole board backwards, moving
 finished tickets into open slots; which tickets may
@@ -107,7 +107,8 @@ Configure a backend once, in `workpull-hooks.toml` in
 the working directory, with one `[hooks]` table mapping
 command names to hook commands — `describe`, `adopt`,
 `claim-ticket`, `prioritize`, `discard`, `count`,
-`get-state`, `get-times`, `list-done`, `list-state`,
+`get-state`, `get-times`, `list-intervals`, `list-done`,
+`list-state`,
 `system-move`, `set-lane`, `finish`, `continue`,
 `stop`, `get-lane`, `get-type`, `release`,
 `pre-mutation`, and `post-mutation`.
@@ -223,6 +224,19 @@ board is deprecated: it is not customizable beyond a
 stylesheet (`--css`), and it will be deleted once
 everyone has moved to rendering from the data model.
 New tooling reads the JSON model.
+
+`workpull metrics` prints flow metrics as one JSON
+document: lead time per completed ticket with
+nearest-rank percentiles, throughput per UTC day,
+cumulative flow per state per day, aging open
+tickets, and per-state time totals, with breakdowns
+by type and by lane where tickets carry them. Core
+computes from every ticket's intervals, which the
+backend answers through the `list-intervals` hook
+(`LIST_INTERVALS_HOOK`); metrics is opt-in by wiring
+that hook, and unwired it refuses naming the hook. A
+client renders the charts; there is no HTML
+dashboard in core. See `design/046-metrics.md`.
 
 ## Develop
 

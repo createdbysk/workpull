@@ -129,6 +129,13 @@ class Interval(NamedTuple):
     exited: str | None
 
 
+class TicketIntervals(NamedTuple):
+    ticket: str
+    lane: str | None
+    work_type: str | None
+    intervals: tuple[Interval, ...]
+
+
 class Claim(NamedTuple):
     ticket: str
     token: str
@@ -1667,14 +1674,11 @@ def get_state(store: GithubStore, ticket: str) -> str:
     raise AdapterFailure(f"ticket is not adopted: {ticket}")
 
 
-def get_times(store: GithubStore, ticket: str) -> tuple[Interval, ...]:
+def _intervals(record: Record) -> tuple[Interval, ...]:
     # The intervals a ticket lived, derived from its
     # recorded history: each entry exits when the next
     # one enters, and the last entry is the open
-    # interval the ticket sits in now. A discarded or
-    # unadopted ticket has no record and no times.
-    issue = _require_issue(store, ticket)
-    record = _require_record(issue)
+    # interval the ticket sits in now.
     intervals: list[Interval] = []
     for index, entry in enumerate(record.history):
         exited = (
@@ -1691,6 +1695,49 @@ def get_times(store: GithubStore, ticket: str) -> tuple[Interval, ...]:
             )
         )
     return tuple(intervals)
+
+
+def get_times(store: GithubStore, ticket: str) -> tuple[Interval, ...]:
+    # A discarded or unadopted ticket has no record
+    # and no times.
+    issue = _require_issue(store, ticket)
+    return _intervals(_require_record(issue))
+
+
+def list_intervals(store: GithubStore) -> tuple[TicketIntervals, ...]:
+    # Every adopted ticket's intervals, closed tickets
+    # included: metrics read the whole history, and a
+    # completed ticket is the lead-time evidence. A
+    # ticket with no recorded history is absent: a
+    # record written before history existed cannot be
+    # backfilled, and recording starts at its next
+    # transition, so its earlier life is not provided
+    # rather than fabricated. Discarded tickets are
+    # absent the same way: discard strips the record.
+    # Lane is the current lane label, or the default
+    # lane when the issue carries none; lane changes
+    # are not stamped, so no earlier lane is known.
+    # Type is the type label, when types are declared.
+    swimlanes = _swimlanes(store)
+    default_lane = _default_lane(store)
+    types = _types(store)
+    listed: list[TicketIntervals] = []
+    for issue, record in _adopted_including_closed(store):
+        if not record.history:
+            continue
+        lane = lane_of(issue) if swimlanes else None
+        if swimlanes and lane is None:
+            lane = default_lane
+        listed.append(
+            TicketIntervals(
+                ticket=issue.number,
+                lane=lane,
+                work_type=type_of(issue) if types else None,
+                intervals=_intervals(record),
+            )
+        )
+    listed.sort(key=lambda entry: int(entry.ticket))
+    return tuple(listed)
 
 
 def list_done(store: GithubStore, state: str) -> tuple[str, ...]:
@@ -2056,6 +2103,32 @@ def run_get_times(env: Mapping[str, str]) -> tuple[int, str]:
             lines.append(f'entered = "{interval.entered}"')
             if interval.exited is not None:
                 lines.append(f'exited = "{interval.exited}"')
+        output = "".join(line + "\n" for line in lines)
+        return (0, output)
+    except AdapterFailure:
+        return (1, "")
+
+
+def run_list_intervals(env: Mapping[str, str]) -> tuple[int, str]:
+    try:
+        tickets = list_intervals(store_from_env(env))
+        if not tickets:
+            return (0, "tickets = []\n")
+        lines = []
+        for ticket in tickets:
+            lines.append("[[tickets]]")
+            lines.append(f'id = "{ticket.ticket}"')
+            if ticket.lane is not None:
+                lines.append(f'lane = "{ticket.lane}"')
+            if ticket.work_type is not None:
+                lines.append(f'type = "{ticket.work_type}"')
+            for interval in ticket.intervals:
+                lines.append("[[tickets.intervals]]")
+                lines.append(f'state = "{interval.state}"')
+                lines.append(f'substate = "{interval.substate}"')
+                lines.append(f'entered = "{interval.entered}"')
+                if interval.exited is not None:
+                    lines.append(f'exited = "{interval.exited}"')
         output = "".join(line + "\n" for line in lines)
         return (0, output)
     except AdapterFailure:

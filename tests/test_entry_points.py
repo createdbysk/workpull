@@ -50,6 +50,7 @@ HOOK_SCRIPTS = [
         "get_times",
         "get_type",
         "list_done",
+        "list_intervals",
         "list_state",
         "prioritize",
         "release",

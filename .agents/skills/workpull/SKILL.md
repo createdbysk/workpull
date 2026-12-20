@@ -354,9 +354,9 @@ routing. Do not assume them.
     - Queue time is the wait intervals, touch time
       the in-work intervals, and
       finished-but-not-pulled time the done
-      intervals. Lead time and the flow charts
-      derive from these intervals; they are not
-      computed here.
+      intervals. Board-wide lead time and the flow
+      charts derive from these intervals across
+      every ticket: step 15.
     - Core stamps every mutating hook call with
       `WORKPULL_TIMESTAMP`, one clock in UTC, and
       the backend records the history. A ticket
@@ -470,7 +470,8 @@ routing. Do not assume them.
       user's command: `finish` fires one pair around
       the mark-done and its automatic pull together.
       Read-only commands — `describe`, `count`,
-      `get-state`, `board`, `times`, `get-type` —
+      `get-state`, `board`, `times`, `get-type`,
+      `metrics` —
       fire neither. A `pull` that moves nothing
       still fires its pair.
     - Context arrives in env: `WORKPULL_COMMAND`
@@ -494,6 +495,46 @@ routing. Do not assume them.
       `../../design/044-mutation-hooks.md`, then
       stop and return to this file.
 
+15. To read flow metrics for the whole board, run
+    `metrics`.
+    - It prints one JSON document: `lead_time` with
+      each completed ticket's lead time in seconds
+      and nearest-rank `percentiles` (p50, p85, p95;
+      absent when nothing has completed),
+      `throughput` per UTC day, `cumulative_flow`
+      counts per state per day, `aging` open tickets
+      oldest first with their age in seconds, and
+      `per_state_time` totals. `by_type` and
+      `by_lane` breakdowns of lead time and
+      throughput appear where tickets carry a type
+      or a lane. A client renders the charts from
+      this document; do not recompute a figure it
+      already carries.
+    - Lead time runs from first entry into a working
+      state to first entry into the terminal state.
+      A ticket adopted into the terminal state has
+      throughput but no lead time. The daily series
+      are zero-filled from the first recorded day to
+      today, and the current day counts at
+      `generated_at`.
+    - It reads the list-intervals hook
+      (`LIST_INTERVALS_HOOK`, or `list-intervals` in
+      `workpull-hooks.toml`), which answers every
+      ticket's intervals. Metrics is opt-in by
+      wiring that hook: unwired, `metrics` refuses
+      naming the hook. On the GitHub adapter, point
+      it at `list_intervals.py` beside the other
+      hook scripts.
+    - A ticket adopted before history recording
+      began, and a discarded ticket, are absent from
+      the answer rather than fabricated; a history
+      that starts mid-life understates that ticket's
+      lead time. Lane breakdowns group by the lane
+      the ticket carries now.
+    - If you need the metrics contract, read
+      `../../design/046-metrics.md`, then stop and
+      return to this file.
+
 ## Progressive discovery
 
 Read one document at a time, only when the step you are on
@@ -504,6 +545,7 @@ not load a document for a later step while you are on an earlier one.
 
 The available commands are describe, claim-ticket, adopt,
 prioritize, get-state, get-type, count, finish, continue, stop,
-discard, pull, set-lane, board, times, and release. Do not use ready,
+discard, pull, set-lane, board, times, metrics, and release. Do
+not use ready,
 and do not invent its command, until its requirement,
 design, and implementation documents exist.

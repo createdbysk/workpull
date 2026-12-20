@@ -236,6 +236,7 @@ HOOK_COMMANDS: dict[str, str] = {
     "count": "COUNT_HOOK",
     "get-state": "GET_STATE_HOOK",
     "get-times": "GET_TIMES_HOOK",
+    "list-intervals": "LIST_INTERVALS_HOOK",
     "list-done": "LIST_DONE_HOOK",
     "list-state": "LIST_STATE_HOOK",
     "system-move": "SYSTEM_MOVE_HOOK",
@@ -2871,6 +2872,364 @@ def times(ticket: str, run_hook_fn: RunHook) -> None:
 def times_command(ctx: click.Context, ticket: str) -> None:
     """Show a ticket's enter and exit times per state and sub-state."""
     times(ticket, ctx.obj["run_hook"])
+
+
+class MetricsTicket(NamedTuple):
+    ticket: str
+    lane: str | None
+    work_type: str | None
+    intervals: tuple[TicketInterval, ...]
+
+
+def validate_list_intervals(
+    doc: dict[str, Any], view: dict[str, Any], now: str
+) -> str | None:
+    """Validate a parsed list-intervals document.
+
+    Contract, for hook authors: exactly tickets, a list
+    of tables, one per ticket with recorded intervals.
+    Each table has id, a non-empty string unique in the
+    answer, intervals, a non-empty list of interval
+    tables in the order the ticket lived them, and lane
+    and type where the backend has them: lane names a
+    declared swimlane and type a declared type, and a
+    board declaring neither dimension takes neither
+    key. Each interval has state, naming a state in
+    describe, substate, one of wait, in_work, done, and
+    entered, with exited when the interval has closed;
+    the open interval, the one the ticket sits in now,
+    has no exited and is last. Timestamps are ISO 8601
+    UTC with microseconds, never in the future, entered
+    never runs backwards, exited is never before
+    entered, and intervals never overlap. Whether
+    intervals touch end to start is not checked: a gap
+    is time in no state. Unlike get-times, history
+    naming a state describe no longer declares refuses:
+    metrics are computed against the current board, and
+    an undeclared state has no place in them (design
+    046).
+    """
+    if set(doc) != {"tickets"} or not isinstance(doc["tickets"], list):
+        return "invalid list-intervals output: expected tickets" + (
+            _unknown_keys_suffix(set(doc), {"tickets"})
+        )
+    seen: set[str] = set()
+    for entry in doc["tickets"]:
+        if not isinstance(entry, dict):
+            return "invalid list-intervals output: expected tickets"
+        allowed_keys = {"id", "intervals", "lane", "type"}
+        if not {"id", "intervals"} <= set(entry) <= allowed_keys:
+            return "invalid list-intervals output: expected id, intervals" + (
+                _unknown_keys_suffix(set(entry), allowed_keys)
+            )
+        if not isinstance(entry["id"], str) or not entry["id"]:
+            return "invalid list-intervals output: invalid id"
+        if entry["id"] in seen:
+            return f"invalid list-intervals output: duplicate ticket: {entry['id']!r}"
+        seen.add(entry["id"])
+        if "lane" in entry and entry["lane"] not in view.get("swimlanes", []):
+            return "invalid list-intervals output: invalid lane"
+        if "type" in entry and entry["type"] not in view.get("types", []):
+            return "invalid list-intervals output: invalid type"
+        if not isinstance(entry["intervals"], list) or not entry["intervals"]:
+            return "invalid list-intervals output: expected intervals"
+        previous_entered: str | None = None
+        previous_exited: str | None = None
+        for index, interval in enumerate(entry["intervals"]):
+            if not isinstance(interval, dict) or set(interval) not in (
+                {"state", "substate", "entered"},
+                {"state", "substate", "entered", "exited"},
+            ):
+                suffix = ""
+                if isinstance(interval, dict):
+                    suffix = _unknown_keys_suffix(
+                        set(interval),
+                        {"state", "substate", "entered", "exited"},
+                    )
+                return (
+                    "invalid list-intervals output: expected state, "
+                    "substate, entered" + suffix
+                )
+            if interval["state"] not in view["states"]:
+                return "invalid list-intervals output: invalid state"
+            if interval["substate"] not in ("wait", "in_work", "done"):
+                return "invalid list-intervals output: invalid substate"
+            if not _is_timestamp(interval["entered"]):
+                return "invalid list-intervals output: invalid entered"
+            if interval["entered"] > now:
+                return "invalid list-intervals output: entered is in the future"
+            if previous_entered is not None and interval["entered"] < previous_entered:
+                return "invalid list-intervals output: entered runs backwards"
+            if previous_exited is not None and interval["entered"] < previous_exited:
+                return "invalid list-intervals output: intervals overlap"
+            previous_entered = interval["entered"]
+            previous_exited = interval.get("exited")
+            if "exited" not in interval and index != len(entry["intervals"]) - 1:
+                return "invalid list-intervals output: open interval is not last"
+            if "exited" in interval:
+                if not _is_timestamp(interval["exited"]) or (
+                    interval["exited"] < interval["entered"]
+                ):
+                    return "invalid list-intervals output: invalid exited"
+                if interval["exited"] > now:
+                    return "invalid list-intervals output: exited is in the future"
+    return None
+
+
+def _parse_timestamp(value: str) -> datetime.datetime:
+    return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _duration_seconds(start: str, end: str) -> int | float:
+    seconds = (_parse_timestamp(end) - _parse_timestamp(start)).total_seconds()
+    return int(seconds) if seconds.is_integer() else seconds
+
+
+def _lead_summary(values: list[int | float]) -> dict[str, Any]:
+    # Percentiles are nearest-rank, no interpolation:
+    # the value at rank ceil(p/100 * count) in sorted
+    # order, so every percentile is a lead time a
+    # ticket actually had. No completed ticket means
+    # no percentiles key, never a fabricated zero.
+    summary: dict[str, Any] = {"count": len(values)}
+    if values:
+        ordered = sorted(values)
+        summary["percentiles"] = {
+            f"p{percent}": ordered[-(-percent * len(ordered) // 100) - 1]
+            for percent in (50, 85, 95)
+        }
+    return summary
+
+
+def _metrics_days(tickets: list[MetricsTicket], now: str) -> list[datetime.date]:
+    if not tickets:
+        return []
+    first = min(
+        _parse_timestamp(interval.entered).date()
+        for ticket in tickets
+        for interval in ticket.intervals
+    )
+    last = _parse_timestamp(now).date()
+    return [
+        first + datetime.timedelta(days=offset)
+        for offset in range((last - first).days + 1)
+    ]
+
+
+def _throughput_series(
+    tickets: list[MetricsTicket],
+    days: list[datetime.date],
+    terminal: str,
+) -> list[dict[str, Any]]:
+    # Throughput counts entries into the terminal
+    # state per UTC day, zero-filled over the whole
+    # series so a client charts it without gap logic.
+    counts = {day: 0 for day in days}
+    for ticket in tickets:
+        for interval in ticket.intervals:
+            if interval.state == terminal:
+                counts[_parse_timestamp(interval.entered).date()] += 1
+    return [{"date": day.isoformat(), "count": counts[day]} for day in days]
+
+
+def format_metrics(view: dict[str, Any], tickets: list[MetricsTicket], now: str) -> str:
+    """Render flow metrics as a JSON document (design 046).
+
+    Core computes from the intervals and the describe
+    declaration; a client renders. Lead time is first
+    entry into a working state to first entry into the
+    terminal state after it; a ticket that never
+    started has no lead time, and an open ticket ages
+    instead. Cumulative flow counts, per UTC day, the
+    tickets in each state at day end; the current day
+    counts at generated_at. Per-state time totals
+    closed intervals and the open interval to now.
+    Breakdowns by type and by lane appear only where
+    tickets carry the dimension, in declaration order.
+    """
+    working = _working_states(view)
+    terminal = view["states"][-1]
+    days = _metrics_days(tickets, now)
+    lead_tickets: list[dict[str, Any]] = []
+    lead_values: list[int | float] = []
+    aging: list[dict[str, Any]] = []
+    for ticket in tickets:
+        started = next(
+            (
+                interval.entered
+                for interval in ticket.intervals
+                if interval.state in working
+            ),
+            None,
+        )
+        completed = (
+            next(
+                (
+                    interval.entered
+                    for interval in ticket.intervals
+                    if interval.state == terminal and interval.entered >= started
+                ),
+                None,
+            )
+            if started is not None
+            else None
+        )
+        if started is not None and completed is not None:
+            lead = _duration_seconds(started, completed)
+            lead_values.append(lead)
+            entry: dict[str, Any] = {
+                "id": ticket.ticket,
+                "started_at": started,
+                "completed_at": completed,
+                "lead_time_seconds": lead,
+            }
+            if ticket.lane is not None:
+                entry["lane"] = ticket.lane
+            if ticket.work_type is not None:
+                entry["type"] = ticket.work_type
+            lead_tickets.append(entry)
+        last = ticket.intervals[-1]
+        if last.exited is None and last.state != terminal:
+            entered = last.entered
+            for index in range(len(ticket.intervals) - 2, -1, -1):
+                interval = ticket.intervals[index]
+                if (
+                    interval.state != last.state
+                    or interval.exited != ticket.intervals[index + 1].entered
+                ):
+                    break
+                entered = interval.entered
+            aging_entry: dict[str, Any] = {
+                "id": ticket.ticket,
+                "state": last.state,
+                "substate": last.substate,
+                "entered": entered,
+                "age_seconds": _duration_seconds(entered, now),
+            }
+            if ticket.lane is not None:
+                aging_entry["lane"] = ticket.lane
+            if ticket.work_type is not None:
+                aging_entry["type"] = ticket.work_type
+            aging.append(aging_entry)
+    lead_tickets.sort(key=lambda entry: (entry["completed_at"], entry["id"]))
+    aging.sort(key=lambda entry: (-entry["age_seconds"], entry["id"]))
+    cumulative_flow: list[dict[str, Any]] = []
+    for day in days:
+        boundary = datetime.datetime.combine(
+            day + datetime.timedelta(days=1),
+            datetime.time.min,
+            tzinfo=datetime.timezone.utc,
+        )
+        if day == _parse_timestamp(now).date():
+            boundary = _parse_timestamp(now) + datetime.timedelta(microseconds=1)
+        counts = {state: 0 for state in view["states"]}
+        for ticket in tickets:
+            for interval in ticket.intervals:
+                if _parse_timestamp(interval.entered) < boundary and (
+                    interval.exited is None
+                    or _parse_timestamp(interval.exited) >= boundary
+                ):
+                    counts[interval.state] += 1
+        cumulative_flow.append({"date": day.isoformat(), "counts": counts})
+    per_state_time: list[dict[str, Any]] = []
+    for state in view["states"]:
+        total: int | float = 0
+        holders: set[str] = set()
+        for ticket in tickets:
+            for interval in ticket.intervals:
+                if interval.state != state:
+                    continue
+                holders.add(ticket.ticket)
+                total += _duration_seconds(interval.entered, interval.exited or now)
+        per_state_time.append(
+            {"state": state, "total_seconds": total, "tickets": len(holders)}
+        )
+    lead_time = _lead_summary(lead_values)
+    lead_time["tickets"] = lead_tickets
+    model: dict[str, Any] = {
+        "generated_at": now,
+        "states": view["states"],
+        "working_states": working,
+        "terminal_state": terminal,
+        "lead_time": lead_time,
+        "throughput": _throughput_series(tickets, days, terminal),
+        "cumulative_flow": cumulative_flow,
+        "aging": aging,
+        "per_state_time": per_state_time,
+    }
+    for key, declared, attribute in (
+        ("by_type", view.get("types", []), "work_type"),
+        ("by_lane", view.get("swimlanes", []), "lane"),
+    ):
+        groups: list[dict[str, Any]] = []
+        for name in declared:
+            members = [
+                ticket for ticket in tickets if getattr(ticket, attribute) == name
+            ]
+            if not members:
+                continue
+            values = [
+                entry["lead_time_seconds"]
+                for entry in lead_tickets
+                if entry.get("type" if key == "by_type" else "lane") == name
+            ]
+            groups.append(
+                {
+                    "type" if key == "by_type" else "lane": name,
+                    "lead_time": _lead_summary(values),
+                    "throughput": _throughput_series(members, days, terminal),
+                }
+            )
+        if groups:
+            model[key] = groups
+    return json.dumps(model, indent=2)
+
+
+def metrics(run_hook_fn: RunHook, clock: Clock) -> None:
+    """Print flow metrics as one JSON document."""
+    view = _fetch_describe_view(run_hook_fn)
+    hook = _hook_command("list-intervals")
+    if not hook:
+        click.echo("LIST_INTERVALS_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
+    result = run_hook_fn(hook, {})
+    if result.returncode != 0:
+        _raise_hook_failure("LIST_INTERVALS_HOOK", result)
+    try:
+        doc = tomllib.loads(result.stdout)
+    except tomllib.TOMLDecodeError as exc:
+        click.echo(f"list-intervals hook output is not valid TOML: {exc}", err=True)
+        raise click.exceptions.Exit(2)
+    now = clock()
+    error = validate_list_intervals(doc, view, now)
+    if error:
+        click.echo(error, err=True)
+        raise click.exceptions.Exit(2)
+    tickets = [
+        MetricsTicket(
+            ticket=entry["id"],
+            lane=entry.get("lane"),
+            work_type=entry.get("type"),
+            intervals=tuple(
+                TicketInterval(
+                    state=interval["state"],
+                    substate=interval["substate"],
+                    entered=interval["entered"],
+                    exited=interval.get("exited"),
+                )
+                for interval in entry["intervals"]
+            ),
+        )
+        for entry in doc["tickets"]
+    ]
+    click.echo(format_metrics(view, tickets, now))
+
+
+@cli.command(name="metrics")
+@click.pass_context
+def metrics_command(ctx: click.Context) -> None:
+    """Print flow metrics as one JSON document."""
+    metrics(ctx.obj["run_hook"], ctx.obj["clock"])
 
 
 @cli.command(name="board")

@@ -14,6 +14,21 @@ they pull.
 
 ### Added
 
+- Flow metrics are one JSON document a client
+  renders (#44, metrics dashboard). `workpull
+  metrics` computes lead time per completed ticket
+  with nearest-rank percentiles, throughput per UTC
+  day, cumulative flow per state per day, aging open
+  tickets, and per-state time totals, with breakdowns
+  by type and by lane where tickets carry them. Core
+  computes from every ticket's intervals, answered by
+  the new `list-intervals` hook
+  (`LIST_INTERVALS_HOOK`, or `list-intervals` in
+  `workpull-hooks.toml`); the GitHub adapter answers
+  it from stored history, closed tickets included.
+  Action: wire the new hook to use metrics; unwired,
+  `metrics` refuses naming the hook, and nothing else
+  changes. See `design/046-metrics.md`.
 - A client is notified around every board change
   (#63, pre- and post-mutation hooks).
   `PRE_MUTATION_HOOK` runs once before a change lands

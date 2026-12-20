@@ -49,6 +49,7 @@ def test_top_level_help_lists_commands(
               finish        Finish work on a ticket.
               get-state     Get a ticket's current state.
               get-type      Get a ticket's work item type.
+              metrics       Print flow metrics as one JSON document.
               prioritize    Move a ticket to a new priority.
               pull          Pull done tickets into open slots.
               release       Release a ticket whose claim token is lost.

@@ -2,7 +2,7 @@
 
 An operator configures a backend once and every hook
 command resolves from that config, instead of exporting
-twenty WORKPULL_* env vars by hand (design 040).
+twenty-one WORKPULL_* env vars by hand (design 040).
 """
 
 import os
@@ -31,6 +31,7 @@ discard = "discard-hook"
 count = "count-hook"
 get-state = "get-state-hook"
 get-times = "get-times-hook"
+list-intervals = "list-intervals-hook"
 list-done = "list-done-hook"
 list-state = "list-state-hook"
 system-move = "system-move-hook"
@@ -251,7 +252,7 @@ def test_empty_hooks_table_means_env_only(
 def test_every_command_resolves_from_config(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
 ) -> None:
-    # GIVEN a config file naming all twenty commands
+    # GIVEN a config file naming all twenty-one commands
     monkeypatch.chdir(tmp_path)
     (tmp_path / "workpull-hooks.toml").write_text(ALL_COMMANDS)
     for env_var in HOOK_COMMANDS.values():
@@ -277,10 +278,10 @@ def test_env_wins_for_every_command(
     assert _hook_command(command) == "env-hook"
 
 
-def test_hook_command_names_cover_twenty_commands() -> None:
+def test_hook_command_names_cover_twenty_one_commands() -> None:
     # The mapping is the whole surface: one entry per
     # hook env var, no more, no fewer.
-    assert len(HOOK_COMMANDS) == 20
+    assert len(HOOK_COMMANDS) == 21
     assert set(HOOK_COMMANDS.values()) == {
         f"{name}_HOOK"
         for name in (
@@ -292,6 +293,7 @@ def test_hook_command_names_cover_twenty_commands() -> None:
             "COUNT",
             "GET_STATE",
             "GET_TIMES",
+            "LIST_INTERVALS",
             "LIST_DONE",
             "LIST_STATE",
             "SYSTEM_MOVE",

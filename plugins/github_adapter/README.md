@@ -83,6 +83,7 @@ system-move = "<python> <path>/system_move.py"
 get-lane = "<python> <path>/get_lane.py"
 set-lane = "<python> <path>/set_lane.py"
 get-times = "<python> <path>/get_times.py"
+list-intervals = "<python> <path>/list_intervals.py"
 get-type = "<python> <path>/get_type.py"
 release = "<python> <path>/release.py"
 ```
@@ -208,7 +209,12 @@ sees them. The get-type hook is called only when
   body is left as it is. `times` answers the
   intervals derived from the history; discard
   strips the record whole, so a discarded ticket's
-  times are not provided.
+  times are not provided. `metrics` reads the same
+  history for every adopted ticket through the
+  list-intervals hook, closed tickets included; a
+  ticket with no recorded history is absent from
+  that answer, and a history starting mid-life
+  understates its lead time.
 - Priority keys are fractional order keys: decimal
   digit strings compared as fractions, never floats.
   A prioritize move computes the midpoint after the
