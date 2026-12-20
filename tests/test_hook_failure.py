@@ -6,9 +6,7 @@ carries the hook's stderr, and says so when stderr is
 empty (design 033).
 """
 
-import contextlib
 import os
-from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -17,7 +15,7 @@ from click.testing import CliRunner
 
 from workpull.cli import HookResult, RunHook, cli
 
-IsolatedFilesystem = Callable[[], contextlib.AbstractContextManager[str]]
+from conftest import IsolatedFilesystem
 
 
 def _failing_hook(result: HookResult) -> RunHook:

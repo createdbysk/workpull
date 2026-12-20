@@ -27,3 +27,19 @@ preview = true
 
 [tool.ruff.lint]
 select = ["E302", "E303", "W391", "W292"]
+
+# The coverage gate covers the core package, the GitHub
+# adapter, and scripts/dev.py at 100%; the example mocks
+# under adapters/ and plugins/github/ are outside it.
+# The only excluded
+# lines are module entry guards, exercised through the
+# real subprocess entry points (dev tasks, adapter hook
+# scripts) that in-process coverage cannot see, and a
+# few defensive raises in the adapter that config
+# validation in _config_view makes unreachable, each
+# marked pragma: no cover where it sits.
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+]

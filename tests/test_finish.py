@@ -5,7 +5,6 @@ import tomllib
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
-import contextlib
 
 import pytest
 from click.testing import CliRunner, Result
@@ -13,13 +12,14 @@ from collections.abc import Callable
 
 from workpull.cli import HookResult, cli
 
+from conftest import IsolatedFilesystem, FOUR_STATE_VIEW
+
 
 class FinishRun(NamedTuple):
     result: Result
     called_hooks: tuple[str, ...]
 
 
-IsolatedFilesystem = Callable[[], contextlib.AbstractContextManager[str]]
 HookCommand = Callable[[str], str]
 NormalizeHelp = Callable[[str], str]
 
@@ -44,14 +44,7 @@ class SystemMoveCall(NamedTuple):
 UNEXPECTED_HOOK_CALL = HookResult(1, "", "")
 
 
-DESCRIBE_VIEW = """states = ["Backlog", "In Progress", "In Work", "Done"]
-
-[wip_limits]
-Backlog = inf
-"In Progress" = 3
-"In Work" = 3
-Done = inf
-"""
+DESCRIBE_VIEW = FOUR_STATE_VIEW
 
 FIVE_STATE_DESCRIBE_VIEW = """states = ["Backlog", "Ready", "In Progress", "In Work", "Done"]
 

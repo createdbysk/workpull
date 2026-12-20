@@ -5,13 +5,14 @@ import os
 from pathlib import Path
 from typing import NamedTuple, TextIO, TypedDict, cast
 
-import contextlib
 
 import pytest
 from click.testing import CliRunner, Result
 from collections.abc import Callable
 
 from workpull.cli import HookResult, cli
+
+from conftest import IsolatedFilesystem
 
 
 class ClaimRun(NamedTuple):
@@ -20,7 +21,6 @@ class ClaimRun(NamedTuple):
 
 
 RunClaimTicket = Callable[[str, dict[str, str], HookResult], ClaimRun]
-IsolatedFilesystem = Callable[[], contextlib.AbstractContextManager[str]]
 HookCommand = Callable[[str], str]
 NormalizeHelp = Callable[[str], str]
 

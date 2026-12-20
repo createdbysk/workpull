@@ -5,9 +5,7 @@ command resolves from that config, instead of exporting
 twenty WORKPULL_* env vars by hand (design 040).
 """
 
-import contextlib
 import os
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -15,7 +13,7 @@ from click.testing import CliRunner, Result
 
 from workpull.cli import HOOK_COMMANDS, HookResult, RunHook, _hook_command, cli
 
-IsolatedFilesystem = Callable[[], contextlib.AbstractContextManager[str]]
+from conftest import IsolatedFilesystem
 
 TRIVIAL_VIEW = """states = ["Backlog", "Done"]
 

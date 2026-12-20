@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
-import contextlib
 
 import pytest
 from click.testing import CliRunner, Result
@@ -12,7 +11,8 @@ from collections.abc import Callable
 
 from workpull.cli import HookResult, cli
 
-IsolatedFilesystem = Callable[[], contextlib.AbstractContextManager[str]]
+from conftest import IsolatedFilesystem
+
 HookCommand = Callable[[str], str]
 NormalizeHelp = Callable[[str], str]
 

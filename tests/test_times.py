@@ -16,18 +16,14 @@ from collections.abc import Callable
 
 from workpull.cli import HookResult, cli
 
+from conftest import THREE_STATE_VIEW
+
 RunTimes = Callable[[str, dict[str, str], HookResult], Result]
 NormalizeHelp = Callable[[str], str]
 
 FIXED_TIMESTAMP = "2026-12-09T19:00:00.000000Z"
 
-DESCRIBE_VIEW = """states = ["Backlog", "In Progress", "Done"]
-
-[wip_limits]
-Backlog = inf
-"In Progress" = 3
-Done = inf
-"""
+DESCRIBE_VIEW = THREE_STATE_VIEW
 
 INTERVALS = """[[intervals]]
 state = "Backlog"

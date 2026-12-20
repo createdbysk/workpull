@@ -6,10 +6,8 @@ mutates the board. Read-only commands never fire
 either hook.
 """
 
-import contextlib
 import os
 import sys
-from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -18,7 +16,7 @@ from click.testing import CliRunner, Result
 
 from workpull.cli import HookResult, RunHook, cli, run_hook
 
-IsolatedFilesystem = Callable[[], contextlib.AbstractContextManager[str]]
+from conftest import IsolatedFilesystem
 
 PRE = "pre-mutation-hook"
 POST = "post-mutation-hook"

@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
-import contextlib
 
 import pytest
 from click.testing import CliRunner, Result
@@ -12,20 +11,15 @@ from collections.abc import Callable
 
 from workpull.cli import HookResult, cli
 
+from conftest import IsolatedFilesystem, THREE_STATE_VIEW
+
 RunAdopt = Callable[[str, str, dict[str, str], HookResult], Result]
-IsolatedFilesystem = Callable[[], contextlib.AbstractContextManager[str]]
 HookCommand = Callable[[str], str]
 NormalizeHelp = Callable[[str], str]
 
 NO_LANE = "WORKPULL_NO_LANE"
 
-DESCRIBE_VIEW = """states = ["Backlog", "In Progress", "Done"]
-
-[wip_limits]
-Backlog = inf
-"In Progress" = 3
-Done = inf
-"""
+DESCRIBE_VIEW = THREE_STATE_VIEW
 
 FINITE_TERMINAL_DESCRIBE_VIEW = """states = ["Backlog", "In Progress", "Done"]
 

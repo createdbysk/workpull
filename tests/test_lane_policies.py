@@ -15,6 +15,8 @@ sys.path.insert(0, str(ROOT))
 from plugins.github_adapter import github_backend as backend
 from workpull.cli import HookResult, cli
 
+from conftest import make_fake_run_hook
+
 DESCRIBE = (
     'states = ["Options", "Backlog", "In Progress", "Done"]\n'
     'swimlanes = ["Standard", "Expedite"]\n'
@@ -48,10 +50,8 @@ def run_cli(
     env = dict(os.environ)
     for name in results:
         env[name] = name.lower()
-
-    def fake_run_hook(hook: str, hook_env: dict[str, str]) -> HookResult:
-        return results[hook.upper().replace("-", "_")]
-
+    by_hook = {name.lower(): result for name, result in results.items()}
+    fake_run_hook = make_fake_run_hook(by_hook, [])
     return runner.invoke(cli, args, env=env, obj={"run_hook": fake_run_hook})
 
 

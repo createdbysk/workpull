@@ -1,6 +1,5 @@
 """Component tests for workpull, against a mock backend that holds state."""
 
-import contextlib
 import itertools
 
 import pytest
@@ -16,7 +15,8 @@ from collections.abc import Callable
 
 from workpull.cli import cli
 
-IsolatedFilesystem = Callable[[], contextlib.AbstractContextManager[str]]
+from conftest import IsolatedFilesystem, FOUR_STATE_VIEW
+
 HookCommand = Callable[[str], str]
 
 
@@ -79,14 +79,7 @@ class ComponentFinishPullCase(NamedTuple):
     expected_final_state: MockBackendState
 
 
-DESCRIBE_VIEW = """states = ["Backlog", "In Progress", "In Work", "Done"]
-
-[wip_limits]
-Backlog = inf
-"In Progress" = 3
-"In Work" = 3
-Done = inf
-"""
+DESCRIBE_VIEW = FOUR_STATE_VIEW
 
 # Routing is backend-private: describe carries no
 # routing. The default mock routing skips In Work;

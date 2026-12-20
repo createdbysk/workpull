@@ -6,7 +6,6 @@ the file-backed store in an isolated filesystem.
 """
 
 import base64
-import contextlib
 import email.message
 import hashlib
 import io
@@ -24,13 +23,13 @@ from typing import NamedTuple, override
 
 import pytest
 
+from conftest import IsolatedFilesystem
+
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTER_DIR = ROOT / "plugins" / "github_adapter"
 sys.path.insert(0, str(ROOT))
 
 from plugins.github_adapter import github_backend as backend
-
-IsolatedFilesystem = Callable[[], contextlib.AbstractContextManager[str]]
 
 CONFIG = (
     'states = ["Backlog", "In Progress", "Done"]\n'

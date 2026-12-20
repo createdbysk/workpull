@@ -1,13 +1,21 @@
 """Tests for the lint command, scripts/dev.py lint.
 
 Lint runs pymarkdown on the docs and Ruff on the Python
-sources. These tests drive lint as a subprocess from the
-repo root. A violation case writes its source to a probe
-file in tests/, one of the directories lint checks, runs
-lint, and asserts the exact outcome: the exit code and the
-full printed output. The probe is removed after each run.
+sources. The clean-tree case drives lint as a subprocess
+from the repo root. A violation case builds a minimal
+tree in a temporary directory -- the real dev.py and the
+real lint configuration, placeholder documents, empty
+source directories -- writes its source to a probe file
+in that tree's tests/, and runs lint there, asserting
+the exact outcome: the exit code and the full printed
+output. The probe never sits in the tree being linted
+by another suite, so concurrent suites cannot collide,
+and each violation run lints a handful of files instead
+of the whole repository.
 """
 
+import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -17,8 +25,18 @@ from typing import NamedTuple
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PROBE = ROOT / "tests" / "lint_probe.py"
 PROBE_DISPLAY_PATH = str(Path("tests") / "lint_probe.py")
+
+LINT_DOCUMENTS = [
+    "AGENTS.md",
+    "README.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    ".agents/skills/workpull/SKILL.md",
+    ".agents/skills/develop-workpull/SKILL.md",
+]
+LINT_DIRECTORIES = ["requirements", "design", "implementation"]
+PYTHON_DIRECTORIES = ["workpull", "tests", "scripts", "adapters", "plugins"]
 
 
 class Outcome(NamedTuple):
@@ -26,10 +44,16 @@ class Outcome(NamedTuple):
     output: str
 
 
-def run_dev_lint() -> Outcome:
+def run_dev_lint(root: Path) -> Outcome:
+    env = dict(os.environ)
+    # The lint tools sit beside the interpreter running
+    # the suite; the minimal tree has no .venv of its own
+    # for dev.py to fall back to.
+    env["PATH"] = str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", "")
     result = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "dev.py"), "lint"],
-        cwd=ROOT,
+        [sys.executable, str(root / "scripts" / "dev.py"), "lint"],
+        cwd=root,
+        env=env,
         capture_output=True,
         text=True,
         timeout=60,
@@ -41,13 +65,21 @@ RunLintWithProbe = Callable[[str], Outcome]
 
 
 @pytest.fixture
-def run_lint_with_probe() -> RunLintWithProbe:
+def run_lint_with_probe(tmp_path: Path) -> RunLintWithProbe:
+    for name in PYTHON_DIRECTORIES + LINT_DIRECTORIES:
+        (tmp_path / name).mkdir(parents=True, exist_ok=True)
+    shutil.copy(ROOT / "scripts" / "dev.py", tmp_path / "scripts" / "dev.py")
+    shutil.copy(ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
+    shutil.copy(ROOT / ".pymarkdown.json", tmp_path / ".pymarkdown.json")
+    for name in LINT_DOCUMENTS:
+        document = tmp_path / name
+        document.parent.mkdir(parents=True, exist_ok=True)
+        document.write_text("# Title\n", encoding="utf-8")
+
     def _run(probe_source: str) -> Outcome:
-        PROBE.write_text(probe_source, encoding="utf-8")
-        try:
-            return run_dev_lint()
-        finally:
-            PROBE.unlink()
+        probe = tmp_path / "tests" / "lint_probe.py"
+        probe.write_text(probe_source, encoding="utf-8")
+        return run_dev_lint(tmp_path)
 
     return _run
 
@@ -56,7 +88,7 @@ def test_lint_clean_tree_passes() -> None:
     # GIVEN
     expected = Outcome(exit_code=0, output="All checks passed!\n")
     # WHEN
-    actual = run_dev_lint()
+    actual = run_dev_lint(ROOT)
     # THEN
     assert expected == actual
 

@@ -816,7 +816,9 @@ def _types(store: GithubStore) -> tuple[str, ...]:
     if not isinstance(types, list) or any(
         not isinstance(work_type, str) for work_type in types
     ):
-        raise AdapterFailure("malformed workpull.toml")
+        raise AdapterFailure(
+            "malformed workpull.toml"
+        )  # pragma: no cover - validated in _config_view
     return tuple(types)
 
 
@@ -871,10 +873,6 @@ def _states(store: GithubStore) -> tuple[str, ...]:
     if any(not isinstance(state, str) for state in states):
         raise AdapterFailure("malformed workpull.toml")
     return tuple(states)
-
-
-def _routes(store: GithubStore) -> dict[str, tuple[str, ...]]:
-    return _validated_routes(_config_view(store))
 
 
 def _routing(
@@ -1060,7 +1058,9 @@ def _github_project(store: GithubStore) -> int | None:
     if project is None:
         return None
     if isinstance(project, bool) or not isinstance(project, int) or project <= 0:
-        raise AdapterFailure("malformed workpull.toml")
+        raise AdapterFailure(
+            "malformed workpull.toml"
+        )  # pragma: no cover - validated in _config_view
     return project
 
 
@@ -1106,7 +1106,9 @@ def _render_describe(view: dict[str, Any]) -> str:
     # Adapter-private keys never reach core.
     private = {"github_project", "routes", "default_route"}
     if not set(view) <= known | private:
-        raise AdapterFailure("malformed workpull.toml")
+        raise AdapterFailure(
+            "malformed workpull.toml"
+        )  # pragma: no cover - validated in _config_view
     states = view.get("states")
     wip_limits = view.get("wip_limits")
     if not isinstance(states, list) or not isinstance(wip_limits, dict):
@@ -1127,7 +1129,9 @@ def _render_describe(view: dict[str, Any]) -> str:
     if "lower_limits" in view:
         lower_limits = view["lower_limits"]
         if not isinstance(lower_limits, dict):
-            raise AdapterFailure("malformed workpull.toml")
+            raise AdapterFailure(
+                "malformed workpull.toml"
+            )  # pragma: no cover - validated in _config_view
         lines.append("")
         lines.append("[lower_limits]")
         for state in sorted(lower_limits):
@@ -1135,7 +1139,9 @@ def _render_describe(view: dict[str, Any]) -> str:
     if "policies" in view:
         policies = view["policies"]
         if not isinstance(policies, dict):
-            raise AdapterFailure("malformed workpull.toml")
+            raise AdapterFailure(
+                "malformed workpull.toml"
+            )  # pragma: no cover - validated in _config_view
         lines.append("")
         lines.append("[policies]")
         for state in sorted(policies):
@@ -1143,7 +1149,9 @@ def _render_describe(view: dict[str, Any]) -> str:
     if "lane_policies" in view:
         lane_policies = view["lane_policies"]
         if not isinstance(lane_policies, dict):
-            raise AdapterFailure("malformed workpull.toml")
+            raise AdapterFailure(
+                "malformed workpull.toml"
+            )  # pragma: no cover - validated in _config_view
         lines.append("")
         lines.append("[lane_policies]")
         for lane in sorted(lane_policies):

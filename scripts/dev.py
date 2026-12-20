@@ -103,6 +103,8 @@ def cmd_coverage(_args: argparse.Namespace) -> int:
             "tests",
             "-q",
             "--cov=workpull",
+            "--cov=plugins",
+            "--cov=scripts",
             "--cov-report=term-missing",
             "--cov-fail-under=100",
         ]
@@ -264,7 +266,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("type", help="Run pyrefly type check.")
     sub.add_parser(
         "coverage",
-        help="Run pytest with coverage of the workpull package, failing under 100%.",
+        help="Run pytest with coverage of the workpull package, the GitHub "
+        "adapter, and these dev tasks, failing under 100%.",
     )
     release_notes = sub.add_parser(
         "release-notes",

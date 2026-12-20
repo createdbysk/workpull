@@ -1,6 +1,5 @@
 """Tests for workpull board, through Click's runner."""
 
-import contextlib
 import os
 from pathlib import Path
 from typing import NamedTuple, TypedDict
@@ -11,10 +10,11 @@ from collections.abc import Callable
 
 from workpull.cli import HookResult, cli
 
+from conftest import IsolatedFilesystem
+
 NOW = "2026-12-10T12:00:00.000000Z"
 
 RunBoard = Callable[[dict[str, str], dict[str, HookResult], list[str]], Result]
-IsolatedFilesystem = Callable[[], contextlib.AbstractContextManager[str]]
 NormalizeHelp = Callable[[str], str]
 
 

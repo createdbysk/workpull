@@ -77,7 +77,8 @@ python scripts/dev.py type
 ```
 
 `test` runs the suite, `coverage` fails under
-100% on the `workpull` package, `lint` runs
+100% on the `workpull` package, the GitHub adapter,
+and the dev tasks, `lint` runs
 pymarkdown on the documents and Ruff and Black on
 the Python, and `type` runs pyrefly.
 

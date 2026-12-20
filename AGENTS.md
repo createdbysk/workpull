@@ -35,7 +35,8 @@ as missing, do not pivot to another toolchain or language.
   dev dependency in `pyproject.toml`. Code uses type hints.
 - Coverage: pytest-cov, declared as a dev dependency in
   `pyproject.toml`. `python scripts/dev.py coverage` measures
-  the `workpull` package and fails under 100%.
+  the `workpull` package, the GitHub adapter, and the dev
+  tasks, and fails under 100%.
 - Skill files use YAML frontmatter.
 
 ## Install

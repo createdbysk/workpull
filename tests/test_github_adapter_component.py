@@ -5,7 +5,6 @@ through the environment, against the file-backed fake
 GitHub layer. No live GitHub call is made.
 """
 
-import contextlib
 import itertools
 import hashlib
 import json
@@ -19,10 +18,11 @@ from click.testing import CliRunner
 
 from workpull.cli import cli
 
+from conftest import IsolatedFilesystem
+
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTER_DIR = ROOT / "plugins" / "github_adapter"
 
-IsolatedFilesystem = Callable[[], contextlib.AbstractContextManager[str]]
 HookCommand = Callable[[str], str]
 
 
