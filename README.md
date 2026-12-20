@@ -233,7 +233,10 @@ python scripts/dev.py type
 python scripts/dev.py coverage
 ```
 
-See `AGENTS.md` for the full workflow. Every landing
+Contributing — proposing work, the AI contribution
+rule, test discipline, and how changes land — is in
+[`CONTRIBUTING.md`](CONTRIBUTING.md). See `AGENTS.md`
+for the full workflow. Every landing
 that changes operator-visible behavior adds its entry
 to the Unreleased section of `CHANGELOG.md` in the
 same change, stating the operator action or explicitly
