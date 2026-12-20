@@ -433,6 +433,45 @@ routing. Do not assume them.
     - If you need the policies contract, read
       `../../design/041-column-policies.md`, then stop
       and return to this file.
+14. To know when the board changes, wire the
+    mutation hooks.
+    - Set `PRE_MUTATION_HOOK` and
+      `POST_MUTATION_HOOK`, or `pre-mutation` and
+      `post-mutation` in the `[hooks]` table of
+      `workpull-hooks.toml`; an env var wins over the
+      file. Either hook alone is fine; neither wired
+      is a no-op and changes nothing.
+    - Every mutating command — `adopt`, `prioritize`,
+      `claim-ticket`, `stop`, `finish`, `continue`,
+      `discard`, `pull`, `set-lane`, `release` —
+      fires the pre hook once before the change lands
+      and the post hook once after, named for the
+      user's command: `finish` fires one pair around
+      the mark-done and its automatic pull together.
+      Read-only commands — `describe`, `count`,
+      `get-state`, `board`, `times`, `get-type` —
+      fire neither. A `pull` that moves nothing
+      still fires its pair.
+    - Context arrives in env: `WORKPULL_COMMAND`
+      names the command, `WORKPULL_TIMESTAMP` is
+      the UTC stamp, and `WORKPULL_TICKET` names
+      the ticket where the command names one — it
+      is absent for `pull` and `claim-ticket`. A
+      claim token never reaches either hook. Hook
+      stdout is discarded; print nothing you need
+      read back.
+    - A pre-mutation failure refuses the command:
+      the refusal names `PRE_MUTATION_HOOK`, its
+      exit code, and its stderr, and the board did
+      not change. Use it to gate a change. A
+      post-mutation failure is reported on stderr
+      naming `POST_MUTATION_HOOK`, and the command
+      still succeeds — the change already landed,
+      so do not retry it. Wire the post hook to
+      re-read the board data model and re-render.
+    - If you need the mutation-hooks contract, read
+      `../../design/044-mutation-hooks.md`, then
+      stop and return to this file.
 
 ## Progressive discovery
 

@@ -109,7 +109,8 @@ command names to hook commands — `describe`, `adopt`,
 `claim-ticket`, `prioritize`, `discard`, `count`,
 `get-state`, `get-times`, `list-done`, `list-state`,
 `system-move`, `set-lane`, `finish`, `continue`,
-`stop`, `get-lane`, `get-type`, and `release`.
+`stop`, `get-lane`, `get-type`, `release`,
+`pre-mutation`, and `post-mutation`.
 `WORKPULL_HOOKS_CONFIG` names a different path. An
 env var, for example `DESCRIBE_HOOK`, still wins over
 the file for its command, so existing setups keep
@@ -173,6 +174,22 @@ When a hook exits non-zero, the refusal names the hook and
 its exit code and carries its stderr, or says the hook wrote
 nothing; a claim token is redacted from that stderr, and the
 claim hook's stderr is withheld whole.
+Two hooks notify instead of answering: a client is
+told once before a board change lands and once after
+it has landed, through `PRE_MUTATION_HOOK` and
+`POST_MUTATION_HOOK` — or `pre-mutation` and
+`post-mutation` in the config file. Every mutating
+command fires the pair once; read-only commands fire
+neither. Context is `WORKPULL_COMMAND`,
+`WORKPULL_TIMESTAMP`, and `WORKPULL_TICKET` where the
+command names a ticket; a claim token never reaches
+either hook, and hook stdout is discarded. A
+pre-mutation failure refuses the command and the
+board does not change. A post-mutation failure is
+reported on stderr and the command still succeeds —
+the change already landed. Wire the post hook to a
+re-render and the board view stays current; see
+`design/044-mutation-hooks.md`.
 
 ## The board
 

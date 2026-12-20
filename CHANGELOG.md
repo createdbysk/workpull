@@ -12,6 +12,30 @@ they pull.
 
 ## Unreleased
 
+### Added
+
+- A client is notified around every board change
+  (#63, pre- and post-mutation hooks).
+  `PRE_MUTATION_HOOK` runs once before a change lands
+  and `POST_MUTATION_HOOK` once after, for every
+  mutating command — `adopt`, `prioritize`,
+  `claim-ticket`, `stop`, `finish`, `continue`,
+  `discard`, `pull`, `set-lane`, `release` — and
+  neither fires for a read-only command. The hooks
+  also resolve from `pre-mutation` and
+  `post-mutation` entries in `workpull-hooks.toml`,
+  env winning, like every other hook. Context is
+  `WORKPULL_COMMAND`, `WORKPULL_TIMESTAMP`, and
+  `WORKPULL_TICKET` where the command names a ticket;
+  a claim token never reaches either hook, and hook
+  stdout is discarded. A pre-mutation failure refuses
+  the command and the board does not change. A
+  post-mutation failure is reported on stderr and the
+  command still succeeds, because the change already
+  landed. Action: none unless adopting; wire the
+  post hook to a re-render to keep a board view
+  current. See `design/044-mutation-hooks.md`.
+
 ## [0.2.0]
 
 ### Breaking / Action required

@@ -195,6 +195,24 @@ def run_hook(hook_command: str, env: dict[str, str]) -> HookResult:
     if not args:
         return HookResult(2, "", "empty hook command\n")
     hook_env = dict(os.environ)
+    # Presented context is never ambient: an operator
+    # environment carrying any of these names must not
+    # leak a stale value into a hook core did not
+    # present it to (design 044). Configuration hooks
+    # legitimately inherit, such as
+    # WORKPULL_HOOKS_CONFIG, is not presented context.
+    for name in (
+        "WORKPULL_AFTER",
+        "WORKPULL_COMMAND",
+        "WORKPULL_LANE",
+        "WORKPULL_STATE",
+        "WORKPULL_TICKET",
+        "WORKPULL_TIMESTAMP",
+        "WORKPULL_TO_STATE",
+        "WORKPULL_TOKEN",
+        "WORKPULL_TYPE",
+    ):
+        hook_env.pop(name, None)
     hook_env.update(env)
     try:
         result = subprocess.run(
@@ -228,6 +246,8 @@ HOOK_COMMANDS: dict[str, str] = {
     "get-lane": "GET_LANE_HOOK",
     "get-type": "GET_TYPE_HOOK",
     "release": "RELEASE_HOOK",
+    "pre-mutation": "PRE_MUTATION_HOOK",
+    "post-mutation": "POST_MUTATION_HOOK",
 }
 
 HOOKS_CONFIG_FILENAME = "workpull-hooks.toml"
@@ -309,22 +329,17 @@ def _hook_command(command: str) -> str | None:
     return config.get(command)
 
 
-def _raise_hook_failure(
+def _echo_hook_failure(
     name: str,
     result: HookResult,
-    secret: str | None = None,
-    withhold_stderr: bool = False,
+    secret: str | None,
+    withhold_stderr: bool,
 ) -> None:
-    """Refuse a failed hook, never silently (design 033).
-
-    The refusal names the hook's env var and the exit
-    code, and carries the hook's stderr. Empty or
-    whitespace-only stderr is said out loud. A secret
-    the hook was presented is redacted from its stderr;
-    the claim hook mints the token, so its stderr is
-    withheld whole: it may carry a token core has
-    never seen. The hook's exit code is preserved.
-    """
+    # The established naming shape (design 033): the
+    # hook's env var, the exit code, and its stderr.
+    # Empty or whitespace-only stderr is said out loud.
+    # A secret is redacted from the stderr; withheld
+    # stderr is named as withheld, never printed.
     stderr = result.stderr.strip()
     if not stderr:
         click.echo(
@@ -346,7 +361,88 @@ def _raise_hook_failure(
             f"{name} failed with exit code {result.returncode}:\n{stderr}",
             err=True,
         )
+
+
+def _raise_hook_failure(
+    name: str,
+    result: HookResult,
+    secret: str | None = None,
+    withhold_stderr: bool = False,
+) -> None:
+    """Refuse a failed hook, never silently (design 033).
+
+    The refusal names the hook's env var and the exit
+    code, and carries the hook's stderr. A secret
+    the hook was presented is redacted from its stderr;
+    the claim hook mints the token, so its stderr is
+    withheld whole: it may carry a token core has
+    never seen. The hook's exit code is preserved.
+    """
+    _echo_hook_failure(name, result, secret, withhold_stderr)
     raise click.exceptions.Exit(result.returncode)
+
+
+def _mutation_hook_result(
+    name: str,
+    command: str,
+    ticket: str | None,
+    run_hook_fn: RunHook,
+    clock: Clock,
+) -> HookResult | None:
+    # Notification, not a query (design 044): context
+    # travels in WORKPULL_* env only, the hook's stdout
+    # is discarded so a noisy hook cannot corrupt
+    # command output scripts parse, and a claim token
+    # is never part of the context. An absent hook is
+    # a no-op. WORKPULL_TICKET is absent when the
+    # command names no ticket: pull, and claim-ticket
+    # before a ticket is chosen.
+    hook = _hook_command(name)
+    if not hook:
+        return None
+    env = {"WORKPULL_COMMAND": command, "WORKPULL_TIMESTAMP": clock()}
+    if ticket is not None:
+        env["WORKPULL_TICKET"] = ticket
+    return run_hook_fn(hook, env)
+
+
+def _pre_mutation(
+    command: str,
+    ticket: str | None,
+    secret: str | None,
+    run_hook_fn: RunHook,
+    clock: Clock,
+) -> None:
+    """Notify before a board change lands (design 044).
+
+    Runs after the command's validation reads and
+    before any state-changing backend hook. A failure
+    refuses the command in the established shape, and
+    the board did not change.
+    """
+    result = _mutation_hook_result("pre-mutation", command, ticket, run_hook_fn, clock)
+    if result is not None and result.returncode != 0:
+        _raise_hook_failure("PRE_MUTATION_HOOK", result, secret=secret)
+
+
+def _post_mutation(
+    command: str,
+    ticket: str | None,
+    secret: str | None,
+    run_hook_fn: RunHook,
+    clock: Clock,
+) -> None:
+    """Notify after a board change has landed (design 044).
+
+    Runs once per user command, after the mutation has
+    fully succeeded. A failure does not un-happen the
+    change: it is reported on stderr in the established
+    shape and the command still succeeds, so no retry
+    of a completed change is invited.
+    """
+    result = _mutation_hook_result("post-mutation", command, ticket, run_hook_fn, clock)
+    if result is not None and result.returncode != 0:
+        _echo_hook_failure("POST_MUTATION_HOOK", result, secret, False)
 
 
 def _limit_error(name: str, limit: Any, minimum: int, allow_inf: bool) -> str | None:
@@ -860,6 +956,7 @@ def claim_ticket(
         if not hook:
             click.echo("CLAIM_TICKET_HOOK is not set", err=True)
             raise click.exceptions.Exit(2)
+        _pre_mutation("claim-ticket", None, None, run_hook_fn, clock)
         result = run_hook_fn(
             hook, {"WORKPULL_STATE": state, "WORKPULL_TIMESTAMP": clock()}
         )
@@ -901,6 +998,7 @@ def claim_ticket(
         )
         raise click.exceptions.Exit(2)
     click.echo(claim["ticket"])
+    _post_mutation("claim-ticket", None, claim["token"], run_hook_fn, clock)
 
 
 def describe(run_hook_fn: RunHook) -> None:
@@ -1055,6 +1153,7 @@ def adopt(
         hook_env["WORKPULL_TYPE"] = work_type
     if to_state is not None:
         hook_env["WORKPULL_TO_STATE"] = to_state
+    _pre_mutation("adopt", ticket, None, run_hook_fn, clock)
     result = run_hook_fn(hook, hook_env)
     if result.returncode != 0:
         _raise_hook_failure("ADOPT_HOOK", result)
@@ -1063,14 +1162,16 @@ def adopt(
         click.echo("adopt hook returned no ticket id", err=True)
         raise click.exceptions.Exit(2)
     click.echo(ticket_id)
+    _post_mutation("adopt", ticket, None, run_hook_fn, clock)
 
 
-def prioritize(ticket: str, after: str, run_hook_fn: RunHook) -> None:
+def prioritize(ticket: str, after: str, run_hook_fn: RunHook, clock: Clock) -> None:
     """Move a ticket to a new priority."""
     hook = _hook_command("prioritize")
     if not hook:
         click.echo("PRIORITIZE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
+    _pre_mutation("prioritize", ticket, None, run_hook_fn, clock)
     result = run_hook_fn(hook, {"WORKPULL_TICKET": ticket, "WORKPULL_AFTER": after})
     if result.returncode != 0:
         _raise_hook_failure("PRIORITIZE_HOOK", result)
@@ -1079,6 +1180,7 @@ def prioritize(ticket: str, after: str, run_hook_fn: RunHook) -> None:
         click.echo("prioritize hook returned no ticket id", err=True)
         raise click.exceptions.Exit(2)
     click.echo(ticket_id)
+    _post_mutation("prioritize", ticket, None, run_hook_fn, clock)
 
 
 def discard(
@@ -1090,6 +1192,7 @@ def discard(
     if not hook:
         click.echo("DISCARD_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
+    _pre_mutation("discard", ticket, token, run_hook_fn, clock)
     result = run_hook_fn(
         hook,
         {
@@ -1105,6 +1208,7 @@ def discard(
         click.echo("discard hook returned no ticket id", err=True)
         raise click.exceptions.Exit(2)
     click.echo(ticket_id)
+    _post_mutation("discard", ticket, token, run_hook_fn, clock)
 
 
 def _is_count_value(value: Any) -> bool:
@@ -2177,7 +2281,9 @@ def _pull_walk(
 def pull(run_hook_fn: RunHook, clock: Clock) -> None:
     """Pull done tickets into open slots."""
     view = _fetch_describe_view(run_hook_fn)
+    _pre_mutation("pull", None, None, run_hook_fn, clock)
     _pull_walk(view, run_hook_fn, clock, True)
+    _post_mutation("pull", None, None, run_hook_fn, clock)
 
 
 @cli.command(name="pull")
@@ -2225,7 +2331,7 @@ def claim_ticket_command(ctx: click.Context, state: str, claim_file: ClaimFile) 
 @click.pass_context
 def prioritize_command(ctx: click.Context, ticket: str, after: str) -> None:
     """Move a ticket to a new priority."""
-    prioritize(ticket, after, ctx.obj["run_hook"])
+    prioritize(ticket, after, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
 @cli.command(name="discard")
@@ -2266,7 +2372,13 @@ def get_type_command(ctx: click.Context, ticket: str) -> None:
     get_type(ticket, ctx.obj["run_hook"])
 
 
-def set_lane(ticket: str, lane: str, token_file: TextIO, run_hook_fn: RunHook) -> None:
+def set_lane(
+    ticket: str,
+    lane: str,
+    token_file: TextIO,
+    run_hook_fn: RunHook,
+    clock: Clock,
+) -> None:
     """Set a ticket's lane."""
     token = read_token(ticket, token_file)
     current_state = _fetch_current_state(ticket, run_hook_fn)
@@ -2328,6 +2440,7 @@ def set_lane(ticket: str, lane: str, token_file: TextIO, run_hook_fn: RunHook) -
     if not hook:
         click.echo("SET_LANE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
+    _pre_mutation("set-lane", ticket, token, run_hook_fn, clock)
     result = run_hook_fn(
         hook,
         {
@@ -2343,6 +2456,7 @@ def set_lane(ticket: str, lane: str, token_file: TextIO, run_hook_fn: RunHook) -
         click.echo("set-lane hook returned no ticket id", err=True)
         raise click.exceptions.Exit(2)
     click.echo(ticket_id)
+    _post_mutation("set-lane", ticket, token, run_hook_fn, clock)
 
 
 @cli.command(name="set-lane")
@@ -2359,7 +2473,7 @@ def set_lane_command(
     or the raw token alone; '-' reads it from stdin. The
     token never travels in argv.
     """
-    set_lane(ticket, lane, token_file, ctx.obj["run_hook"])
+    set_lane(ticket, lane, token_file, ctx.obj["run_hook"], ctx.obj["clock"])
 
 
 def finish(ticket: str, token_file: TextIO, run_hook_fn: RunHook, clock: Clock) -> None:
@@ -2370,6 +2484,7 @@ def finish(ticket: str, token_file: TextIO, run_hook_fn: RunHook, clock: Clock) 
     if not hook:
         click.echo("FINISH_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
+    _pre_mutation("finish", ticket, token, run_hook_fn, clock)
     result = run_hook_fn(
         hook,
         {
@@ -2390,6 +2505,7 @@ def finish(ticket: str, token_file: TextIO, run_hook_fn: RunHook, clock: Clock) 
     # leads to, as the backend answers it.
     _pull_walk(view, run_hook_fn, clock, False)
     click.echo(ticket_id)
+    _post_mutation("finish", ticket, token, run_hook_fn, clock)
 
 
 @cli.command(name="finish")
@@ -2415,6 +2531,7 @@ def continue_ticket(
     if not hook:
         click.echo("CONTINUE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
+    _pre_mutation("continue", ticket, token, run_hook_fn, clock)
     result = run_hook_fn(
         hook,
         {
@@ -2430,6 +2547,7 @@ def continue_ticket(
         click.echo("continue hook returned no ticket id", err=True)
         raise click.exceptions.Exit(2)
     click.echo(ticket_id)
+    _post_mutation("continue", ticket, token, run_hook_fn, clock)
 
 
 @cli.command(name="continue")
@@ -2453,6 +2571,7 @@ def stop(ticket: str, token_file: TextIO, run_hook_fn: RunHook, clock: Clock) ->
     if not hook:
         click.echo("STOP_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
+    _pre_mutation("stop", ticket, token, run_hook_fn, clock)
     result = run_hook_fn(
         hook,
         {
@@ -2468,6 +2587,7 @@ def stop(ticket: str, token_file: TextIO, run_hook_fn: RunHook, clock: Clock) ->
         click.echo("stop hook returned no ticket id", err=True)
         raise click.exceptions.Exit(2)
     click.echo(ticket_id)
+    _post_mutation("stop", ticket, token, run_hook_fn, clock)
 
 
 @cli.command(name="stop")
@@ -2495,6 +2615,7 @@ def release(ticket: str, run_hook_fn: RunHook, clock: Clock) -> None:
     if not hook:
         click.echo("RELEASE_HOOK is not set", err=True)
         raise click.exceptions.Exit(2)
+    _pre_mutation("release", ticket, None, run_hook_fn, clock)
     result = run_hook_fn(
         hook,
         {
@@ -2509,6 +2630,7 @@ def release(ticket: str, run_hook_fn: RunHook, clock: Clock) -> None:
         click.echo("release hook returned no ticket id", err=True)
         raise click.exceptions.Exit(2)
     click.echo(ticket_id)
+    _post_mutation("release", ticket, None, run_hook_fn, clock)
 
 
 @cli.command(name="release")

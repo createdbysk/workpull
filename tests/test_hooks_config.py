@@ -2,7 +2,7 @@
 
 An operator configures a backend once and every hook
 command resolves from that config, instead of exporting
-eighteen WORKPULL_* env vars by hand (design 040).
+twenty WORKPULL_* env vars by hand (design 040).
 """
 
 import contextlib
@@ -43,6 +43,8 @@ stop = "stop-hook"
 get-lane = "get-lane-hook"
 get-type = "get-type-hook"
 release = "release-hook"
+pre-mutation = "pre-mutation-hook"
+post-mutation = "post-mutation-hook"
 """
 
 
@@ -251,7 +253,7 @@ def test_empty_hooks_table_means_env_only(
 def test_every_command_resolves_from_config(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
 ) -> None:
-    # GIVEN a config file naming all eighteen commands
+    # GIVEN a config file naming all twenty commands
     monkeypatch.chdir(tmp_path)
     (tmp_path / "workpull-hooks.toml").write_text(ALL_COMMANDS)
     for env_var in HOOK_COMMANDS.values():
@@ -277,10 +279,10 @@ def test_env_wins_for_every_command(
     assert _hook_command(command) == "env-hook"
 
 
-def test_hook_command_names_cover_eighteen_commands() -> None:
+def test_hook_command_names_cover_twenty_commands() -> None:
     # The mapping is the whole surface: one entry per
     # hook env var, no more, no fewer.
-    assert len(HOOK_COMMANDS) == 18
+    assert len(HOOK_COMMANDS) == 20
     assert set(HOOK_COMMANDS.values()) == {
         f"{name}_HOOK"
         for name in (
@@ -302,6 +304,8 @@ def test_hook_command_names_cover_eighteen_commands() -> None:
             "GET_LANE",
             "GET_TYPE",
             "RELEASE",
+            "PRE_MUTATION",
+            "POST_MUTATION",
         )
     }
 
