@@ -12,6 +12,8 @@ they pull.
 
 ## Unreleased
 
+## [0.2.1]
+
 ### Added
 
 - Flow metrics are one JSON document a client
