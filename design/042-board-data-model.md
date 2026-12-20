@@ -18,8 +18,9 @@ deleted.
   describe carries — states in order, WIP limits,
   lower limits, swimlanes with lane limits or
   dedicated capacity slices, slack, the default
-  and expedite lanes, column policies, work item
-  types, feature toggles — and the live board —
+  and expedite lanes, column and lane policies,
+  work item types, feature toggles — and the live
+  board —
   per-state and per-lane counts, per-state
   sub-state counts, the tickets in each state with
   sub-state, lane, type, entry time, and age, lane

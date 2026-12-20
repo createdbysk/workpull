@@ -285,8 +285,9 @@ routing. Do not assume them.
       counts, sub-state counts, tickets (sub-state,
       lane, type, entry time, age), column
       policies, and slack figures; lanes with
-      limits, working-state totals, and dedicated
-      capacity slices; types, feature toggles, and
+      limits, working-state totals, dedicated
+      capacity slices, and lane policies; types,
+      feature toggles, and
       the default and expedite lanes where
       declared; breaches named distinctly —
       `over_hard_cap`, `below_lower_limit`,
@@ -331,8 +332,9 @@ routing. Do not assume them.
       sub-state with type and age where recorded,
       a collapse toggle on each infinite-cap
       column, the below-lower-limit signal in the
-      column header, and column policies in a
-      second header row where declared. The HTML
+      column header, column policies in a
+      second header row where declared, and lane
+      policies in the lane header cells. The HTML
       board is deprecated: it is not customizable
       beyond the stylesheet, and it will be
       deleted once everyone has moved to rendering
@@ -402,8 +404,8 @@ routing. Do not assume them.
     - If you need the release contract, read
       `../../design/039-lost-claim-token.md`, then stop
       and return to this file.
-13. If a column runs by stated policies, track them
-    on the board.
+13. If a column or a lane runs by stated policies,
+    track them on the board.
     - In `workpull.toml`, add a `[policies]` table
       naming only the columns whose policies you
       track:
@@ -424,14 +426,33 @@ routing. Do not assume them.
       a value that is not a list, an empty list, or
       an empty policy refuses where the config is
       read.
+    - Lanes carry policies the same way, in a
+      `[lane_policies]` table naming only the lanes
+      whose policies you track:
+
+      ```toml
+      [lane_policies]
+      Standard = ["First in, first out", "One owner named"]
+      Expedite = ["One at a time, pulled first"]
+      ```
+
+      A lane policy is what a ticket must meet to
+      enter the lane, stay in it, and leave it. The
+      same shape rules refuse where the config is
+      read: lane policies beside no swimlanes, an
+      empty table, an undeclared lane, a value that
+      is not a list, an empty list, or an empty
+      policy.
     - Policies are tracked, not enforced: nothing
-      refuses a transition on them, and no
-      criterion is tagged mechanical or judgment
-      yet. Read them in the board data model, on
-      each state that declares them. A board
-      declaring none carries none in the model.
+      refuses a transition, an adopt, or a set-lane
+      on them, and no criterion is tagged mechanical
+      or judgment yet. Read them in the board data
+      model, on each state and each lane that
+      declares them. A board declaring none carries
+      none in the model.
     - If you need the policies contract, read
-      `../../design/041-column-policies.md`, then stop
+      `../../design/041-column-policies.md` and
+      `../../design/045-lane-policies.md`, then stop
       and return to this file.
 14. To know when the board changes, wire the
     mutation hooks.

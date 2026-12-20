@@ -466,6 +466,35 @@ def _unknown_keys_suffix(keys: set[str], allowed: set[str]) -> str:
     return f"; unknown {noun}: {named}"
 
 
+def _policies_error(
+    table: Any, key: str, names: list[str], noun: str, entry_noun: str
+) -> str | None:
+    # The shared shape of a policies table (designs 041
+    # and 045): at least one entry, each naming a
+    # declared column or lane, each a non-empty list of
+    # non-empty policy strings. Absence is no policies.
+    if not isinstance(table, dict):
+        return f"{key} must be a table"
+    if not table:
+        return f"{key} must declare at least one {noun}"
+    if not set(table) <= set(names):
+        return f"{key} must contain only declared {noun}s" + (
+            _unknown_keys_suffix(set(table), set(names))
+        )
+    for name in names:
+        if name not in table:
+            continue
+        entries = table[name]
+        if not isinstance(entries, list):
+            return f"{key} for {name!r} must be a list"
+        if not entries:
+            return f"{key} for {name!r} must declare at least one policy"
+        for entry in entries:
+            if not isinstance(entry, str) or not entry.strip():
+                return f"invalid {entry_noun} for {name!r}: {entry!r}"
+    return None
+
+
 def validate_describe(view: dict[str, Any]) -> str | None:
     """Validate a parsed describe document. Returns an error string or None.
 
@@ -559,6 +588,11 @@ def validate_describe(view: dict[str, Any]) -> str | None:
       place to track what a column requires: they
       are carried and shown, never enforced. States
       absent from the table carry no policies.
+    - lane_policies (optional, design 045): the
+      same table keyed by lane instead of state,
+      present only when swimlanes are declared.
+      Lanes absent from the table carry no
+      policies.
     """
     allowed_keys = {
         "states",
@@ -573,6 +607,7 @@ def validate_describe(view: dict[str, Any]) -> str | None:
         "lower_limits",
         "types",
         "policies",
+        "lane_policies",
     }
     if not {"states", "wip_limits"} <= set(view) or not set(view) <= allowed_keys:
         return (
@@ -580,7 +615,7 @@ def validate_describe(view: dict[str, Any]) -> str | None:
             "and may contain swimlanes, default_lane, "
             "expedite_lane, lane_limits, slack, "
             "lane_capacities, features, lower_limits, types, "
-            "and policies"
+            "policies, and lane_policies"
         ) + _unknown_keys_suffix(set(view), allowed_keys)
     states = view["states"]
     if not isinstance(states, list) or not states:
@@ -662,6 +697,8 @@ def validate_describe(view: dict[str, Any]) -> str | None:
         return "lane_limits and lane_capacities must not both be declared"
     if "lane_limits" in view and "swimlanes" not in view:
         return "lane_limits requires swimlanes"
+    if "lane_policies" in view and "swimlanes" not in view:
+        return "lane_policies requires swimlanes"
     if (
         "swimlanes" in view
         and "lane_limits" not in view
@@ -703,26 +740,15 @@ def validate_describe(view: dict[str, Any]) -> str | None:
                     f"exceed its wip limit ({wip_limits[state]})"
                 )
     if "policies" in view:
-        policies = view["policies"]
-        if not isinstance(policies, dict):
-            return "policies must be a table"
-        if not policies:
-            return "policies must declare at least one state"
-        if not set(policies) <= set(states):
-            return "policies must contain only declared states" + (
-                _unknown_keys_suffix(set(policies), set(states))
-            )
-        for state in states:
-            if state not in policies:
-                continue
-            entries = policies[state]
-            if not isinstance(entries, list):
-                return f"policies for {state!r} must be a list"
-            if not entries:
-                return f"policies for {state!r} must declare " "at least one policy"
-            for entry in entries:
-                if not isinstance(entry, str) or not entry.strip():
-                    return f"invalid policy for {state!r}: {entry!r}"
+        error = _policies_error(view["policies"], "policies", states, "state", "policy")
+        if error is not None:
+            return error
+    if "lane_policies" in view:
+        error = _policies_error(
+            view["lane_policies"], "lane_policies", swimlanes, "lane", "lane policy"
+        )
+        if error is not None:
+            return error
     if "swimlanes" in view:
         expedite_lane = view.get("expedite_lane")
         working_states = _working_states(view)
@@ -905,6 +931,15 @@ def format_describe(view: dict[str, Any]) -> str:
                     json.dumps(entry) for entry in view["policies"][state]
                 )
                 lines.append(f'"{state}" = [{rendered}]')
+    if "lane_policies" in view:
+        lines.append("")
+        lines.append("[lane_policies]")
+        for lane in view["swimlanes"]:
+            if lane in view["lane_policies"]:
+                rendered = ", ".join(
+                    json.dumps(entry) for entry in view["lane_policies"][lane]
+                )
+                lines.append(f'"{lane}" = [{rendered}]')
     if "lane_capacities" in view:
         expedite_lane = view.get("expedite_lane")
         sliced_lanes = [lane for lane in view["swimlanes"] if lane != expedite_lane]
@@ -1822,9 +1857,19 @@ def _board_lane_row(
         limit = _lane_limit(view, lane)
         at_limit = not lane_totals[lane] < limit
         cls = "lane at-limit" if at_limit else "lane"
+        # The lane's policies ride in its header cell
+        # (design 045), where the lane is read; a lane
+        # with none renders exactly as before. Policy
+        # text is hook output and is escaped like every
+        # other value on the page.
+        entries = view.get("lane_policies", {}).get(lane, [])
+        policies = ""
+        if entries:
+            items = "".join(f"<li>{html.escape(entry)}</li>" for entry in entries)
+            policies = f'<ul class="lane-policies">{items}</ul>'
         cells.append(
             f'<th class="{cls}">{html.escape(lane)} '
-            f'<span class="wip">{lane_totals[lane]}/{limit}</span></th>'
+            f'<span class="wip">{lane_totals[lane]}/{limit}</span>{policies}</th>'
         )
     for state in view["states"]:
         collapsible = _state_cap(state, view) == float("inf")
@@ -2096,6 +2141,8 @@ def format_board_model(
                     state: view["lane_capacities"][state][lane]
                     for state in _working_states(view)
                 }
+            if lane in view.get("lane_policies", {}):
+                lane_entry["policies"] = view["lane_policies"][lane]
             lanes.append(lane_entry)
         model["lanes"] = lanes
     model["breaches"] = _board_breaches(view, counts, lane_totals)

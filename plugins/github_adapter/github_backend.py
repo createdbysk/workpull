@@ -646,6 +646,7 @@ _CONFIG_KEYS = {
     "lower_limits",
     "types",
     "policies",
+    "lane_policies",
     "github_project",
     "routes",
     "default_route",
@@ -761,24 +762,28 @@ def _validate_config(view: dict[str, Any]) -> None:
             )
         ):
             raise AdapterFailure("malformed workpull.toml")
-    if "policies" in view:
-        policies = view["policies"]
-        states = view.get("states")
-        if (
-            not isinstance(policies, dict)
-            or not policies
-            or not isinstance(states, list)
-            or any(state not in states for state in policies)
-            or any(
-                not isinstance(entries, list)
-                or not entries
+    for key, names in (
+        ("policies", view.get("states")),
+        ("lane_policies", view.get("swimlanes")),
+    ):
+        if key in view:
+            policies = view[key]
+            if (
+                not isinstance(policies, dict)
+                or not policies
+                or not isinstance(names, list)
+                or any(name not in names for name in policies)
                 or any(
-                    not isinstance(entry, str) or not entry.strip() for entry in entries
+                    not isinstance(entries, list)
+                    or not entries
+                    or any(
+                        not isinstance(entry, str) or not entry.strip()
+                        for entry in entries
+                    )
+                    for entries in policies.values()
                 )
-                for entries in policies.values()
-            )
-        ):
-            raise AdapterFailure("malformed workpull.toml")
+            ):
+                raise AdapterFailure("malformed workpull.toml")
     if "features" in view:
         features = view["features"]
         if (
@@ -1096,6 +1101,7 @@ def _render_describe(view: dict[str, Any]) -> str:
         "lower_limits",
         "types",
         "policies",
+        "lane_policies",
     }
     # Adapter-private keys never reach core.
     private = {"github_project", "routes", "default_route"}
@@ -1134,6 +1140,14 @@ def _render_describe(view: dict[str, Any]) -> str:
         lines.append("[policies]")
         for state in sorted(policies):
             lines.append(f"{json.dumps(state)} = {_toml_value(policies[state])}")
+    if "lane_policies" in view:
+        lane_policies = view["lane_policies"]
+        if not isinstance(lane_policies, dict):
+            raise AdapterFailure("malformed workpull.toml")
+        lines.append("")
+        lines.append("[lane_policies]")
+        for lane in sorted(lane_policies):
+            lines.append(f"{json.dumps(lane)} = {_toml_value(lane_policies[lane])}")
     if "lane_limits" in view:
         lane_limits = view["lane_limits"]
         if not isinstance(lane_limits, dict):

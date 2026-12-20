@@ -139,17 +139,20 @@ shown by `count` and the board header when a column
 falls below it, and a `types` list naming the work
 item types: a ticket's type is set at adopt, distinct
 from its route, and read back by `get-type`, the
-board, and `times`, and a `[policies]` table naming
+board, and `times`, a `[policies]` table naming
 each column's policies: free text the board shows
-in a second header row, tracked and never enforced;
+in a second header row, tracked and never enforced,
+and a `[lane_policies]` table naming each lane's
+policies the same way, shown in the lane header;
 see `design/023-three-substate-model.md`,
 `design/025-expedite.md`,
 `design/026-backend-decided-routing.md`,
 `design/027-dedicated-lane-capacity.md`,
 `design/037-lower-limits.md`,
 `design/038-work-item-types.md`,
-`design/040-single-backend-config.md`, and
-`design/041-column-policies.md`. A claim whose
+`design/040-single-backend-config.md`,
+`design/041-column-policies.md`, and
+`design/045-lane-policies.md`. A claim whose
 token is lost is released, without the token, by
 `release`, through `RELEASE_HOOK`; see
 `design/039-lost-claim-token.md`.
@@ -197,7 +200,8 @@ re-render and the board view stays current; see
 one JSON document: everything Workpull tracks or derives —
 states with limits, hard caps, collapsible, counts,
 sub-state counts, tickets, policies, and slack figures;
-lanes with limits, totals, and dedicated capacity slices;
+lanes with limits, totals, dedicated capacity slices,
+and policies;
 breaches named distinctly; the render time. A client
 builds its own front-end view from the model and never
 recomputes a figure core already knows. A feature the

@@ -35,6 +35,17 @@ they pull.
   landed. Action: none unless adopting; wire the
   post hook to a re-render to keep a board view
   current. See `design/044-mutation-hooks.md`.
+- Lanes can carry their own policies, in addition
+  to column policies (#65, lane policies). A
+  `[lane_policies]` table in `workpull.toml` names
+  each lane's policies as free text; the board data
+  model carries them on the lane entries and the
+  HTML board shows them in the lane header. This
+  step only tracks policies: nothing is enforced on
+  adopt or set-lane, and a partial or inconsistent
+  declaration refuses where the config is read.
+  Action: none unless adopting. See
+  `design/045-lane-policies.md`.
 
 ## [0.2.0]
 
