@@ -8,12 +8,14 @@ script itself:
     python scripts/dev.py lint
     python scripts/dev.py type
     python scripts/dev.py coverage
+    python scripts/dev.py release-notes 0.2.0
 
 Installation requires a venv. There is no supported system install.
 """
 
 import argparse
-from typing import Any
+from typing import Any, NamedTuple
+import re
 import shutil
 import subprocess
 import sys
@@ -172,6 +174,86 @@ def cmd_lint(_args: argparse.Namespace) -> int:
     return 1 if markdown_code or ruff_code or black_code else 0
 
 
+SECTION_HEADING = re.compile(r"^## (.+)$", re.MULTILINE)
+VERSION_ARGUMENT = re.compile(r"^v?(\d+\.\d+\.\d+)$")
+
+
+class ChangelogSection(NamedTuple):
+    heading: str
+    body: str
+
+
+def changelog_sections(text: str) -> list[ChangelogSection]:
+    """One entry per level-two section, in file order."""
+    headings = list(SECTION_HEADING.finditer(text))
+    sections = []
+    for index, heading in enumerate(headings):
+        start = heading.end()
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
+        sections.append(
+            ChangelogSection(
+                heading=heading.group(1).strip(),
+                body=text[start:end].strip(),
+            )
+        )
+    return sections
+
+
+def section_body(sections: list[ChangelogSection], heading: str) -> str:
+    """The body of the section with this heading."""
+    return {section.heading: section.body for section in sections}[heading]
+
+
+def changelog_error(sections: list[ChangelogSection], version: str) -> str | None:
+    """Why these sections cannot serve a release, if so."""
+    headings = [section.heading for section in sections]
+    if "Unreleased" not in headings:
+        return "no Unreleased section"
+    if headings.count("Unreleased") > 1:
+        return "duplicate Unreleased section"
+    if headings[0] != "Unreleased":
+        return "Unreleased section must be first"
+    wanted = "Unreleased" if version == "unreleased" else f"[{version}]"
+    if wanted not in headings:
+        return f"no [{version}] section in CHANGELOG"
+    if headings.count(wanted) > 1:
+        return f"duplicate {wanted} section"
+    body = section_body(sections, wanted)
+    if version != "unreleased" and not body:
+        return f"[{version}] section is empty"
+    return None
+
+
+def cmd_release_notes(args: argparse.Namespace) -> int:
+    match = VERSION_ARGUMENT.match(args.version)
+    if args.version == "unreleased":
+        version = "unreleased"
+    elif match:
+        version = match.group(1)
+    else:
+        print(
+            "error: version must look like 0.2.0 or " "v0.2.0, or be 'unreleased'",
+            file=sys.stderr,
+        )
+        return 1
+    changelog = Path(args.changelog)
+    if not changelog.is_file():
+        print(
+            f"error: no such changelog file: {args.changelog}",
+            file=sys.stderr,
+        )
+        return 1
+    text = changelog.read_text(encoding="utf-8")
+    sections = changelog_sections(text)
+    error = changelog_error(sections, version)
+    if error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    wanted = "Unreleased" if version == "unreleased" else f"[{version}]"
+    print(section_body(sections, wanted))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Workpull developer tasks.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -184,6 +266,19 @@ def main(argv: list[str] | None = None) -> int:
         "coverage",
         help="Run pytest with coverage of the workpull package, failing under 100%.",
     )
+    release_notes = sub.add_parser(
+        "release-notes",
+        help="Print one version's CHANGELOG block, for release notes.",
+    )
+    release_notes.add_argument(
+        "version",
+        help="Version to print, like 0.2.0 or v0.2.0, or 'unreleased'.",
+    )
+    release_notes.add_argument(
+        "--changelog",
+        default=str(ROOT / "CHANGELOG.md"),
+        help="Changelog to read. Defaults to the repo CHANGELOG.md.",
+    )
     args = parser.parse_args(argv)
     commands = {
         "setup": cmd_setup,
@@ -192,6 +287,7 @@ def main(argv: list[str] | None = None) -> int:
         "lint": cmd_lint,
         "type": cmd_type,
         "coverage": cmd_coverage,
+        "release-notes": cmd_release_notes,
     }
     return commands[args.command](args)
 

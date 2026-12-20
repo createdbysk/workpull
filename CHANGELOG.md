@@ -3,11 +3,16 @@
 What changed for an operator pulling a new version: what
 breaks, what is new, and what action a board's config or
 tooling needs. Entries land in Unreleased with the change
-that makes them true. There are no version numbers yet;
-Unreleased is everything since the last pull an operator
-may not have taken.
+that makes them true. Cutting a release moves Unreleased
+under that version's heading and opens a fresh Unreleased
+above it; each version is tagged `v<version>` and its
+section here is the release notes. An operator reads the
+sections between the version they run and the version
+they pull.
 
 ## Unreleased
+
+## [0.2.0]
 
 ### Breaking / Action required
 
@@ -50,6 +55,17 @@ may not have taken.
 
 ### Added
 
+- Workpull ships as tagged releases (#64, tagged
+  releases). A client pulls a named version —
+  `git fetch --tags`, then check out the tag, for
+  example `v0.2.0` — instead of a moving branch, and
+  reads that version's section in this file as its
+  release notes; the GitHub release for the tag
+  carries the same block. Versions run `v0.2.0`,
+  `v0.2.1`, and so on, with a breaking change bumping
+  the minor. Action: move to pulling tags; the
+  adopter pointer branch retires once the adopter is
+  on tags. See `design/043-tagged-releases.md`.
 - The board state is a data model a client renders
   its own view from (#62, board data model).
   `workpull board --format json` prints one JSON

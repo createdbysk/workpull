@@ -89,6 +89,21 @@ routing. Do not assume them.
   operator pulling a new version reads `CHANGELOG.md`
   instead of commit history; a landing with no entry
   meets them as a surprise.
+- Workpull ships as tagged releases on the `0.2` line:
+  `v0.2.0`, `v0.2.1`, and so on, a breaking change
+  bumping the minor. To obtain a version, fetch tags
+  and check out the tag — `git fetch --tags`, then
+  `git checkout v0.2.0` — never track a moving branch
+  for a board that matters. To identify what a version
+  changes, read its section in `CHANGELOG.md`, or the
+  GitHub release for its tag, which carries the same
+  block; before updating, read every section between
+  the version running and the version being pulled,
+  and take the operator actions they state. Cutting a
+  release is a maintainer procedure in
+  `CONTRIBUTING.md`; if you need it, read
+  `../../design/043-tagged-releases.md`, then stop and
+  return to this file.
 
 ## Workflow
 

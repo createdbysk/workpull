@@ -19,9 +19,24 @@ beyond these.
 
 ## Install
 
+Workpull ships as tagged releases on the `0.2` line —
+`v0.2.0`, `v0.2.1`, and so on, a breaking change
+bumping the minor. Pull a named version, not a moving
+branch:
+
 ```bash
 git clone https://github.com/createdbysk/workpull.git
+cd workpull
+git fetch --tags
+git checkout v0.2.0
 ```
+
+Each version's notes — what breaks, what is new, what
+action a board needs — are its section in
+`CHANGELOG.md`, and the GitHub release for the tag
+carries the same block. Read the sections between the
+version you run and the version you pull before
+updating.
 
 Find a Python 3.12 interpreter, in order `python`, `python3`,
 `py -3.12`, and run `<interpreter> scripts/dev.py setup`.
@@ -202,7 +217,8 @@ that changes operator-visible behavior adds its entry
 to the Unreleased section of `CHANGELOG.md` in the
 same change, stating the operator action or explicitly
 none; an operator pulling a new version reads
-`CHANGELOG.md` first.
+`CHANGELOG.md` first. Cutting a tagged release is
+documented in `CONTRIBUTING.md`.
 
 ## License
 
