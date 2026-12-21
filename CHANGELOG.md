@@ -12,6 +12,8 @@ they pull.
 
 ## Unreleased
 
+## [0.3.0]
+
 ### Breaking / Action required
 
 - Slack is declared per lane (design 047, #67,
