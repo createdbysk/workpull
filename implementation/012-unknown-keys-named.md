@@ -8,8 +8,9 @@
   empty string when there are none.
 - Each exact-shape refusal appends the suffix:
   `validate_describe` (top level, `wip_limits`,
-  `lane_limits`, `lane_capacities`, `slack`, and
-  capacity slices), `claim_ticket`,
+  `lane_limits`, `lane_capacities`, `slack`,
+  `lane_slack`, capacity slices, and slack modes),
+  `claim_ticket`,
   `validate_count` (top level and lanes breakdown),
   `validate_list_state` (document and entries),
   `validate_list_done`, and `validate_times`

@@ -25,7 +25,8 @@ which key the shape rejected.
 
 - Describe: the top-level keys, and the entry keys
   of `wip_limits`, `lane_limits`, `lane_capacities`,
-  `slack`, and each state's capacity slices, read
+  `slack`, `lane_slack`, and each state's capacity
+  slices and slack modes, read
   against the declared states, working states, and
   lanes.
 - Claim-ticket: keys beside `ticket` and `token`.

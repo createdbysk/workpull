@@ -338,6 +338,10 @@ def test_count_explicit_zero_lower_limit_prints_false(runner: CliRunner) -> None
         "\n"
         "[slack]\n"
         '"In Progress" = 1\n'
+        "\n"
+        '[lane_slack."In Progress"]\n'
+        'Bug = { mode = "column" }\n'
+        'Feature = { mode = "column" }\n'
     )
     result = run_cli(
         runner,
@@ -487,6 +491,10 @@ def test_count_lower_limit_signal_under_capacities(runner: CliRunner) -> None:
         "\n"
         "[slack]\n"
         '"In Progress" = 1\n'
+        "\n"
+        '[lane_slack."In Progress"]\n'
+        'Bug = { mode = "column" }\n'
+        'Feature = { mode = "column" }\n'
     )
     # WHEN
     result = run_cli(

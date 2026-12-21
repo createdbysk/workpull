@@ -64,6 +64,18 @@ Backlog = 1
 [features]
 gamma = false
 beta = true
+
+[lane_slack."Backlog"."Standard"]
+mode = "column"
+
+[lane_slack."Backlog"."Bug"]
+mode = "column"
+
+[lane_slack."In Progress"."Standard"]
+mode = "column"
+
+[lane_slack."In Progress"."Bug"]
+mode = "column"
 """
 
 FULL_COUNTS = {
@@ -163,6 +175,7 @@ FULL_MODEL = """{
       "slack": 1,
       "slack_borrowed": 2,
       "slack_unused": -1,
+      "lane_slack_borrowed": 0,
       "tickets": [
         {
           "id": "20",
@@ -210,6 +223,7 @@ FULL_MODEL = """{
       "slack": 0,
       "slack_borrowed": 0,
       "slack_unused": 0,
+      "lane_slack_borrowed": 0,
       "tickets": [
         {
           "id": "30",
@@ -268,6 +282,16 @@ FULL_MODEL = """{
       "capacities": {
         "Backlog": 1,
         "In Progress": 1
+      },
+      "slack": {
+        "Backlog": {
+          "mode": "column",
+          "borrowed": 2
+        },
+        "In Progress": {
+          "mode": "column",
+          "borrowed": 0
+        }
       }
     },
     {
@@ -280,6 +304,16 @@ FULL_MODEL = """{
       "capacities": {
         "Backlog": 1,
         "In Progress": 1
+      },
+      "slack": {
+        "Backlog": {
+          "mode": "column",
+          "borrowed": 0
+        },
+        "In Progress": {
+          "mode": "column",
+          "borrowed": 0
+        }
       }
     },
     {
@@ -305,11 +339,10 @@ FULL_MODEL = """{
       "hard_cap": 3
     },
     {
-      "kind": "lane_over_slice",
+      "kind": "column_slack_overborrowed",
       "state": "Backlog",
-      "lane": "Standard",
-      "count": 3,
-      "slice": 1
+      "borrowed": 2,
+      "slack": 1
     },
     {
       "kind": "lane_over_limit",
@@ -567,6 +600,12 @@ Standard = 1
 Bug = 1
 [slack]
 Backlog = 2
+
+[lane_slack."Backlog"."Standard"]
+mode = "column"
+
+[lane_slack."Backlog"."Bug"]
+mode = "column"
 """
 
 BORROW_COUNTS = {
@@ -630,6 +669,7 @@ BORROW_MODEL = """{
       "slack": 2,
       "slack_borrowed": 2,
       "slack_unused": 0,
+      "lane_slack_borrowed": 0,
       "tickets": [
         {
           "id": "1",
@@ -678,6 +718,12 @@ BORROW_MODEL = """{
       "expedite": false,
       "capacities": {
         "Backlog": 1
+      },
+      "slack": {
+        "Backlog": {
+          "mode": "column",
+          "borrowed": 2
+        }
       }
     },
     {
@@ -689,6 +735,12 @@ BORROW_MODEL = """{
       "expedite": false,
       "capacities": {
         "Backlog": 1
+      },
+      "slack": {
+        "Backlog": {
+          "mode": "column",
+          "borrowed": 0
+        }
       }
     }
   ],
@@ -721,6 +773,18 @@ Bug = 1
 [slack]
 Backlog = 1
 "In Progress" = 0
+
+[lane_slack."Backlog"."Standard"]
+mode = "column"
+
+[lane_slack."Backlog"."Bug"]
+mode = "column"
+
+[lane_slack."In Progress"."Standard"]
+mode = "column"
+
+[lane_slack."In Progress"."Bug"]
+mode = "column"
 """
 
 ORDER_COUNTS = {
@@ -802,6 +866,7 @@ ORDER_MODEL = """{
       "slack": 1,
       "slack_borrowed": 2,
       "slack_unused": -1,
+      "lane_slack_borrowed": 0,
       "tickets": [
         {
           "id": "20",
@@ -846,6 +911,7 @@ ORDER_MODEL = """{
       "slack": 0,
       "slack_borrowed": 1,
       "slack_unused": -1,
+      "lane_slack_borrowed": 0,
       "tickets": [
         {
           "id": "30",
@@ -906,6 +972,16 @@ ORDER_MODEL = """{
       "capacities": {
         "Backlog": 1,
         "In Progress": 1
+      },
+      "slack": {
+        "Backlog": {
+          "mode": "column",
+          "borrowed": 2
+        },
+        "In Progress": {
+          "mode": "column",
+          "borrowed": 0
+        }
       }
     },
     {
@@ -918,6 +994,16 @@ ORDER_MODEL = """{
       "capacities": {
         "Backlog": 1,
         "In Progress": 1
+      },
+      "slack": {
+        "Backlog": {
+          "mode": "column",
+          "borrowed": 0
+        },
+        "In Progress": {
+          "mode": "column",
+          "borrowed": 1
+        }
       }
     },
     {
@@ -949,18 +1035,16 @@ ORDER_MODEL = """{
       "hard_cap": 2
     },
     {
-      "kind": "lane_over_slice",
+      "kind": "column_slack_overborrowed",
       "state": "Backlog",
-      "lane": "Standard",
-      "count": 3,
-      "slice": 1
+      "borrowed": 2,
+      "slack": 1
     },
     {
-      "kind": "lane_over_slice",
+      "kind": "column_slack_overborrowed",
       "state": "In Progress",
-      "lane": "Bug",
-      "count": 2,
-      "slice": 1
+      "borrowed": 1,
+      "slack": 0
     },
     {
       "kind": "lane_over_limit",

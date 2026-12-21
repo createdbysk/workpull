@@ -88,8 +88,9 @@ excludes expedite.
   counted WIP. Set-lane out of the expedite
   lane (de-escalation) needs the target lane's
   room and, in a working state, room under the
-  state limit — the hard cap, limit plus
-  slack, under lane capacities (design 027):
+  state limit — the hard cap, limit plus column
+  slack plus lane-mode amounts, under lane
+  capacities (designs 027, 047):
   the count excludes expedite tickets, so
   de-escalation raises the counted WIP by one,
   and a state at its cap refuses it. In a

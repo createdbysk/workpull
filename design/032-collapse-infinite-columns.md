@@ -1,8 +1,10 @@
 # Design 032 — Collapse infinite-limit board columns
 
 Extends the board view (design 028): a column whose cap is
-infinite — its WIP limit, plus slack under lane capacities
-(design 027), the same cap the header renders — collapses
+infinite — its WIP limit, plus column slack and
+lane-mode amounts under lane capacities (designs
+027, 047), the same cap the header renders —
+collapses
 to its header and expands again in the browser. Finite
 columns render exactly as design 028 left them.
 

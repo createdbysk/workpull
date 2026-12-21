@@ -45,7 +45,7 @@ sit at zero, meaning no signal.
   false` at or above it. A state with no declared
   lower limit prints exactly what it printed
   before. Under lane capacities the line follows
-  `slack_borrowed`.
+  `slack_borrowed` and `lane_slack_borrowed`.
 - The board header for a column below its lower
   limit carries the `below-lower-limit` class and
   the words `below lower limit N` beside the
@@ -71,7 +71,8 @@ sit at zero, meaning no signal.
   per state makes every board spell out no-signal
   for each of them. Absence is the zero.
 - Lower limit bounded by the WIP limit, not the
-  hard cap under slack: slack is burst capacity
+  hard cap under slack: both slack forms are burst
+  capacity
   beyond the dedicated WIP, and a replenishment
   floor inside the burst zone would signal during
   normal operation.

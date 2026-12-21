@@ -165,7 +165,9 @@ routing. Do not assume them.
    declare slices and slack.
    - In `workpull.toml`, replace `[lane_limits]` with
      one `[lane_capacities."State"]` table per working
-     state and a `[slack]` table:
+     state, a `[slack]` table of column slack, and a
+     `[lane_slack."State"]` table declaring every
+     lane's slack mode in that state:
 
      ```toml
      [lane_capacities."In Progress"]
@@ -174,25 +176,39 @@ routing. Do not assume them.
 
      [slack]
      "In Progress" = 1
+
+     [lane_slack."In Progress"]
+     Bug = { mode = "lane", amount = 1 }
+     Feature = { mode = "column" }
      ```
 
    - The slices in a working state sum to that state's
-     WIP limit — the limit is the dedicated WIP. Slack
-     sits on top of the limit: excess capacity any lane
-     past its slice may borrow from. A state's hard cap
-     is its limit plus its slack. Slack is not a lane;
-     nothing sits in it.
-   - `lane_capacities` and `slack` go together: slack
-     is required when slices are declared, rejected
-     without them. `lane_limits` and
+     WIP limit — the limit is the dedicated WIP. Each
+     column has two forms of slack: column slack any
+     lane in `column` mode may borrow, and lane slack
+     only that lane can borrow. Modes are `none` (no
+     slack), `column`, and `lane` with a non-zero
+     amount. A lane borrows from exactly one pool: a
+     lane with its own slack does not get to use the
+     column's. No double dips. A state's hard cap is
+     its limit plus its column slack plus the
+     lane-mode amounts. Slack is not a lane; nothing
+     sits in it.
+   - `lane_capacities`, `slack`, and `lane_slack` go
+     together: each is required when slices are
+     declared, rejected without them. Every
+     non-expedite lane declares a mode in every
+     working state; undeclared refuses naming the
+     lane and column. `lane_limits` and
      `lane_capacities` must not both be declared.
      Slices name exactly the non-expedite lanes,
      including the default lane, normally zero; the
      expedite lane has no slice, and its tickets
      consume no slice and no slack.
    - Adopt in progress and set-lane into a working
-     state need the lane's own slice room or unused
-     slack, for a non-expedite lane. The expedite
+     state need the lane's own slice room or room in
+     the one slack pool its mode names, for a
+     non-expedite lane. The expedite
      lane has no slice: it needs its total below 1.
      Set-lane out of the expedite lane in a working
      state also needs room under the hard cap:
@@ -200,15 +216,20 @@ routing. Do not assume them.
      and slack room counts as room. Pull into a
      working state needs the same slice room,
      including a move within the working states.
-   - `count` reports `slack_borrowed` for working
-     states, zero included: the seats currently
-     borrowed from slack. Watch it over time to tune
-     the reservation — chronic borrowing means an
-     undersized slice, untouched slack means
-     oversized. Slack 0 is strict dedication: no
-     borrowing.
+   - `count` reports `slack_borrowed` and
+     `lane_slack_borrowed` for working states, zero
+     included: the seats currently borrowed from
+     the column pool and from lane pools. Watch
+     them over time to tune the reservation —
+     chronic borrowing means an undersized slice,
+     untouched slack means oversized. Column slack
+     0 with every lane in `none` mode is strict
+     dedication: no borrowing. Column slack 0 alone
+     is not: a `lane`-mode lane still borrows its
+     own amount.
    - If you need the capacities contract, read
-     `../../design/027-dedicated-lane-capacity.md`,
+     `../../design/027-dedicated-lane-capacity.md` and
+     `../../design/047-lane-slack-modes.md`,
      then stop and return to this file.
 8. If an upstream column must not run dry, declare a
    lower limit on it.
@@ -291,15 +312,18 @@ routing. Do not assume them.
       the default and expedite lanes where
       declared; breaches named distinctly —
       `over_hard_cap`, `below_lower_limit`,
-      `lane_over_slice`, `lane_over_limit`; and
+      `lane_over_slice`, `lane_over_lane_slack`,
+      `column_slack_overborrowed`, `lane_over_limit`;
+      and
       `generated_at`, the render time. Render your
       own view from it; never recompute a figure
       the model already carries.
-    - Borrowing inside the declared slack is not
-      a breach at any grain: `slack_borrowed` names
-      it, and `lane_over_slice` appears only for a
-      lane over its slice in a state over its hard
-      cap. Under capacities a lane's `limit` is
+    - Borrowing inside a declared slack pool is not
+      a breach at any grain: `slack_borrowed` and
+      `lane_slack_borrowed` name it by pool, and
+      breaches name a lane past its slice with no
+      slack, past its own slack, or column borrowing
+      past the column slack. Under capacities a lane's `limit` is
       its total dedicated capacity and `at_limit`
       means at or over that capacity — a borrowing
       signal, not a breach. A state's `count`

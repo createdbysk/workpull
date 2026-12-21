@@ -254,6 +254,10 @@ CONFIG_CAPACITIES = (
     "\n"
     "[slack]\n"
     '"In Progress" = 1\n'
+    "\n"
+    '[lane_slack."In Progress"]\n'
+    'Bug = { mode = "column" }\n'
+    'Feature = { mode = "column" }\n'
 )
 
 
@@ -278,6 +282,10 @@ def test_describe_renders_lane_capacities_and_slack() -> None:
         "\n"
         "[slack]\n"
         '"In Progress" = 1\n'
+        "\n"
+        '[lane_slack."In Progress"]\n'
+        '"Bug" = {"mode" = "column"}\n'
+        '"Feature" = {"mode" = "column"}\n'
     )
 
 

@@ -549,16 +549,30 @@ def validate_describe(view: dict[str, Any]) -> str | None:
       slices; there is no separate lane-total cap.
       lane_limits and lane_capacities must not both be
       declared.
-    - slack (optional): excess capacity on top of the
-      slices, present exactly when lane_capacities is
-      present. A table with exactly one entry per
-      working state, each a single non-negative integer;
-      zero is allowed, and inf is rejected. Slack is
-      burst capacity declared beyond the dedicated WIP,
-      owned by no lane and in no sum: a lane past its
-      own slice borrows from it, and the state's hard
-      cap is its wip limit plus its slack (design 027).
-      Strict dedication is slack of zero.
+    - slack (optional): column slack, excess capacity
+      on top of the slices, present exactly when
+      lane_capacities is present. A table with exactly
+      one entry per working state, each a single
+      non-negative integer; zero is allowed, and inf
+      is rejected. Column slack is burst capacity any
+      lane in column mode may borrow (designs 027,
+      047).
+    - lane_slack (optional): present exactly when
+      lane_capacities is present. A table with exactly
+      one entry per working state, each a table with
+      exactly one entry per non-expedite swimlane,
+      each entry a table declaring that lane's slack
+      mode in that state: mode "none" (no slack),
+      mode "column" (borrows the column slack), or
+      mode "lane" with a non-zero integer amount (its
+      own slack, only it can borrow). Every lane
+      declares a mode in every working state; the
+      expedite lane declares none. A lane borrows
+      from exactly one pool: its own in lane mode,
+      the column's in column mode, none in none mode
+      (design 047). The state's hard cap is its wip
+      limit plus its column slack plus the lane-mode
+      amounts.
     - lower_limits (optional, design 037): a table
       with at least one entry, each naming a declared
       state, each a single non-negative integer not
@@ -604,6 +618,7 @@ def validate_describe(view: dict[str, Any]) -> str | None:
         "lane_limits",
         "slack",
         "lane_capacities",
+        "lane_slack",
         "features",
         "lower_limits",
         "types",
@@ -615,7 +630,8 @@ def validate_describe(view: dict[str, Any]) -> str | None:
             "describe output must contain states and wip_limits, "
             "and may contain swimlanes, default_lane, "
             "expedite_lane, lane_limits, slack, "
-            "lane_capacities, features, lower_limits, types, "
+            "lane_capacities, lane_slack, features, lower_limits, "
+            "types, "
             "policies, and lane_policies"
         ) + _unknown_keys_suffix(set(view), allowed_keys)
     states = view["states"]
@@ -694,6 +710,10 @@ def validate_describe(view: dict[str, Any]) -> str | None:
         return "slack requires lane_capacities"
     if "lane_capacities" in view and "slack" not in view:
         return "slack is required when lane_capacities are declared"
+    if "lane_slack" in view and "swimlanes" not in view:
+        return "lane_slack requires swimlanes"
+    if "lane_slack" in view and "lane_capacities" not in view:
+        return "lane_slack requires lane_capacities"
     if "lane_limits" in view and "lane_capacities" in view:
         return "lane_limits and lane_capacities must not both be declared"
     if "lane_limits" in view and "swimlanes" not in view:
@@ -775,6 +795,15 @@ def validate_describe(view: dict[str, Any]) -> str | None:
                 return "slack must contain exactly one entry per working state" + (
                     _unknown_keys_suffix(set(slack), set(working_states))
                 )
+            if "lane_slack" not in view:
+                return "lane_slack is required when lane_capacities are declared"
+            lane_slack = view["lane_slack"]
+            if not isinstance(lane_slack, dict):
+                return "lane_slack must be a table"
+            if set(lane_slack) != set(working_states):
+                return (
+                    "lane_slack must contain exactly one entry " "per working state"
+                ) + _unknown_keys_suffix(set(lane_slack), set(working_states))
             sliced_lanes = [lane for lane in swimlanes if lane != expedite_lane]
             for state in working_states:
                 slices = capacities[state]
@@ -809,6 +838,62 @@ def validate_describe(view: dict[str, Any]) -> str | None:
                     or slack_entry < 0
                 ):
                     return f"invalid slack: {state!r} -> {slack_entry!r}"
+                modes = lane_slack[state]
+                if not isinstance(modes, dict):
+                    return f"lane slack for {state!r} must be a table"
+                for lane in sliced_lanes:
+                    if lane not in modes:
+                        return (
+                            f"lane {lane!r} must declare a slack " f"mode in {state!r}"
+                        )
+                if set(modes) != set(sliced_lanes):
+                    return (
+                        f"lane slack for {state!r} must contain "
+                        "exactly one entry per swimlane"
+                    ) + _unknown_keys_suffix(set(modes), set(sliced_lanes))
+                for lane in sliced_lanes:
+                    entry = modes[lane]
+                    if not isinstance(entry, dict) or entry.get("mode") not in (
+                        "none",
+                        "column",
+                        "lane",
+                    ):
+                        return (
+                            f"invalid lane slack: {state!r} -> "
+                            f"{lane!r} -> {entry!r}"
+                        )
+                    if entry["mode"] == "lane":
+                        if set(entry) != {"mode", "amount"}:
+                            return (
+                                f"invalid lane slack: {state!r} -> "
+                                f"{lane!r} -> {entry!r}"
+                            )
+                        amount = entry["amount"]
+                        if amount == float("inf"):
+                            return (
+                                f"lane slack amount must be finite: "
+                                f"{state!r} -> {lane!r}"
+                            )
+                        if isinstance(amount, bool) or not isinstance(amount, int):
+                            return (
+                                f"invalid lane slack: {state!r} -> "
+                                f"{lane!r} -> {entry!r}"
+                            )
+                        if amount == 0:
+                            return (
+                                "lane slack amount must be non-zero: "
+                                f"{state!r} -> {lane!r}"
+                            )
+                        if amount < 0:
+                            return (
+                                f"invalid lane slack: {state!r} -> "
+                                f"{lane!r} -> {entry!r}"
+                            )
+                    elif set(entry) != {"mode"}:
+                        return (
+                            f"invalid lane slack: {state!r} -> "
+                            f"{lane!r} -> {entry!r}"
+                        )
                 slice_sum = sum(slices[lane] for lane in sliced_lanes)
                 if slice_sum != wip_limits[state]:
                     return (
@@ -869,14 +954,20 @@ def _working_states(view: dict[str, Any]) -> list[str]:
 
 def _state_cap(state: str, view: dict[str, Any]) -> float:
     # The hard cap on a state's count: its wip limit, plus
-    # its slack under lane capacities, where slack is
-    # excess capacity declared on top of the dedicated WIP
-    # the slices sum to (design 027). Slices bind in the
+    # its column slack and the lane-mode amounts under
+    # lane capacities, where slack is excess capacity
+    # declared on top of the dedicated WIP the slices sum
+    # to (designs 027, 047). Slices bind in the
     # working states only, so other states keep their
     # declared limit.
     limit = view["wip_limits"][state]
     if "lane_capacities" in view and state in _working_states(view):
-        return limit + view["slack"][state]
+        lane_amounts = sum(
+            entry["amount"]
+            for entry in view["lane_slack"][state].values()
+            if entry["mode"] == "lane"
+        )
+        return limit + view["slack"][state] + lane_amounts
     return limit
 
 
@@ -956,6 +1047,14 @@ def format_describe(view: dict[str, Any]) -> str:
         lines.append("[slack]")
         for state in _working_states(view):
             lines.append(f'"{state}" = {view["slack"][state]}')
+        for state in _working_states(view):
+            for lane in sliced_lanes:
+                entry = view["lane_slack"][state][lane]
+                lines.append("")
+                lines.append(f'[lane_slack."{state}"."{lane}"]')
+                lines.append(f'mode = "{entry["mode"]}"')
+                if entry["mode"] == "lane":
+                    lines.append(f'amount = {entry["amount"]}')
     elif "swimlanes" in view:
         lines.append("")
         lines.append("[lane_limits]")
@@ -1266,8 +1365,9 @@ def validate_count(counts: dict[str, Any], view: dict[str, Any]) -> str | None:
     which core computes. With lane_capacities there is
     no lane limit: core reads a lane's count in a
     working state against its capacity slice there and
-    derives the seats borrowed from the state's slack
-    from counts over the slices (design 027). Shape is
+    derives the seats borrowed from each slack pool
+    from counts over the slices, split by mode
+    (designs 027, 047). Shape is
     validated; the numbers are the backend's, and no
     sum against the total is checked.
     An empty view means no describe was fetched, and only
@@ -1336,11 +1436,12 @@ def count(state: str, run_hook_fn: RunHook) -> None:
     if "lane_capacities" in view:
         # Under capacities core renders the count: the
         # backend's numbers, plus the seats borrowed from
-        # the state's slack, derived from the breakdown
-        # against describe — the slack-usage readout for
-        # tuning the reservation (design 027). Slices bind
-        # in the working states only, so the borrowed
-        # figure appears there only.
+        # each slack pool, derived from the breakdown
+        # against describe and split by mode — the
+        # slack-usage readout for tuning the reservation
+        # (designs 027, 047). Slices bind in the working
+        # states only, so the borrowed figures appear
+        # there only.
         state_counts = StateCounts(count=counts["count"], lanes=counts.get("lanes", {}))
         entries = ", ".join(
             f'"{lane}" = {state_counts.lanes[lane]}' for lane in view["swimlanes"]
@@ -1349,6 +1450,10 @@ def count(state: str, run_hook_fn: RunHook) -> None:
         if state in _working_states(view):
             borrowed = _borrowed_seats(state, state_counts, view)
             lines.append(f"slack_borrowed = {borrowed}")
+            lines.append(
+                f"lane_slack_borrowed = "
+                f"{_lane_slack_borrowed(state, state_counts, view)}"
+            )
         if state in view.get("lower_limits", {}):
             below = _below_lower_limit(state, state_counts.count, view)
             lines.append(f"below_lower_limit = {'true' if below else 'false'}")
@@ -1482,18 +1587,36 @@ def _fetch_lane(ticket: str, view: dict[str, Any], run_hook_fn: RunHook) -> str 
 
 def _borrowed_seats(state: str, counts: StateCounts, view: dict[str, Any]) -> int:
     # Caller guarantees describe declares lane capacities
-    # and the state is a working state. A lane over its
-    # slice borrows the excess from the state's slack;
-    # borrowed seats are that excess summed over the
-    # sliced lanes, read from the count breakdown.
+    # and the state is a working state. A column-mode lane
+    # over its slice borrows the excess from the column
+    # slack; borrowed seats are that excess summed over
+    # the column-mode lanes (design 047).
     slices = view["lane_capacities"][state]
-    return sum(max(0, counts.lanes[lane] - slices[lane]) for lane in slices)
+    modes = view["lane_slack"][state]
+    return sum(
+        max(0, counts.lanes[lane] - slices[lane])
+        for lane in slices
+        if modes[lane]["mode"] == "column"
+    )
+
+
+def _lane_slack_borrowed(state: str, counts: StateCounts, view: dict[str, Any]) -> int:
+    # Seats lane-mode lanes borrow from their own slack:
+    # each such lane's excess over its slice, summed.
+    slices = view["lane_capacities"][state]
+    modes = view["lane_slack"][state]
+    return sum(
+        max(0, counts.lanes[lane] - slices[lane])
+        for lane in slices
+        if modes[lane]["mode"] == "lane"
+    )
 
 
 def _unused_slack(state: str, counts: StateCounts, view: dict[str, Any]) -> int:
     # Caller guarantees describe declares lane capacities.
-    # Unused slack in a state is the state's slack minus
-    # the seats lanes already borrow there.
+    # Unused column slack in a state is the column slack
+    # minus the seats column-mode lanes already borrow
+    # there (design 047).
     return view["slack"][state] - _borrowed_seats(state, counts, view)
 
 
@@ -1503,10 +1626,19 @@ def _slice_room(
     # Caller guarantees describe declares lane capacities
     # and the lane is not the expedite lane, which has no
     # slice. A lane has room in a state when its own slice
-    # is not full, or when the state has unused slack to
-    # borrow (design 027).
+    # is not full, or when the one pool its slack mode
+    # names has room: its own amount in lane mode, unused
+    # column slack in column mode, never in none mode
+    # (designs 027, 047). No double dips.
     if counts.lanes[lane] < view["lane_capacities"][state][lane]:
         return True
+    entry = view["lane_slack"][state][lane]
+    if entry["mode"] == "none":
+        return False
+    if entry["mode"] == "lane":
+        return (
+            counts.lanes[lane] < view["lane_capacities"][state][lane] + entry["amount"]
+        )
     return _unused_slack(state, counts, view) > 0
 
 
@@ -1723,9 +1855,9 @@ def _board_header_row(view: dict[str, Any], counts: dict[str, StateCounts]) -> s
         cells.append('<th class="corner"></th>')
     for state in view["states"]:
         # The header counts against the state's hard cap:
-        # its wip limit, plus its slack under lane
-        # capacities (design 027), the same cap the
-        # capacity gates use.
+        # its wip limit, plus its column slack and the
+        # lane-mode amounts under lane capacities (designs
+        # 027, 047), the same cap the capacity gates use.
         cap = _state_cap(state, view)
         rendered = "inf" if cap == float("inf") else str(cap)
         at_limit = cap != float("inf") and not counts[state].count < cap
@@ -1868,9 +2000,20 @@ def _board_lane_row(
         if entries:
             items = "".join(f"<li>{html.escape(entry)}</li>" for entry in entries)
             policies = f'<ul class="lane-policies">{items}</ul>'
+        slack_span = ""
+        if "lane_capacities" in view and lane != view.get("expedite_lane"):
+            parts = []
+            for state in _working_states(view):
+                mode_entry = view["lane_slack"][state][lane]
+                if mode_entry["mode"] == "lane":
+                    parts.append(f"{html.escape(state)} lane {mode_entry['amount']}")
+                else:
+                    parts.append(f"{html.escape(state)} {mode_entry['mode']}")
+            slack_span = f'<span class="lane-slack">slack: {"; ".join(parts)}</span>'
         cells.append(
             f'<th class="{cls}">{html.escape(lane)} '
-            f'<span class="wip">{lane_totals[lane]}/{limit}</span>{policies}</th>'
+            f'<span class="wip">{lane_totals[lane]}/{limit}</span>'
+            f"{slack_span}{policies}</th>"
         )
     for state in view["states"]:
         collapsible = _state_cap(state, view) == float("inf")
@@ -1970,16 +2113,18 @@ def _board_breaches(
 ) -> list[dict[str, Any]]:
     # Every breach core can derive from the declaration
     # and the live counts, named distinctly as data
-    # (design 042), so a client renders them instead
-    # of recomputing: a state over its hard cap, a
-    # state below its lower limit, a lane over its
-    # dedicated slice in a working state that is over
-    # its hard cap, and a lane over its limit.
-    # Borrowing inside the declared slack is not a
-    # breach at any grain: a lane over its slice in a
-    # state inside its hard cap is borrowing, named
-    # by the borrowed-slack figure, the way a state
-    # over its WIP limit inside its slack is. The
+    # (designs 042, 047), so a client renders them
+    # instead of recomputing: a state over its hard cap,
+    # a state below its lower limit, a lane past the
+    # pool its slack mode names — a none-mode lane over
+    # its slice, a lane-mode lane over slice plus
+    # amount, column-mode borrowing past the column
+    # slack — and a lane over its limit. Breaches are
+    # pool-exact, whatever the state's hard cap says:
+    # borrowing inside a declared pool is not a breach
+    # at any grain, named by the borrowed figures split
+    # by pool, and a lane past its pool breaches even
+    # in a state inside its hard cap. The
     # lane limit is a real cap only under
     # lane_limits; under lane capacities a lane's
     # total over its slice sum is borrowing, already
@@ -2010,23 +2155,43 @@ def _board_breaches(
             )
     if "lane_capacities" in view:
         for state in _working_states(view):
-            cap = _state_cap(state, view)
-            if cap == float("inf") or not counts[state].count > cap:
-                continue
             for lane in view["swimlanes"]:
                 if lane == view.get("expedite_lane"):
                     continue
                 slice_ = view["lane_capacities"][state][lane]
-                if counts[state].lanes[lane] > slice_:
+                entry = view["lane_slack"][state][lane]
+                count = counts[state].lanes[lane]
+                if entry["mode"] == "none" and count > slice_:
                     breaches.append(
                         {
                             "kind": "lane_over_slice",
                             "state": state,
                             "lane": lane,
-                            "count": counts[state].lanes[lane],
+                            "count": count,
                             "slice": slice_,
                         }
                     )
+                elif entry["mode"] == "lane" and count > slice_ + entry["amount"]:
+                    breaches.append(
+                        {
+                            "kind": "lane_over_lane_slack",
+                            "state": state,
+                            "lane": lane,
+                            "count": count,
+                            "slice": slice_,
+                            "amount": entry["amount"],
+                        }
+                    )
+            borrowed = _borrowed_seats(state, counts[state], view)
+            if borrowed > view["slack"][state]:
+                breaches.append(
+                    {
+                        "kind": "column_slack_overborrowed",
+                        "state": state,
+                        "borrowed": borrowed,
+                        "slack": view["slack"][state],
+                    }
+                )
     if "swimlanes" in view:
         for lane in view["swimlanes"]:
             if "lane_capacities" in view and lane != view.get("expedite_lane"):
@@ -2108,6 +2273,9 @@ def format_board_model(
             entry["slack"] = view["slack"][state]
             entry["slack_borrowed"] = _borrowed_seats(state, counts[state], view)
             entry["slack_unused"] = _unused_slack(state, counts[state], view)
+            entry["lane_slack_borrowed"] = _lane_slack_borrowed(
+                state, counts[state], view
+            )
         state_tickets: list[dict[str, Any]] = []
         for ticket in tickets[state]:
             ticket_entry: dict[str, Any] = {
@@ -2142,6 +2310,20 @@ def format_board_model(
                     state: view["lane_capacities"][state][lane]
                     for state in _working_states(view)
                 }
+            if "lane_capacities" in view and lane != view.get("expedite_lane"):
+                slack_by_state: dict[str, Any] = {}
+                lane_entry["slack"] = slack_by_state
+                for state in _working_states(view):
+                    mode_entry = view["lane_slack"][state][lane]
+                    slack_entry: dict[str, Any] = {"mode": mode_entry["mode"]}
+                    if mode_entry["mode"] == "lane":
+                        slack_entry["amount"] = mode_entry["amount"]
+                    slack_entry["borrowed"] = max(
+                        0,
+                        counts[state].lanes[lane]
+                        - view["lane_capacities"][state][lane],
+                    )
+                    slack_by_state[state] = slack_entry
             if lane in view.get("lane_policies", {}):
                 lane_entry["policies"] = view["lane_policies"][lane]
             lanes.append(lane_entry)
@@ -2454,8 +2636,9 @@ def set_lane(
             # (design 025), so de-escalating out of the
             # expedite lane raises the counted WIP by one
             # and needs room under the state cap — the
-            # hard cap, limit plus slack, under lane
-            # capacities (design 027) — not only room in
+            # hard cap, limit plus column slack plus
+            # lane-mode amounts, under lane capacities
+            # (designs 027, 047) — not only room in
             # the target lane.
             if current_lane == view.get("expedite_lane") and not (
                 counts.count < _state_cap(current_state, view)

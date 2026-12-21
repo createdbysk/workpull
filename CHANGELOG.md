@@ -12,6 +12,27 @@ they pull.
 
 ## Unreleased
 
+### Breaking / Action required
+
+- Slack is declared per lane (design 047, #67,
+  per-lane slack modes). Each column has two forms
+  of slack: column slack only a lane in `column`
+  mode may borrow, and lane slack only that lane
+  can borrow. Every
+  non-expedite lane in every working state declares
+  a slack mode in a new `[lane_slack]` table:
+  `none`, `column`, or `lane` with a non-zero
+  `amount`. A lane with its own slack does not get
+  to use the column's slack. Action: on a
+  capacities board, add `[lane_slack]` declaring a
+  mode for every lane in every working state —
+  `column` everywhere preserves the previous
+  borrowing behavior — before pulling this version;
+  an undeclared mode refuses at config read, naming
+  the lane and column. Boards without lane
+  capacities are unchanged. This change releases
+  as v0.3.0.
+
 ## [0.2.1]
 
 ### Added

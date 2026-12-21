@@ -649,6 +649,7 @@ _CONFIG_KEYS = {
     "lane_limits",
     "slack",
     "lane_capacities",
+    "lane_slack",
     "features",
     "lower_limits",
     "types",
@@ -706,6 +707,59 @@ def _validated_routes(view: dict[str, Any]) -> dict[str, tuple[str, ...]]:
     return routes
 
 
+def _validate_lane_slack(view: dict[str, Any]) -> None:
+    """Refuse a partial per-lane slack declaration (design 047).
+
+    lane_slack is present exactly when lane_capacities
+    is: every non-expedite lane declares a slack mode
+    in every working state, lane mode with a non-zero
+    amount, the expedite lane exempt.
+    """
+    if ("lane_capacities" in view) != ("lane_slack" in view):
+        raise AdapterFailure("malformed workpull.toml")
+    if "lane_slack" not in view:
+        return
+    states = view.get("states")
+    swimlanes = view.get("swimlanes")
+    if (
+        not isinstance(states, list)
+        or len(states) < 2
+        or any(not isinstance(state, str) for state in states)
+        or not isinstance(swimlanes, list)
+        or not swimlanes
+        or any(not isinstance(lane, str) for lane in swimlanes)
+    ):
+        raise AdapterFailure("malformed workpull.toml")
+    working = states[1:-1]
+    sliced = [lane for lane in swimlanes if lane != view.get("expedite_lane")]
+    lane_slack = view["lane_slack"]
+    if not isinstance(lane_slack, dict) or set(lane_slack) != set(working):
+        raise AdapterFailure("malformed workpull.toml")
+    for state in working:
+        modes = lane_slack[state]
+        if not isinstance(modes, dict) or set(modes) != set(sliced):
+            raise AdapterFailure("malformed workpull.toml")
+        for lane in sliced:
+            entry = modes[lane]
+            if not isinstance(entry, dict) or entry.get("mode") not in (
+                "none",
+                "column",
+                "lane",
+            ):
+                raise AdapterFailure("malformed workpull.toml")
+            if entry["mode"] == "lane":
+                amount = entry.get("amount")
+                if (
+                    set(entry) != {"mode", "amount"}
+                    or isinstance(amount, bool)
+                    or not isinstance(amount, int)
+                    or amount <= 0
+                ):
+                    raise AdapterFailure("malformed workpull.toml")
+            elif set(entry) != {"mode"}:
+                raise AdapterFailure("malformed workpull.toml")
+
+
 def _validate_config(view: dict[str, Any]) -> None:
     """Refuse a partial or inconsistent declaration.
 
@@ -731,6 +785,7 @@ def _validate_config(view: dict[str, Any]) -> None:
         if isinstance(project, bool) or not isinstance(project, int) or project <= 0:
             raise AdapterFailure("malformed workpull.toml")
     _validated_routes(view)
+    _validate_lane_slack(view)
     if "lower_limits" in view:
         lower_limits = view["lower_limits"]
         states = view.get("states")
@@ -1104,6 +1159,7 @@ def _render_describe(view: dict[str, Any]) -> str:
         "lane_limits",
         "slack",
         "lane_capacities",
+        "lane_slack",
         "features",
         "lower_limits",
         "types",
@@ -1190,6 +1246,21 @@ def _render_describe(view: dict[str, Any]) -> str:
         lines.append("[slack]")
         for state, quantity in slack.items():
             lines.append(f"{json.dumps(state)} = {_toml_value(quantity)}")
+    if "lane_slack" in view:
+        lane_slack = view["lane_slack"]
+        if not isinstance(lane_slack, dict):
+            raise AdapterFailure(
+                "malformed workpull.toml"
+            )  # pragma: no cover - validated in _config_view
+        for state, modes in lane_slack.items():
+            if not isinstance(modes, dict):
+                raise AdapterFailure(
+                    "malformed workpull.toml"
+                )  # pragma: no cover - validated in _config_view
+            lines.append("")
+            lines.append(f"[lane_slack.{json.dumps(state)}]")
+            for lane, entry in modes.items():
+                lines.append(f"{json.dumps(lane)} = {_toml_value(entry)}")
     if "features" in view:
         lines.append("")
         lines.append("[features]")

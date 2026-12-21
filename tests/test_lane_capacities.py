@@ -39,6 +39,18 @@ Feature = 1
 [slack]
 "In Progress" = 1
 Review = 0
+
+[lane_slack."In Progress"."Bug"]
+mode = "column"
+
+[lane_slack."In Progress"."Feature"]
+mode = "column"
+
+[lane_slack."Review"."Bug"]
+mode = "column"
+
+[lane_slack."Review"."Feature"]
+mode = "column"
 """
 
 SLICE_VIEW_NORMALIZED = """states = ["Backlog", "In Progress", "Review", "Done"]
@@ -60,8 +72,20 @@ swimlanes = ["Bug", "Feature"]
 
 [slack]
 "In Progress" = 1
-"Review" = 0"""
+"Review" = 0
 
+[lane_slack."In Progress"."Bug"]
+mode = "column"
+
+[lane_slack."In Progress"."Feature"]
+mode = "column"
+
+[lane_slack."Review"."Bug"]
+mode = "column"
+
+[lane_slack."Review"."Feature"]
+mode = "column"
+""".strip()
 EXPEDITE_SLICE_VIEW = """states = ["Backlog", "In Progress", "Done"]
 swimlanes = ["Expedite", "Bug"]
 expedite_lane = "Expedite"
@@ -76,6 +100,9 @@ Bug = 1
 
 [slack]
 "In Progress" = 1
+
+[lane_slack."In Progress"."Bug"]
+mode = "column"
 """
 
 LANE_FREE_VIEW = """states = ["Backlog", "Done"]
@@ -151,7 +178,11 @@ expedite_lane = "Expedite"
 "Bug" = 1
 
 [slack]
-"In Progress" = 1"""
+"In Progress" = 1
+
+[lane_slack."In Progress"."Bug"]
+mode = "column"
+""".strip()
     # WHEN
     result = run_describe(describe_env(), HookResult(0, EXPEDITE_SLICE_VIEW, ""))
     # THEN
@@ -171,6 +202,7 @@ def test_describe_lane_capacities_no_working_states_empty_table(
 swimlanes = ["Bug"]
 lane_capacities = {}
 slack = {}
+lane_slack = {}
 
 [wip_limits]
 Backlog = inf
@@ -185,7 +217,8 @@ swimlanes = ["Bug"]
 
 [lane_capacities]
 
-[slack]"""
+[slack]
+""".strip()
     # WHEN
     result = run_describe(describe_env(), HookResult(0, body, ""))
     # THEN
@@ -211,6 +244,12 @@ Unsorted = 1
 
 [slack]
 "In Progress" = 0
+
+[lane_slack."In Progress"."Bug"]
+mode = "column"
+
+[lane_slack."In Progress"."Unsorted"]
+mode = "column"
 """
     # WHEN
     result = run_describe(describe_env(), HookResult(0, body, ""))
@@ -240,6 +279,12 @@ Feature = 1
 
 [slack]
 "In Progress" = 5
+
+[lane_slack."In Progress"."Bug"]
+mode = "column"
+
+[lane_slack."In Progress"."Feature"]
+mode = "column"
 """
     # WHEN
     result = run_describe(describe_env(), HookResult(0, body, ""))
@@ -265,7 +310,7 @@ _KEYS_MESSAGE = (
     "invalid describe output: describe output must contain states "
     "and wip_limits, and may contain swimlanes, default_lane, "
     "expedite_lane, lane_limits, slack, lane_capacities, "
-    "features, lower_limits, types, policies, and lane_policies"
+    "lane_slack, features, lower_limits, types, policies, and lane_policies"
 )
 
 
@@ -358,6 +403,12 @@ Done = inf
 [lane_capacities."In Progress"]
 Bug = 1
 Feature = 1
+
+[lane_slack."In Progress"."Bug"]
+mode = "column"
+
+[lane_slack."In Progress"."Feature"]
+mode = "column"
 """,
             expected_output="invalid describe output: slack must be a table\n",
         ),
@@ -371,7 +422,10 @@ Feature = 1
         ),
         DescribeInvalidCase(
             case_name="slack_extra_first_state",
-            body=SLICE_VIEW + "Backlog = 0\n",
+            body=SLICE_VIEW.replace(
+                '[slack]\n"In Progress" = 1\nReview = 0\n',
+                '[slack]\n"In Progress" = 1\nReview = 0\nBacklog = 0\n',
+            ),
             expected_output=(
                 "invalid describe output: slack must contain "
                 "exactly one entry per working state; "
@@ -484,6 +538,12 @@ Done = inf
 
 [slack]
 "In Progress" = 0
+
+[lane_slack."In Progress"."Bug"]
+mode = "column"
+
+[lane_slack."In Progress"."Feature"]
+mode = "column"
 """,
             expected_output=(
                 "invalid describe output: lane capacities for "
@@ -723,6 +783,12 @@ Feature = 1
 
 [slack]
 "In Progress" = 0
+
+[lane_slack."In Progress"."Bug"]
+mode = "column"
+
+[lane_slack."In Progress"."Feature"]
+mode = "column"
 """
 
 
@@ -798,6 +864,12 @@ Feature = 1
 
 [slack]
 "In Progress" = 1
+
+[lane_slack."In Progress"."Bug"]
+mode = "column"
+
+[lane_slack."In Progress"."Feature"]
+mode = "column"
 """
 
 
@@ -896,6 +968,15 @@ Chore = 1
 
 [slack]
 "In Progress" = 2
+
+[lane_slack."In Progress"."Bug"]
+mode = "column"
+
+[lane_slack."In Progress"."Feature"]
+mode = "column"
+
+[lane_slack."In Progress"."Chore"]
+mode = "column"
 """
 
 
@@ -1033,6 +1114,12 @@ Unsorted = 0
 
 [slack]
 "In Progress" = 1
+
+[lane_slack."In Progress"."Bug"]
+mode = "column"
+
+[lane_slack."In Progress"."Unsorted"]
+mode = "column"
 """
 
 
@@ -1721,6 +1808,7 @@ def _slice_count_case_id(case: SliceCountCase) -> str:
                 "count = 3\n"
                 'lanes = {"Bug" = 2, "Feature" = 1}\n'
                 "slack_borrowed = 1\n"
+                "lane_slack_borrowed = 0\n"
             ),
         ),
         SliceCountCase(
@@ -1731,6 +1819,7 @@ def _slice_count_case_id(case: SliceCountCase) -> str:
                 "count = 2\n"
                 'lanes = {"Bug" = 1, "Feature" = 1}\n'
                 "slack_borrowed = 0\n"
+                "lane_slack_borrowed = 0\n"
             ),
         ),
         SliceCountCase(
@@ -1753,6 +1842,7 @@ def _slice_count_case_id(case: SliceCountCase) -> str:
                 "count = 3\n"
                 'lanes = {"Bug" = 2, "Feature" = 1}\n'
                 "slack_borrowed = 1\n"
+                "lane_slack_borrowed = 0\n"
             ),
         ),
         SliceCountCase(

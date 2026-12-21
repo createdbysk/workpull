@@ -11,20 +11,24 @@ declaration turns the feature off.
 
 - Undeclared means dark. Swimlanes, the default
   lane, the expedite lane (design 025), dedicated
-  lane capacity and slack (design 027), and routes
+  lane capacity and slack (designs 027, 047), and
+  routes
   (design 026) each run only when declared. A board
   that declares none of them gets the plain pull
   system, and no code path for an undeclared feature
   executes.
 - The declaration carries the feature's
-  configuration with it. Slices, slack, lane limits,
-  and routes are declared as the numbers and lists
+  configuration with it. Slices, column slack, lane
+  slack modes, lane limits, and routes are declared
+  as the numbers, modes, and lists
   the feature runs on, not as a boolean beside
   configuration stored elsewhere. A boolean cannot
-  say how much slack a column has; the declaration
+  say how much slack a column or a lane has, or
+  which pool a lane borrows from; the declaration
   can.
 - A partial or inconsistent declaration is refused,
-  never half-applied. Slack without slices, slices
+  never half-applied. Slack without slices, a lane
+  with no slack mode declared, slices
   that do not sum to the limit, an expedite lane
   that is also the default lane, a default route
   with no routes: each refuses where it is read,

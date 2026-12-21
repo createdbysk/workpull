@@ -10,9 +10,10 @@ describe contract loses `transitions` — the keys,
 the validation, and the rendering.
 
 Superseded in part by
-`design/027-dedicated-lane-capacity.md`: the
-describe contract gains `slack` and
-`lane_capacities` as allowed keys, with their
+`design/027-dedicated-lane-capacity.md` and
+`design/047-lane-slack-modes.md`: the describe
+contract gains `slack`, `lane_capacities`, and
+`lane_slack` as allowed keys, with their
 validation and rendering.
 
 ## Hook interface

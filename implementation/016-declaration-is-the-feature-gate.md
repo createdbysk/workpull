@@ -5,7 +5,8 @@
 Core describe validation already refused the whole
 class on the describe surface: unknown keys named
 (design 031), companion keys required together
-(slack with capacities, lane limits with swimlanes),
+(column slack and lane slack modes with
+capacities, lane limits with swimlanes),
 sums checked, lane membership checked. The gaps
 were on the adapter side and in the toggle
 mechanism the rule names:

@@ -72,8 +72,9 @@ hook:
   renders one row and no row-header column.
 - A state header shows the state's WIP count and limit
   as `count/limit`, `inf` for unlimited. Under lane
-  capacities (design 027) the limit shown is the
-  state's hard cap, its WIP limit plus its slack. A
+  capacities (designs 027, 047) the limit shown is
+  the state's hard cap, its WIP limit plus its
+  column slack plus the lane-mode amounts. A
   lane header shows the lane's total across the working
   states and its limit as `total/limit`; under lane
   capacities the lane's limit is the sum of its slices

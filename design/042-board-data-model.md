@@ -43,23 +43,23 @@ deleted.
   distinct: `over_hard_cap` for a state whose count
   is past its hard cap, `below_lower_limit` for a
   state under its declared lower limit,
-  `lane_over_slice` for a lane past its dedicated
-  slice in a working state that is past its hard
-  cap, and `lane_over_limit` for a lane whose
+  `lane_over_slice` for a `none`-mode lane past its
+  dedicated slice, `lane_over_lane_slack` for a
+  `lane`-mode lane past slice plus amount,
+  `column_slack_overborrowed` for column-mode
+  borrowing past the column slack (design 047), and
+  `lane_over_limit` for a lane whose
   working-state total is past its limit. The lane
   limit is a real cap only under lane limits;
   under lane capacities a lane past its slices is
   borrowing, already named per state and in the
   borrowed-slack figure, except the expedite lane,
   which has no slice and a limit of one in both
-  regimes. Borrowing inside the declared slack is
-  not a breach at any grain: a state past its WIP
-  limit but inside its slack, and a lane past its
-  slice in a state inside its hard cap, are
-  borrowing, and the borrowed figure names them.
-  A lane over its slice breaches only when the
-  borrowing runs past the slack — the state is
-  over its hard cap.
+  regimes. Borrowing inside a declared slack pool
+  is not a breach at any grain: the borrowed
+  figures, split by pool, name it. A lane breaches
+  only when its borrowing runs past the pool its
+  mode names.
 - Under lane capacities a lane's `limit` in the
   model is the lane's total dedicated capacity,
   the sum of its slices over the working states,

@@ -1140,6 +1140,11 @@ CONFIG_CAPACITIES = (
     "\n"
     "[slack]\n"
     '"In Progress" = 1\n'
+    "\n"
+    '[lane_slack."In Progress"]\n'
+    'Bug = { mode = "column" }\n'
+    'Feature = { mode = "column" }\n'
+    'Unsorted = { mode = "column" }\n'
 )
 
 
@@ -1187,7 +1192,7 @@ def test_component_lane_capacities_flow(
     hook_command: HookCommand,
 ) -> None:
     # GIVEN five issues; In Progress holds one Bug seat, one
-    # Feature seat, and one slack seat
+    # Feature seat, and one column slack seat
     issues = [
         FakeIssue(number=str(number), body=f"Issue {number}", labels=())
         for number in range(1, 6)
@@ -1201,12 +1206,14 @@ def test_component_lane_capacities_flow(
             runner.invoke(cli, ["adopt", number, "Unsorted"], env=env, obj={})
         # Issue 1 takes Feature's dedicated seat.
         _claim_lane_finish(runner, env, "1", "Feature")
-        # Issue 2 is past Feature's slice and borrows slack.
+        # Issue 2 is past Feature's slice and borrows
+        # column slack.
         _claim_lane_finish(runner, env, "2", "Feature")
         # Issue 3 takes Bug's dedicated seat: the tall Feature
         # lane does not starve it.
         _claim_lane_finish(runner, env, "3", "Bug")
-        # Issue 4 finds Feature at its slice and slack borrowed.
+        # Issue 4 finds Feature at its slice and the
+        # column slack borrowed.
         _claim_lane_finish(runner, env, "4", "Feature")
         fourth_claim_file = _claim_continue(runner, env, "4")
         # Issue 5 finds Bug at its slice and slack borrowed.
@@ -1232,14 +1239,24 @@ def test_component_lane_capacities_flow(
         '"Unsorted" = 0\n'
         "\n"
         "[slack]\n"
-        '"In Progress" = 1'
+        '"In Progress" = 1\n'
+        "\n"
+        '[lane_slack."In Progress"."Bug"]\n'
+        'mode = "column"\n'
+        "\n"
+        '[lane_slack."In Progress"."Feature"]\n'
+        'mode = "column"\n'
+        "\n"
+        '[lane_slack."In Progress"."Unsorted"]\n'
+        'mode = "column"'
     )
     # Feature shows 2 over its slice of 1: one borrowed seat.
     assert count.exception is None
     assert count.output.strip() == (
         "count = 3\n"
         'lanes = {"Bug" = 1, "Feature" = 2, "Unsorted" = 0}\n'
-        "slack_borrowed = 1"
+        "slack_borrowed = 1\n"
+        "lane_slack_borrowed = 0"
     )
     labels_by_number = {issue["number"]: issue["labels"] for issue in stored["issues"]}
     assert labels_by_number["1"] == ["workpull:In Progress", "workpull-lane:Feature"]
@@ -1259,7 +1276,8 @@ def test_component_dedicated_seat_is_never_borrowed(
     isolated_filesystem: IsolatedFilesystem,
     hook_command: HookCommand,
 ) -> None:
-    # GIVEN a board whose slack is zero: no borrowing
+    # GIVEN a board whose column slack is zero and every
+    # lane in column mode: no borrowing
     issues = [
         FakeIssue(number=str(number), body=f"Issue {number}", labels=())
         for number in range(1, 4)
@@ -1285,7 +1303,8 @@ def test_component_dedicated_seat_is_never_borrowed(
     assert count.output.strip() == (
         "count = 2\n"
         'lanes = {"Bug" = 1, "Feature" = 1, "Unsorted" = 0}\n'
-        "slack_borrowed = 0"
+        "slack_borrowed = 0\n"
+        "lane_slack_borrowed = 0"
     )
     labels_by_number = {issue["number"]: issue["labels"] for issue in stored["issues"]}
     assert labels_by_number["2"] == ["workpull:Backlog", "workpull-lane:Feature"]

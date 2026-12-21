@@ -679,8 +679,9 @@ Done = inf
 
 def test_board_with_lane_capacities(run_board: RunBoard) -> None:
     # GIVEN a board declaring dedicated lane capacities
-    # and slack in place of lane limits: the state header
-    # counts against the hard cap (limit plus slack), and
+    # and column slack in place of lane limits: the state
+    # header counts against the hard cap (limit plus
+    # column slack plus lane-mode amounts), and
     # a lane row counts against the sum of its slices
     # (the expedite lane, which has no slice, against 1)
     describe_text = """states = ["Options", "Backlog", "In Progress", "Done"]
@@ -700,6 +701,18 @@ Feature = 1
 [slack]
 Backlog = 1
 "In Progress" = 0
+
+[lane_slack."Backlog"."Bug"]
+mode = "column"
+
+[lane_slack."Backlog"."Feature"]
+mode = "column"
+
+[lane_slack."In Progress"."Bug"]
+mode = "column"
+
+[lane_slack."In Progress"."Feature"]
+mode = "column"
 """
     counts_text = {
         "Options": 'count = 0\nlanes = {"Bug" = 0, "Feature" = 0, "Expedite" = 0}\n',
@@ -736,8 +749,8 @@ td.collapsed .substate { display: none; }
 <tr><th class="corner"></th><th class="state collapsible" data-state="Options"><button type="button" class="collapse-toggle" aria-expanded="true" aria-label="Collapse or expand the Options column">-</button>Options <span class="wip">0/inf</span></th><th class="state">Backlog <span class="wip">2/3</span></th><th class="state at-limit">In Progress <span class="wip">2/2</span></th><th class="state collapsible" data-state="Done"><button type="button" class="collapse-toggle" aria-expanded="true" aria-label="Collapse or expand the Done column">-</button>Done <span class="wip">0/inf</span></th></tr>
 </thead>
 <tbody>
-<tr><th class="lane at-limit">Bug <span class="wip">3/2</span></th><td class="collapsible" data-state="Options"></td><td></td><td></td><td class="collapsible" data-state="Done"></td></tr>
-<tr><th class="lane">Feature <span class="wip">1/2</span></th><td class="collapsible" data-state="Options"></td><td></td><td></td><td class="collapsible" data-state="Done"></td></tr>
+<tr><th class="lane at-limit">Bug <span class="wip">3/2</span><span class="lane-slack">slack: Backlog column; In Progress column</span></th><td class="collapsible" data-state="Options"></td><td></td><td></td><td class="collapsible" data-state="Done"></td></tr>
+<tr><th class="lane">Feature <span class="wip">1/2</span><span class="lane-slack">slack: Backlog column; In Progress column</span></th><td class="collapsible" data-state="Options"></td><td></td><td></td><td class="collapsible" data-state="Done"></td></tr>
 <tr><th class="lane at-limit">Expedite <span class="wip">1/1</span></th><td class="collapsible" data-state="Options"></td><td></td><td></td><td class="collapsible" data-state="Done"></td></tr>
 </tbody>
 </table>

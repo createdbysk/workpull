@@ -131,10 +131,14 @@ a `[lane_limits]` table with one limit per lane —
 or, in place of `[lane_limits]`, `[lane_capacities]`
 tables giving each lane a dedicated slice of every
 working state — the slices in a state summing to
-its limit — plus a `[slack]` table of excess
-capacity on top of each working state's limit that
-any lane past its slice can borrow from, and a
-`[lower_limits]` table naming columns to watch: a
+its limit — plus a `[slack]` table of column slack
+on top of each working state's limit, and a
+`[lane_slack]` table declaring each lane's slack
+mode in each working state — `none`, `column`
+(borrows the column slack), or `lane` with a
+non-zero amount (its own slack, only it can borrow;
+no double dips) — and a `[lower_limits]` table
+naming columns to watch: a
 lower limit is a replenishment signal, never a gate,
 shown by `count` and the board header when a column
 falls below it, and a `types` list naming the work
@@ -153,7 +157,8 @@ see `design/023-three-substate-model.md`,
 `design/038-work-item-types.md`,
 `design/040-single-backend-config.md`,
 `design/041-column-policies.md`, and
-`design/045-lane-policies.md`. A claim whose
+`design/045-lane-policies.md`, and
+`design/047-lane-slack-modes.md`. A claim whose
 token is lost is released, without the token, by
 `release`, through `RELEASE_HOOK`; see
 `design/039-lost-claim-token.md`.
@@ -210,9 +215,11 @@ board does not declare is absent from the model, never
 fabricated. Under lane capacities a lane's `limit` is its
 total dedicated capacity and `at_limit` means at or over
 that capacity — a borrowing signal, not a breach;
-borrowing inside the declared slack is named by the
-borrowed-slack figure, and a lane over its slice breaches
-only in a state over its hard cap. A state's `count`
+borrowing inside a declared slack pool is named by
+the borrowed figures, split by pool, and breaches
+name a lane past its slice with no slack, past its
+own slack, or column borrowing past the column
+slack. A state's `count`
 excludes expedite-lane tickets, while its sub-state
 counts and ticket list include them, so the sub-state
 counts can sum to more than `count`. See
