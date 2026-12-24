@@ -15,7 +15,12 @@ The CLI has seventeen commands: `describe`, `claim-ticket`,
 TOML. `pull` walks the whole board backwards, moving
 finished tickets into open slots; which tickets may
 enter a state is the backend's routing. Do not invent commands
-beyond these.
+beyond these. Adopt ranks the ticket at once, below
+every ticket already in line: core calls the
+prioritize hook with `WORKPULL_BOTTOM` after the
+adopt hook, so no ticket travels the board unranked
+(design 048). A board with no prioritize hook
+refuses adopt before any mutation.
 
 ## Install
 

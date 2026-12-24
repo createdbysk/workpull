@@ -71,6 +71,19 @@ routing. Do not assume them.
   hook wrote nothing. Fix the named hook; a claim
   token in its stderr is redacted, and the claim
   hook's stderr is withheld whole.
+- Adopt ranks the ticket at once. The product owner
+  adopts a ticket and it takes its place in line,
+  below every ticket already in line: core calls the
+  prioritize hook with `WORKPULL_BOTTOM` after the
+  adopt hook. A board with no prioritize hook
+  refuses adopt before any mutation, naming
+  `PRIORITIZE_HOOK`; wire the hook, then adopt.
+  `prioritize <ticket> WORKPULL_BOTTOM` ranks a
+  ticket below the line by hand, and
+  `WORKPULL_TOP` ranks it above the line. If you
+  need the contract, read
+  `../../design/048-adopt-ranks-at-once.md`, then
+  stop and return to this file.
 - Configure a backend once, in `workpull-hooks.toml`
   in the working directory: one `[hooks]` table
   mapping command names to hook commands. An env var

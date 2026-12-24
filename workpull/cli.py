@@ -1279,6 +1279,15 @@ def adopt(
     _validate_adopt_lane(lane, view)
     _validate_adopt_type(work_type, view)
     to_state = _adopt_target_state(ticket, lane, view, run_hook_fn)
+    # Adopt ranks the ticket at once (design 048): core
+    # calls the prioritize hook with WORKPULL_BOTTOM
+    # after the adopt hook, so no ticket travels the
+    # board unranked. Refuse before any mutation when
+    # the board sets no prioritize hook.
+    prioritize_hook = _hook_command("prioritize")
+    if not prioritize_hook:
+        click.echo("PRIORITIZE_HOOK is not set", err=True)
+        raise click.exceptions.Exit(2)
     hook_env = {
         "WORKPULL_TICKET": ticket,
         "WORKPULL_LANE": lane,
@@ -1295,6 +1304,15 @@ def adopt(
     ticket_id = result.stdout.strip()
     if not ticket_id:
         click.echo("adopt hook returned no ticket id", err=True)
+        raise click.exceptions.Exit(2)
+    rank_result = run_hook_fn(
+        prioritize_hook,
+        {"WORKPULL_TICKET": ticket, "WORKPULL_AFTER": "WORKPULL_BOTTOM"},
+    )
+    if rank_result.returncode != 0:
+        _raise_hook_failure("PRIORITIZE_HOOK", rank_result)
+    if not rank_result.stdout.strip():
+        click.echo("prioritize hook returned no ticket id", err=True)
         raise click.exceptions.Exit(2)
     click.echo(ticket_id)
     _post_mutation("adopt", ticket, None, run_hook_fn, clock)

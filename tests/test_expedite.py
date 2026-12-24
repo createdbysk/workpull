@@ -963,6 +963,7 @@ def expedite_adopt_env() -> dict[str, str]:
     env["COUNT_HOOK"] = "fake-count"
     env["GET_LANE_HOOK"] = "fake-get-lane"
     env["ADOPT_HOOK"] = "fake-adopt"
+    env["PRIORITIZE_HOOK"] = "fake-prioritize"
     return env
 
 
@@ -1003,6 +1004,13 @@ def run_expedite_adopt(runner: CliRunner) -> RunExpediteAdopt:
                 if hook_env.get("WORKPULL_TICKET") != ticket:
                     return HookResult(1, "", "")
                 return adopt_result
+            if hook == env.get("PRIORITIZE_HOOK"):
+                if hook_env != {
+                    "WORKPULL_TICKET": ticket,
+                    "WORKPULL_AFTER": "WORKPULL_BOTTOM",
+                }:
+                    return HookResult(1, "", "")
+                return HookResult(0, f"{ticket}\n", "")
             return HookResult(1, "", "")
 
         result = runner.invoke(
@@ -1044,6 +1052,7 @@ def test_adopt_expedite_into_full_working_state(
         "fake-get-state",
         "fake-count",
         "fake-adopt",
+        "fake-prioritize",
     )
     assert run.adopt_env == {
         "WORKPULL_TICKET": "ticket-1",
@@ -1137,6 +1146,7 @@ class ExpediteHooks(NamedTuple):
     list_done: str
     discard: str
     adopt: str
+    prioritize: str
 
 
 _EXPEDITE_BACKEND_SCRIPT = r"""import json
@@ -1340,6 +1350,15 @@ def main():
         )
         save_state(state)
         sys.stdout.write(ticket_id + "\n")
+    elif hook == "prioritize":
+        check_env({"WORKPULL_TICKET", "WORKPULL_AFTER"})
+        ticket = find_ticket(state, os.environ["WORKPULL_TICKET"])
+        if ticket is None or os.environ["WORKPULL_AFTER"] != "WORKPULL_BOTTOM":
+            sys.exit(1)
+        ticket["priority"] = priority_key(state["next_adopt_key"])
+        state["next_adopt_key"] += 1
+        save_state(state)
+        sys.stdout.write(ticket["ticket"] + "\n")
     else:
         sys.exit(1)
 
@@ -1390,6 +1409,7 @@ def write_expedite_backend(
         list_done=hook_command("expedite_backend.py list-done"),
         discard=hook_command("expedite_backend.py discard"),
         adopt=hook_command("expedite_backend.py adopt"),
+        prioritize=hook_command("expedite_backend.py prioritize"),
     )
 
 
@@ -1431,6 +1451,7 @@ def expedite_backend_env(hooks: ExpediteHooks) -> dict[str, str]:
     env["LIST_DONE_HOOK"] = hooks.list_done
     env["DISCARD_HOOK"] = hooks.discard
     env["ADOPT_HOOK"] = hooks.adopt
+    env["PRIORITIZE_HOOK"] = hooks.prioritize
     return env
 
 
@@ -1533,7 +1554,7 @@ def test_component_expedite_flow(
             ExpediteTicket(
                 ticket_id="1",
                 state="In Progress",
-                priority="a0",
+                priority="a1",
                 token=None,
                 finished=False,
                 lane="Bug",
@@ -1541,7 +1562,7 @@ def test_component_expedite_flow(
             ExpediteTicket(
                 ticket_id="2",
                 state="In Progress",
-                priority="a1",
+                priority="a3",
                 token=None,
                 finished=False,
                 lane="Standard",
@@ -1549,7 +1570,7 @@ def test_component_expedite_flow(
             ExpediteTicket(
                 ticket_id="3",
                 state="Done",
-                priority="a2",
+                priority="a5",
                 token=None,
                 finished=False,
                 lane="Expedite",
@@ -1557,7 +1578,7 @@ def test_component_expedite_flow(
             ExpediteTicket(
                 ticket_id="4",
                 state="In Progress",
-                priority="a3",
+                priority="a7",
                 token=None,
                 finished=False,
                 lane="Expedite",

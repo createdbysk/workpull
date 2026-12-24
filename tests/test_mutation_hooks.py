@@ -101,6 +101,7 @@ MUTATING_CASES = [
         results={
             "describe-hook": _ok(TRIVIAL_VIEW),
             "adopt-hook": _ok("ticket-1\n"),
+            "prioritize-hook": _ok("ticket-1\n"),
         },
         mutation_hook="adopt-hook",
         ticket="ticket-1",

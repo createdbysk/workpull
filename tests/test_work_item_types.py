@@ -129,6 +129,7 @@ def test_adopt_with_declared_type_passes_type_to_hook(runner: CliRunner) -> None
         {
             "DESCRIBE_HOOK": HookResult(0, DESCRIBE, ""),
             "ADOPT_HOOK": HookResult(0, "ticket-1\n", ""),
+            "PRIORITIZE_HOOK": HookResult(0, "ticket-1\n", ""),
         },
         captured,
     )
@@ -204,6 +205,7 @@ def test_adopt_untyped_board_sends_no_type_env(runner: CliRunner) -> None:
         {
             "DESCRIBE_HOOK": HookResult(0, UNTYPED_DESCRIBE, ""),
             "ADOPT_HOOK": HookResult(0, "ticket-1\n", ""),
+            "PRIORITIZE_HOOK": HookResult(0, "ticket-1\n", ""),
         },
         captured,
     )

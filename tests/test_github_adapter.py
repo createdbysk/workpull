@@ -4604,6 +4604,22 @@ def test_get_times_record_without_history_answers_empty() -> None:
     )
 
 
+def test_prioritize_bottom_ranks_below_the_line() -> None:
+    # GIVEN three adopted tickets, the first moved to
+    # the top so its key no longer sits last
+    store = make_store(["1", "2", "3"])
+    for number in ["1", "2", "3"]:
+        backend.adopt_ticket(store, number, None, "WORKPULL_NO_LANE", None, AT_ADOPT)
+    backend.prioritize_ticket(store, "1", "WORKPULL_TOP")
+    # WHEN
+    backend.prioritize_ticket(store, "1", "WORKPULL_BOTTOM")
+    # THEN it ranks below every other ticket
+    keys = {number: record_of(store, number).key for number in ["1", "2", "3"]}
+    assert keys["1"] > keys["2"]
+    assert keys["1"] > keys["3"]
+    assert len(set(keys.values())) == 3
+
+
 def test_prioritize_preserves_history() -> None:
     # GIVEN
     store = make_store(["1", "2"])

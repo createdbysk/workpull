@@ -43,6 +43,15 @@ with open(os.environ["FLOW_LOG"], "a", encoding="utf-8") as log:
 sys.stdout.write(os.environ["WORKPULL_TICKET"] + "\\n")
 """
 
+PRIORITIZE_SCRIPT = """import json
+import os
+import sys
+
+with open(os.environ["FLOW_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps({"hook": "prioritize"}) + "\\n")
+sys.stdout.write(os.environ["WORKPULL_TICKET"] + "\\n")
+"""
+
 MUTATION_SCRIPT = """import json
 import os
 import sys
@@ -90,6 +99,7 @@ def test_mutation_hooks_fire_around_real_backend_hook(
         env = _clean_env(log)
         env["DESCRIBE_HOOK"] = _write_script("describe_hook.py", DESCRIBE_SCRIPT)
         env["ADOPT_HOOK"] = _write_script("adopt_hook.py", ADOPT_SCRIPT)
+        env["PRIORITIZE_HOOK"] = _write_script("prioritize_hook.py", PRIORITIZE_SCRIPT)
         mutation = _write_script("mutation_hook.py", MUTATION_SCRIPT)
         env["PRE_MUTATION_HOOK"] = f"{mutation} pre"
         env["POST_MUTATION_HOOK"] = f"{mutation} post"
@@ -100,8 +110,13 @@ def test_mutation_hooks_fire_around_real_backend_hook(
         assert result.exit_code == 0
         assert result.stdout == "ticket-1\n"
         records = _records(log)
-        assert [record["hook"] for record in records] == ["pre", "adopt", "post"]
-        for record in (records[0], records[2]):
+        assert [record["hook"] for record in records] == [
+            "pre",
+            "adopt",
+            "prioritize",
+            "post",
+        ]
+        for record in (records[0], records[3]):
             presented = record["env"]
             assert presented["WORKPULL_COMMAND"] == "adopt"
             assert presented["WORKPULL_TICKET"] == "ticket-1"
@@ -120,11 +135,13 @@ def test_hooks_config_points_at_real_scripts_through_a_full_flow(
         log = Path("flow.log").resolve()
         describe = _write_script("describe_hook.py", DESCRIBE_SCRIPT)
         adopt = _write_script("adopt_hook.py", ADOPT_SCRIPT)
+        prioritize = _write_script("prioritize_hook.py", PRIORITIZE_SCRIPT)
         mutation = _write_script("mutation_hook.py", MUTATION_SCRIPT)
         Path("workpull-hooks.toml").write_text(
             "[hooks]\n"
             f"describe = {json.dumps(describe)}\n"
             f"adopt = {json.dumps(adopt)}\n"
+            f"prioritize = {json.dumps(prioritize)}\n"
             f"pre-mutation = {json.dumps(mutation + ' pre')}\n"
             f"post-mutation = {json.dumps(mutation + ' post')}\n",
             encoding="utf-8",
@@ -140,8 +157,13 @@ def test_hooks_config_points_at_real_scripts_through_a_full_flow(
         assert result.exit_code == 0
         assert result.stdout == "ticket-1\n"
         records = _records(log)
-        assert [record["hook"] for record in records] == ["pre", "adopt", "post"]
-        for record in (records[0], records[2]):
+        assert [record["hook"] for record in records] == [
+            "pre",
+            "adopt",
+            "prioritize",
+            "post",
+        ]
+        for record in (records[0], records[3]):
             presented = record["env"]
             assert TIMESTAMP.match(presented.pop("WORKPULL_TIMESTAMP"))
             assert presented == {

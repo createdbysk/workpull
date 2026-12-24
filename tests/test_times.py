@@ -440,13 +440,24 @@ def _stamp_env(hooks: dict[str, str]) -> dict[str, str]:
             "adopt_is_stamped",
             ["adopt", "ticket-1", "WORKPULL_NO_LANE"],
             "",
-            _stamp_env({"DESCRIBE_HOOK": "fake-describe", "ADOPT_HOOK": "fake-adopt"}),
+            _stamp_env(
+                {
+                    "DESCRIBE_HOOK": "fake-describe",
+                    "ADOPT_HOOK": "fake-adopt",
+                    "PRIORITIZE_HOOK": "fake-prioritize",
+                }
+            ),
             {
                 "fake-describe": HookResult(0, DESCRIBE_VIEW, ""),
                 "fake-adopt": HookResult(0, "ticket-1\n", ""),
+                "fake-prioritize": HookResult(0, "ticket-1\n", ""),
             },
             {
                 "fake-describe": {},
+                "fake-prioritize": {
+                    "WORKPULL_TICKET": "ticket-1",
+                    "WORKPULL_AFTER": "WORKPULL_BOTTOM",
+                },
                 "fake-adopt": {
                     "WORKPULL_TICKET": "ticket-1",
                     "WORKPULL_LANE": "WORKPULL_NO_LANE",

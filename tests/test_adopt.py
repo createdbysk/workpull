@@ -98,6 +98,13 @@ def run_adopt(runner: CliRunner) -> RunAdopt:
                 if hook_env != {}:
                     return HookResult(1, "", "")
                 return HookResult(0, DESCRIBE_VIEW, "")
+            if hook == env.get("PRIORITIZE_HOOK"):
+                if hook_env != {
+                    "WORKPULL_TICKET": ticket,
+                    "WORKPULL_AFTER": "WORKPULL_BOTTOM",
+                }:
+                    return HookResult(1, "", "")
+                return HookResult(0, f"{ticket}\n", "")
             if hook != env.get("ADOPT_HOOK"):
                 return HookResult(1, "", "")
             if hook_env != {"WORKPULL_TICKET": ticket, "WORKPULL_LANE": lane}:
@@ -122,6 +129,7 @@ def test_adopt_happy_path(run_adopt: RunAdopt, ticket_id: str) -> None:
     env = dict(os.environ)
     env["DESCRIBE_HOOK"] = "describe-hook"
     env["ADOPT_HOOK"] = "fake-hook"
+    env["PRIORITIZE_HOOK"] = "prioritize-hook"
     result = run_adopt("ticket-1", NO_LANE, env, HookResult(0, f"{ticket_id}\n", ""))
     # THEN
     assert result.exception is None
@@ -140,9 +148,17 @@ def test_adopt_real_hook(
     with isolated_filesystem():
         hook = write_mock_hook("ticket-1", hook_command)
         describe_hook = write_mock_describe_hook(hook_command)
+        prioritize = Path("mock_prioritize.py")
+        prioritize.write_text(
+            "import os, sys\n"
+            "if os.environ.get('WORKPULL_AFTER') != 'WORKPULL_BOTTOM':\n"
+            "    sys.exit(1)\n"
+            "sys.stdout.write('ticket-1\\n')\n"
+        )
         env = dict(os.environ)
         env["DESCRIBE_HOOK"] = describe_hook
         env["ADOPT_HOOK"] = hook
+        env["PRIORITIZE_HOOK"] = hook_command("mock_prioritize.py")
         result = runner.invoke(cli, ["adopt", "ticket-1", NO_LANE], env=env, obj={})
     # THEN
     assert result.exception is None
@@ -169,6 +185,7 @@ def test_adopt_failing_hook(run_adopt: RunAdopt) -> None:
     env = dict(os.environ)
     env["DESCRIBE_HOOK"] = "describe-hook"
     env["ADOPT_HOOK"] = "fake-hook"
+    env["PRIORITIZE_HOOK"] = "prioritize-hook"
     result = run_adopt("ticket-1", NO_LANE, env, HookResult(3, "", ""))
     # THEN
     actual: TicketOutcome = adopt_outcome(result)
@@ -182,6 +199,7 @@ def test_adopt_empty_ticket_id(run_adopt: RunAdopt) -> None:
     env = dict(os.environ)
     env["DESCRIBE_HOOK"] = "describe-hook"
     env["ADOPT_HOOK"] = "fake-hook"
+    env["PRIORITIZE_HOOK"] = "prioritize-hook"
     result = run_adopt("ticket-1", NO_LANE, env, HookResult(0, "", ""))
     # THEN
     actual: TicketOutcome = adopt_outcome(result)
@@ -220,6 +238,7 @@ def run_adopt_in_progress(runner: CliRunner) -> RunAdoptInProgress:
             env.get("DESCRIBE_HOOK"): describe_result,
             env.get("COUNT_HOOK"): count_result,
             env.get("ADOPT_HOOK"): adopt_result,
+            env.get("PRIORITIZE_HOOK"): HookResult(0, f"{ticket}\n", ""),
         }
         calls: list[HookCall] = []
 
@@ -251,6 +270,7 @@ def in_progress_env() -> dict[str, str]:
     env["DESCRIBE_HOOK"] = "describe-hook"
     env["COUNT_HOOK"] = "count-hook"
     env["ADOPT_HOOK"] = "adopt-hook"
+    env["PRIORITIZE_HOOK"] = "prioritize-hook"
     return env
 
 
@@ -268,6 +288,13 @@ def test_adopt_in_progress_with_capacity_enters_matching_state(
                 "WORKPULL_TICKET": "ticket-1",
                 "WORKPULL_LANE": NO_LANE,
                 "WORKPULL_TO_STATE": "In Progress",
+            },
+        ),
+        HookCall(
+            hook="prioritize-hook",
+            hook_env={
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_AFTER": "WORKPULL_BOTTOM",
             },
         ),
     )
@@ -325,6 +352,10 @@ _ADOPT_DONE_CALL = HookCall(
         "WORKPULL_TO_STATE": "Done",
     },
 )
+_PRIORITIZE_CALL = HookCall(
+    hook="prioritize-hook",
+    hook_env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_AFTER": "WORKPULL_BOTTOM"},
+)
 _ADOPT_FIRST_STATE_CALL = HookCall(
     hook="adopt-hook",
     hook_env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_LANE": NO_LANE},
@@ -367,6 +398,7 @@ _ADOPT_FIRST_STATE_CALL = HookCall(
                 _GET_STATE_CALL,
                 _COUNT_CALL,
                 _ADOPT_IN_PROGRESS_CALL,
+                _PRIORITIZE_CALL,
             ),
         ),
         AdoptPreCheckCase(
@@ -382,6 +414,7 @@ _ADOPT_FIRST_STATE_CALL = HookCall(
                 _GET_STATE_CALL,
                 _COUNT_DONE_CALL,
                 _ADOPT_DONE_CALL,
+                _PRIORITIZE_CALL,
             ),
         ),
         AdoptPreCheckCase(
@@ -416,6 +449,7 @@ _ADOPT_FIRST_STATE_CALL = HookCall(
                 _DESCRIBE_CALL,
                 _GET_STATE_CALL,
                 _ADOPT_FIRST_STATE_CALL,
+                _PRIORITIZE_CALL,
             ),
         ),
         AdoptPreCheckCase(
@@ -430,6 +464,7 @@ _ADOPT_FIRST_STATE_CALL = HookCall(
                 _DESCRIBE_CALL,
                 _GET_STATE_CALL,
                 _ADOPT_FIRST_STATE_CALL,
+                _PRIORITIZE_CALL,
             ),
         ),
         AdoptPreCheckCase(
@@ -667,6 +702,7 @@ def _adopt_lane_validation_case_id(case: AdoptLaneValidationCase) -> str:
                     hook="adopt-hook",
                     hook_env={"WORKPULL_TICKET": "ticket-1", "WORKPULL_LANE": "Bug"},
                 ),
+                _PRIORITIZE_CALL,
             ),
         ),
         AdoptLaneValidationCase(
@@ -686,6 +722,7 @@ def _adopt_lane_validation_case_id(case: AdoptLaneValidationCase) -> str:
                         "WORKPULL_LANE": "Feature",
                     },
                 ),
+                _PRIORITIZE_CALL,
             ),
         ),
     ],

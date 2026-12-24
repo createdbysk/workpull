@@ -221,7 +221,9 @@ sees them. The get-type hook is called only when
   digit strings compared as fractions, never floats.
   A prioritize move computes the midpoint after the
   anchor ticket, `WORKPULL_TOP` computes a key before
-  the first key, adopt assigns a key after the maximum
+  the first key, `WORKPULL_BOTTOM` computes a key
+  after the last key and distinct from every closed
+  ticket key, adopt assigns a key after the maximum
   key among the tickets currently adopted, and keys
   are rebalanced back to short keys when they grow too
   long.

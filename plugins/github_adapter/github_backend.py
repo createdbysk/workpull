@@ -60,6 +60,7 @@ TYPE_LABEL_PREFIX = "workpull-type:"
 RECORD_START = "<!-- workpull:record:start -->"
 RECORD_END = "<!-- workpull:record:end -->"
 TOP_SENTINEL = "WORKPULL_TOP"
+BOTTOM_SENTINEL = "WORKPULL_BOTTOM"
 NO_LANE_SENTINEL = "WORKPULL_NO_LANE"
 MAX_KEY_LENGTH = 24
 _FEATURE_NAME = re.compile(r"^[A-Za-z0-9 _-]+$")
@@ -1479,6 +1480,11 @@ def prioritize_ticket(store: GithubStore, ticket: str, after: str) -> str:
     if after == TOP_SENTINEL:
         position = 0
         new_key = _key_between_free(None, others[0][1].key if others else None, taken)
+    elif after == BOTTOM_SENTINEL:
+        # Below every ticket in line, distinct from
+        # closed tickets too (design 048).
+        position = len(others)
+        new_key = _key_between_free(others[-1][1].key if others else None, None, taken)
     else:
         if after == ticket:
             raise AdapterFailure("a ticket cannot move after itself")

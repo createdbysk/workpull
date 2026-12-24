@@ -12,6 +12,21 @@ they pull.
 
 ## Unreleased
 
+### Breaking / Action required
+
+- Adopt ranks the ticket at once (design 048, #68,
+  adopt ranks the ticket at once). The product owner
+  adopts a ticket and it takes its place in line,
+  below every ticket already in line; no ticket
+  travels the board unranked. Core calls the
+  prioritize hook with `WORKPULL_BOTTOM` after the
+  adopt hook, and `prioritize <ticket>
+  WORKPULL_BOTTOM` ranks a ticket below the line by
+  hand. Action: a board with no prioritize hook
+  must wire one before it pulls this version;
+  adopt refuses before any mutation until it does.
+  Boards with a prioritize hook need no action.
+
 ## [0.3.0]
 
 ### Breaking / Action required

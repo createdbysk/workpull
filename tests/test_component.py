@@ -288,6 +288,13 @@ def main():
         )
         if after == "WORKPULL_TOP":
             ordered.insert(0, ticket)
+        elif after == "WORKPULL_BOTTOM":
+            if ordered and ticket["priority"] <= ordered[-1]["priority"]:
+                ticket["priority"] = priority_key(state["next_adopt_key"])
+                state["next_adopt_key"] += 1
+            save_state(state)
+            sys.stdout.write(ticket["ticket"] + "\n")
+            return
         else:
             anchor = find_ticket(state, after)
             if anchor is None or anchor is ticket:
@@ -2832,6 +2839,7 @@ def test_component_adopt_assigns_first_state_and_lowest_priority(
             env={
                 **os.environ,
                 "ADOPT_HOOK": hooks.adopt,
+                "PRIORITIZE_HOOK": hooks.prioritize,
                 "DESCRIBE_HOOK": hooks.describe,
             },
         )
@@ -2960,6 +2968,7 @@ def test_component_adopt_rejects_ticket_already_in_system(
             env={
                 **os.environ,
                 "ADOPT_HOOK": hooks.adopt,
+                "PRIORITIZE_HOOK": hooks.prioritize,
                 "DESCRIBE_HOOK": hooks.describe,
             },
         )
@@ -3250,6 +3259,7 @@ def test_component_adopt_with_many_tickets_claims_adopted_ticket_last(
             env={
                 **os.environ,
                 "ADOPT_HOOK": hooks.adopt,
+                "PRIORITIZE_HOOK": hooks.prioritize,
                 "DESCRIBE_HOOK": hooks.describe,
             },
         )
@@ -3317,6 +3327,7 @@ def test_component_adopt_two_tickets_keys_increase_in_adoption_order(
             env={
                 **os.environ,
                 "ADOPT_HOOK": hooks.adopt,
+                "PRIORITIZE_HOOK": hooks.prioritize,
                 "DESCRIBE_HOOK": hooks.describe,
             },
         )
@@ -3326,6 +3337,7 @@ def test_component_adopt_two_tickets_keys_increase_in_adoption_order(
             env={
                 **os.environ,
                 "ADOPT_HOOK": hooks.adopt,
+                "PRIORITIZE_HOOK": hooks.prioritize,
                 "DESCRIBE_HOOK": hooks.describe,
             },
         )
@@ -3467,6 +3479,7 @@ def test_component_adopt_after_discard_of_highest_key_comes_after_every_issued_k
             env={
                 **os.environ,
                 "ADOPT_HOOK": hooks.adopt,
+                "PRIORITIZE_HOOK": hooks.prioritize,
                 "DESCRIBE_HOOK": hooks.describe,
             },
         )

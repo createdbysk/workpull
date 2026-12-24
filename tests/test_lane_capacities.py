@@ -1232,6 +1232,7 @@ def slice_adopt_env() -> dict[str, str]:
     env["COUNT_HOOK"] = "fake-count"
     env["GET_LANE_HOOK"] = "fake-get-lane"
     env["ADOPT_HOOK"] = "fake-adopt"
+    env["PRIORITIZE_HOOK"] = "fake-prioritize"
     return env
 
 
@@ -1272,6 +1273,13 @@ def run_slice_adopt(runner: CliRunner) -> RunSliceAdopt:
                 if hook_env.get("WORKPULL_TICKET") != ticket:
                     return HookResult(1, "", "")
                 return adopt_result
+            if hook == env.get("PRIORITIZE_HOOK"):
+                if hook_env != {
+                    "WORKPULL_TICKET": ticket,
+                    "WORKPULL_AFTER": "WORKPULL_BOTTOM",
+                }:
+                    return HookResult(1, "", "")
+                return HookResult(0, f"{ticket}\n", "")
             return HookResult(1, "", "")
 
         result = runner.invoke(
@@ -1334,6 +1342,7 @@ def test_adopt_in_progress_with_slice_room(
         "fake-get-state",
         "fake-count",
         "fake-adopt",
+        "fake-prioritize",
     )
     assert run.adopt_env == {
         "WORKPULL_TICKET": "ticket-1",

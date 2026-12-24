@@ -1890,6 +1890,7 @@ def lane_adopt_env() -> dict[str, str]:
     env["COUNT_HOOK"] = "fake-count"
     env["GET_LANE_HOOK"] = "fake-get-lane"
     env["ADOPT_HOOK"] = "fake-adopt"
+    env["PRIORITIZE_HOOK"] = "fake-prioritize"
     return env
 
 
@@ -1930,6 +1931,13 @@ def run_lane_adopt(runner: CliRunner) -> RunLaneAdopt:
                 if hook_env.get("WORKPULL_TICKET") != ticket:
                     return HookResult(1, "", "")
                 return adopt_result
+            if hook == env.get("PRIORITIZE_HOOK"):
+                if hook_env != {
+                    "WORKPULL_TICKET": ticket,
+                    "WORKPULL_AFTER": "WORKPULL_BOTTOM",
+                }:
+                    return HookResult(1, "", "")
+                return HookResult(0, f"{ticket}\n", "")
             return HookResult(1, "", "")
 
         result = runner.invoke(
@@ -1967,6 +1975,7 @@ def test_adopt_in_progress_with_lane_room(run_lane_adopt: RunLaneAdopt) -> None:
         "fake-get-state",
         "fake-count",
         "fake-adopt",
+        "fake-prioritize",
     )
     assert run.adopt_env == {
         "WORKPULL_TICKET": "ticket-1",
@@ -2070,6 +2079,7 @@ def test_adopt_into_terminal_state_with_default_lane(
         "fake-get-state",
         "fake-count",
         "fake-adopt",
+        "fake-prioritize",
     )
     assert run.adopt_env == {
         "WORKPULL_TICKET": "ticket-1",
@@ -2095,7 +2105,12 @@ def test_adopt_first_state_stays_ungated_with_lanes(
     assert run.result.exception is None
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-1\n"
-    assert run.called_hooks == ("fake-describe", "fake-get-state", "fake-adopt")
+    assert run.called_hooks == (
+        "fake-describe",
+        "fake-get-state",
+        "fake-adopt",
+        "fake-prioritize",
+    )
     assert run.adopt_env == {"WORKPULL_TICKET": "ticket-1", "WORKPULL_LANE": "Bug"}
 
 
@@ -2139,7 +2154,12 @@ def test_adopt_first_state_in_default_lane_stays_ungated(
     assert run.result.exception is None
     assert run.result.exit_code == 0
     assert run.result.output == "ticket-1\n"
-    assert run.called_hooks == ("fake-describe", "fake-get-state", "fake-adopt")
+    assert run.called_hooks == (
+        "fake-describe",
+        "fake-get-state",
+        "fake-adopt",
+        "fake-prioritize",
+    )
     assert run.adopt_env == {
         "WORKPULL_TICKET": "ticket-1",
         "WORKPULL_LANE": "Feature",
@@ -2502,6 +2522,13 @@ def _run_multi_adopt(
         if hook == "fake-adopt":
             captured_env.update(hook_env)
             if hook_env.get("WORKPULL_TICKET") != "ticket-1":
+                return HookResult(1, "", "")
+            return HookResult(0, "ticket-1\n", "")
+        if hook == "fake-prioritize":
+            if hook_env != {
+                "WORKPULL_TICKET": "ticket-1",
+                "WORKPULL_AFTER": "WORKPULL_BOTTOM",
+            }:
                 return HookResult(1, "", "")
             return HookResult(0, "ticket-1\n", "")
         return HookResult(1, "", "")
