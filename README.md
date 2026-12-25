@@ -116,7 +116,8 @@ command names to hook commands — `describe`, `adopt`,
 `list-state`,
 `system-move`, `set-lane`, `finish`, `continue`,
 `stop`, `get-lane`, `get-type`, `release`,
-`pre-mutation`, and `post-mutation`.
+`pre-mutation`, `post-mutation`, and
+`depends-on-behind`.
 `WORKPULL_HOOKS_CONFIG` names a different path. An
 env var, for example `DESCRIBE_HOOK`, still wins over
 the file for its command, so existing setups keep
@@ -204,6 +205,23 @@ reported on stderr and the command still succeeds —
 the change already landed. Wire the post hook to a
 re-render and the board view stays current; see
 `design/044-mutation-hooks.md`.
+One optional hook answers a question at pull time:
+what does this ticket depend on that is behind it?
+Wire `DEPENDS_ON_BEHIND_HOOK`, or
+`depends-on-behind` in the config file. Core asks
+once per ticket it would pull, with
+`WORKPULL_TICKET` and `WORKPULL_TO_STATE`. The
+backend answers `behind = [...]` in TOML. An empty
+list moves the ticket. A name refuses that ticket,
+names each blocker on stderr, and pull continues
+with other tickets; finish auto-pull asks the same
+question and surfaces the same refusal. Workpull
+holds no depends-on data and judges no position:
+the backend holds what a ticket depends on, where
+each ticket stands, and the answer. Not behind
+includes same place and off the board; the backend
+judges. A board with no such hook pulls exactly as
+before; see `design/049-depends-on-behind.md`.
 
 ## The board
 

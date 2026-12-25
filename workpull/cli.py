@@ -249,6 +249,7 @@ HOOK_COMMANDS: dict[str, str] = {
     "release": "RELEASE_HOOK",
     "pre-mutation": "PRE_MUTATION_HOOK",
     "post-mutation": "POST_MUTATION_HOOK",
+    "depends-on-behind": "DEPENDS_ON_BEHIND_HOOK",
 }
 
 HOOKS_CONFIG_FILENAME = "workpull-hooks.toml"
@@ -2438,8 +2439,81 @@ def _fetch_pull_candidates(state: str, run_hook_fn: RunHook) -> list[str]:
     return done["tickets"]
 
 
+def validate_depends_on_behind(answer: dict[str, Any]) -> str | None:
+    """Validate a depends-on-behind answer (design 049).
+
+    Contract, for hook authors: exactly behind, a list
+    of non-empty strings. Each name is what the ticket
+    depends on that is behind it, as the backend judges
+    position. An empty list says nothing stands behind
+    it and the ticket moves.
+    """
+    if (
+        set(answer) != {"behind"}
+        or not isinstance(answer["behind"], list)
+        or any(not isinstance(name, str) or not name for name in answer["behind"])
+    ):
+        return "invalid depends-on-behind output: expected behind" + (
+            _unknown_keys_suffix(set(answer), {"behind"})
+        )
+    return None
+
+
+def _depends_on_behind(
+    ticket: str, to_state: str, run_hook_fn: RunHook, refused: set[str]
+) -> bool:
+    # One question per ticket core would pull (design
+    # 049): what does it depend on that is behind it?
+    # Workpull establishes nothing and judges no
+    # position; the backend holds what a ticket depends
+    # on and answers names or nothing. An absent hook
+    # asks nothing and pull runs as before. A name
+    # refuses that ticket, names each blocker once per
+    # walk, and pull continues with other tickets.
+    if ticket in refused:
+        return True
+    hook = _hook_command("depends-on-behind")
+    if not hook:
+        return False
+    result = run_hook_fn(
+        hook, {"WORKPULL_TICKET": ticket, "WORKPULL_TO_STATE": to_state}
+    )
+    if result.returncode != 0:
+        _raise_hook_failure("DEPENDS_ON_BEHIND_HOOK", result)
+    try:
+        answer = tomllib.loads(result.stdout)
+    except tomllib.TOMLDecodeError as exc:
+        click.echo(f"depends-on-behind hook output is not valid TOML: {exc}", err=True)
+        raise click.exceptions.Exit(2)
+    error = validate_depends_on_behind(answer)
+    if error:
+        click.echo(error, err=True)
+        raise click.exceptions.Exit(2)
+    behind: list[str] = answer["behind"]
+    if not behind:
+        return False
+    refused.add(ticket)
+    if len(behind) == 1:
+        click.echo(
+            f"pull refused for {ticket}: {ticket} depends on "
+            f"{behind[0]}, and {behind[0]} is behind {ticket}",
+            err=True,
+        )
+    else:
+        click.echo(
+            f"pull refused for {ticket}: {ticket} depends on "
+            f"{', '.join(behind)}, and each is behind {ticket}",
+            err=True,
+        )
+    return True
+
+
 def _pull_one_candidate_into(
-    state: str, view: dict[str, Any], run_hook_fn: RunHook, clock: Clock
+    state: str,
+    view: dict[str, Any],
+    run_hook_fn: RunHook,
+    clock: Clock,
+    refused: set[str],
 ) -> str | None:
     # No list hook means no pull is attempted, so the
     # walk moves nothing and finish keeps only its
@@ -2456,8 +2530,12 @@ def _pull_one_candidate_into(
     working_states = _working_states(view)
     if "swimlanes" not in view or state not in working_states:
         if expedite_lane is None or counts.count < _state_cap(state, view):
-            _system_move(candidates[0], state, run_hook_fn, clock)
-            return candidates[0]
+            for candidate in candidates:
+                if _depends_on_behind(candidate, state, run_hook_fn, refused):
+                    continue
+                _system_move(candidate, state, run_hook_fn, clock)
+                return candidate
+            return None
         # The state is at its limit and an expedite lane
         # is declared: only an expedite candidate may
         # still move, so the lane is fetched to test
@@ -2465,6 +2543,8 @@ def _pull_one_candidate_into(
         # first candidate moves and no lane is fetched.
         for candidate in candidates:
             if _fetch_lane(candidate, view, run_hook_fn) == expedite_lane:
+                if _depends_on_behind(candidate, state, run_hook_fn, refused):
+                    continue
                 _system_move(candidate, state, run_hook_fn, clock)
                 return candidate
         return None
@@ -2502,6 +2582,8 @@ def _pull_one_candidate_into(
                 totals = _lane_totals(view, {state: counts}, run_hook_fn)
             if not totals[lane] < view["lane_limits"][lane]:
                 continue
+        if _depends_on_behind(candidate, state, run_hook_fn, refused):
+            continue
         _system_move(candidate, state, run_hook_fn, clock)
         return candidate
     return None
@@ -2517,9 +2599,10 @@ def _pull_walk(
     # it in wait, so no ticket moves twice in a walk
     # and the done tickets at the walk's start bound
     # the moves, whatever the backend's routing.
+    refused: set[str] = set()
     for state in reversed(view["states"]):
         while True:
-            moved = _pull_one_candidate_into(state, view, run_hook_fn, clock)
+            moved = _pull_one_candidate_into(state, view, run_hook_fn, clock, refused)
             if moved is None:
                 break
             if echo_moves:

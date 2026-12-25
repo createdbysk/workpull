@@ -96,6 +96,14 @@ command name above — so an existing env-var setup
 keeps working; see
 `../../design/040-single-backend-config.md`.
 
+No script here answers `depends-on-behind`
+(design 049). This adapter holds no depends-on
+data, so it claims no check it never made. A board
+that holds depends-on data wires its own
+`DEPENDS_ON_BEHIND_HOOK`; core asks it what a
+ticket depends on that is behind it, and a name in
+the answer refuses that ticket at pull.
+
 The lane hooks are called only when `workpull.toml`
 declares `swimlanes`; a lane-free configuration never
 sees them. The get-type hook is called only when

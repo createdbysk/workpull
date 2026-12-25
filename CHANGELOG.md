@@ -27,6 +27,24 @@ they pull.
   adopt refuses before any mutation until it does.
   Boards with a prioritize hook need no action.
 
+### Added
+
+- Pull asks what a ticket depends on that is behind
+  it (design 049, #69, pull asks what B depends on
+  that is behind B). A board can wire
+  `DEPENDS_ON_BEHIND_HOOK`, or `depends-on-behind`
+  in the hooks config. Core asks the backend once
+  per ticket it would pull, with `WORKPULL_TICKET`
+  and `WORKPULL_TO_STATE`. The backend answers
+  `behind = [...]` in TOML: each name is what the
+  ticket depends on that is behind it. An empty
+  list moves the ticket. A name refuses that
+  ticket, names each blocker on stderr, and pull
+  continues with other tickets. Workpull holds no
+  depends-on data and judges no position; the
+  backend holds both. Action: none. A board with
+  no such hook pulls exactly as before.
+
 ## [0.3.0]
 
 ### Breaking / Action required

@@ -84,6 +84,21 @@ routing. Do not assume them.
   need the contract, read
   `../../design/048-adopt-ranks-at-once.md`, then
   stop and return to this file.
+- Pull can ask what a ticket depends on that is
+  behind it. A board that wires
+  `DEPENDS_ON_BEHIND_HOOK`, or `depends-on-behind`
+  in the hooks config, answers `behind = [...]`
+  per ticket core would pull. An empty list moves
+  the ticket. A name refuses that ticket and names
+  each blocker on stderr; pull continues with
+  other tickets, and finish auto-pull does the
+  same. Workpull holds no depends-on data and
+  judges no position; the backend holds both. A
+  refusal names a real order problem: fix the
+  order or what the ticket depends on, do not work
+  around the refusal. If you need the contract,
+  read `../../design/049-depends-on-behind.md`,
+  then stop and return to this file.
 - Configure a backend once, in `workpull-hooks.toml`
   in the working directory: one `[hooks]` table
   mapping command names to hook commands. An env var
