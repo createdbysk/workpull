@@ -2,10 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>pulled-work-metrics — lead time histogram</title>
 <style>
 body { font-family: system-ui, sans-serif; margin: 2rem; }
 label { margin-right: 1rem; }
+.controls { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; }
+svg { width: 100%; height: auto; }
 #legend span { margin-right: 1rem; }
 #legend i { display: inline-block; width: 12px; height: 12px; margin-right: 4px; }
 #error { color: #b00020; }
@@ -13,7 +16,7 @@ label { margin-right: 1rem; }
 </head>
 <body>
 <h1>Lead time histogram</h1>
-<p>
+<p class="controls">
 <label>Lane <select id="lane"><option value="">Entire system</option></select></label>
 <label>From <input type="date" id="from"></label>
 <label>To <input type="date" id="to"></label>
@@ -21,7 +24,7 @@ label { margin-right: 1rem; }
 </p>
 <p id="error"></p>
 <div id="legend"></div>
-<svg id="chart" width="960" height="420" role="img" aria-label="Lead time histogram"></svg>
+<svg id="chart" viewBox="0 0 960 420" role="img" aria-label="Lead time histogram"></svg>
 <script>
 const COLORS = ["#4e79a7","#f28e2b","#e15759","#76b7b2","#59a14f","#edc948","#b07aa1","#ff9da7"];
 let items = [];
