@@ -12,7 +12,7 @@ they pull.
 
 ## Unreleased
 
-## [0.4.0]
+## [0.5.0]
 
 ### Added
 
@@ -27,7 +27,7 @@ they pull.
   and pick a metrics JSON document, or read the
   bundled sample.
 
-## [0.3.1]
+## [0.4.0]
 
 ### Breaking / Action required
 
