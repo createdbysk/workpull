@@ -12,6 +12,23 @@ they pull.
 
 ## Unreleased
 
+## [0.4.0]
+
+### Added
+
+- Lead time histogram prototype (#70, lead time
+  histogram; #71, basic responsive histogram).
+  `pulled-work-metrics/index.html` renders lead
+  times from a metrics JSON document: buckets by
+  hours under one day and by days beyond, lane
+  drop-down with stacked lane colors across the
+  entire system, time range filter, legend, basic
+  responsive layout. Action: none. Open the page
+  and pick a metrics JSON document, or read the
+  bundled sample.
+
+## [0.3.1]
+
 ### Breaking / Action required
 
 - Adopt ranks the ticket at once (design 048, #68,
