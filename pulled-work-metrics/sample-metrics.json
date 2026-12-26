@@ -1,0 +1,7 @@
+{"lead_time": {"tickets": [
+{"id": "1", "started_at": "2026-12-20T00:00:00Z", "completed_at": "2026-12-20T03:00:00Z", "lead_time_seconds": 10800, "lane": "Standard"},
+{"id": "2", "started_at": "2026-12-20T00:00:00Z", "completed_at": "2026-12-20T05:00:00Z", "lead_time_seconds": 18000, "lane": "Standard"},
+{"id": "3", "started_at": "2026-12-20T00:00:00Z", "completed_at": "2026-12-20T05:30:00Z", "lead_time_seconds": 19800, "lane": "Expedite"},
+{"id": "4", "started_at": "2026-12-20T00:00:00Z", "completed_at": "2026-12-22T00:00:00Z", "lead_time_seconds": 172800, "lane": "Standard"},
+{"id": "5", "started_at": "2026-12-20T00:00:00Z", "completed_at": "2026-12-23T00:00:00Z", "lead_time_seconds": 259200, "lane": "Intangible"}
+]}}

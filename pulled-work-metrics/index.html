@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>pulled-work-metrics — lead time histogram</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; }
+label { margin-right: 1rem; }
+#legend span { margin-right: 1rem; }
+#legend i { display: inline-block; width: 12px; height: 12px; margin-right: 4px; }
+#error { color: #b00020; }
+</style>
+</head>
+<body>
+<h1>Lead time histogram</h1>
+<p>
+<label>Lane <select id="lane"><option value="">Entire system</option></select></label>
+<label>From <input type="date" id="from"></label>
+<label>To <input type="date" id="to"></label>
+<label>Metrics JSON <input type="file" id="file" accept=".json"></label>
+</p>
+<p id="error"></p>
+<div id="legend"></div>
+<svg id="chart" width="960" height="420" role="img" aria-label="Lead time histogram"></svg>
+<script>
+const COLORS = ["#4e79a7","#f28e2b","#e15759","#76b7b2","#59a14f","#edc948","#b07aa1","#ff9da7"];
+let items = [];
+function fail(field) { document.getElementById("error").textContent = "Malformed document: " + field; }
+function load(doc) {
+  document.getElementById("error").textContent = "";
+  const tickets = doc && doc.lead_time && doc.lead_time.tickets;
+  if (!Array.isArray(tickets)) return fail("lead_time.tickets");
+  for (const t of tickets) {
+    if (typeof t.lead_time_seconds !== "number") return fail("lead_time_seconds");
+    if (typeof t.completed_at !== "string") return fail("completed_at");
+  }
+  items = tickets;
+  const lanes = [...new Set(items.map(t => t.lane).filter(Boolean))];
+  const sel = document.getElementById("lane");
+  sel.innerHTML = '<option value="">Entire system</option>' +
+    lanes.map(l => `<option>${l}</option>`).join("");
+  draw();
+}
+function bucket(seconds) {
+  const hours = seconds / 3600;
+  if (hours < 24) return { key: Math.floor(hours), label: Math.floor(hours) + "h", order: Math.floor(hours) };
+  const days = Math.floor(hours / 24);
+  return { key: "d" + days, label: days + "d", order: 23 + days };
+}
+function draw() {
+  const lane = document.getElementById("lane").value;
+  const from = document.getElementById("from").value;
+  const to = document.getElementById("to").value;
+  const rows = items.filter(t =>
+    (!lane || t.lane === lane) &&
+    (!from || t.completed_at.slice(0,10) >= from) &&
+    (!to || t.completed_at.slice(0,10) <= to));
+  const lanes = [...new Set(rows.map(t => t.lane || "—"))];
+  const color = Object.fromEntries(lanes.map((l,i) => [l, COLORS[i % COLORS.length]]));
+  document.getElementById("legend").innerHTML =
+    lanes.map(l => `<span><i style="background:${color[l]}"></i>${l}</span>`).join("");
+  const buckets = new Map();
+  for (const t of rows) {
+    const b = bucket(t.lead_time_seconds);
+    if (!buckets.has(b.key)) buckets.set(b.key, { ...b, counts: {} });
+    const entry = buckets.get(b.key);
+    entry.counts[t.lane || "—"] = (entry.counts[t.lane || "—"] || 0) + 1;
+  }
+  const sorted = [...buckets.values()].sort((a,b) => a.order - b.order);
+  const max = Math.max(1, ...sorted.map(b => Object.values(b.counts).reduce((s,n)=>s+n,0)));
+  const svg = document.getElementById("chart");
+  const W = 960, H = 420, base = H - 40, bw = sorted.length ? (W - 80) / sorted.length : 0;
+  let out = `<line x1="60" y1="${base}" x2="${W-20}" y2="${base}" stroke="#333"/>`;
+  sorted.forEach((b,i) => {
+    let y = base;
+    for (const l of lanes) {
+      const n = b.counts[l] || 0;
+      if (!n) continue;
+      const h = n / max * (base - 40);
+      y -= h;
+      out += `<rect x="${60 + i*bw + 2}" y="${y}" width="${bw - 4}" height="${h}" fill="${color[l]}"><title>${b.label} ${l}: ${n}</title></rect>`;
+    }
+    out += `<text x="${60 + i*bw + bw/2}" y="${base + 18}" text-anchor="middle" font-size="12">${b.label}</text>`;
+  });
+  out += `<text x="10" y="30" font-size="12">count (max ${max})</text>`;
+  svg.innerHTML = out;
+}
+for (const id of ["lane","from","to"]) document.getElementById(id).addEventListener("change", draw);
+document.getElementById("file").addEventListener("change", async e => {
+  try { load(JSON.parse(await e.target.files[0].text())); }
+  catch { fail("not JSON"); }
+});
+fetch("sample-metrics.json").then(r => r.json()).then(load).catch(() => draw());
+</script>
+</body>
+</html>
