@@ -12,6 +12,8 @@ they pull.
 
 ## Unreleased
 
+## [0.5.1]
+
 ### Changed
 
 - Histogram grain is configurable (#72,
