@@ -20,6 +20,8 @@ svg { width: 100%; height: auto; }
 <label>Lane <select id="lane"><option value="">Entire system</option></select></label>
 <label>From <input type="date" id="from"></label>
 <label>To <input type="date" id="to"></label>
+<label>Grain <input type="number" id="grain" value="1" min="1" step="1" size="4"></label>
+<label>Unit <select id="unit"><option value="hours">hours</option><option value="days">days</option></select></label>
 <label>Metrics JSON <input type="file" id="file" accept=".json"></label>
 </p>
 <p id="error"></p>
@@ -45,10 +47,12 @@ function load(doc) {
   draw();
 }
 function bucket(seconds) {
-  const hours = seconds / 3600;
-  if (hours < 24) return { key: Math.floor(hours), label: Math.floor(hours) + "h", order: Math.floor(hours) };
-  const days = Math.floor(hours / 24);
-  return { key: "d" + days, label: days + "d", order: 23 + days };
+  const grain = Math.max(1, Number(document.getElementById("grain").value) || 1);
+  const unit = document.getElementById("unit").value;
+  const width = grain * (unit === "days" ? 86400 : 3600);
+  const index = Math.floor(seconds / width);
+  const start = index * grain;
+  return { key: index, label: start + (unit === "days" ? "d" : "h"), order: index };
 }
 function draw() {
   const lane = document.getElementById("lane").value;
@@ -85,10 +89,14 @@ function draw() {
     }
     out += `<text x="${60 + i*bw + bw/2}" y="${base + 18}" text-anchor="middle" font-size="12">${b.label}</text>`;
   });
-  out += `<text x="10" y="30" font-size="12">count (max ${max})</text>`;
+  for (let n = 0; n <= max; n++) {
+    const y = base - n / max * (base - 40);
+    out += `<text x="52" y="${y + 4}" text-anchor="end" font-size="12">${n}</text>`;
+    out += `<line x1="60" y1="${y}" x2="${W-20}" y2="${y}" stroke="#ddd"/>`;
+  }
   svg.innerHTML = out;
 }
-for (const id of ["lane","from","to"]) document.getElementById(id).addEventListener("change", draw);
+for (const id of ["lane","from","to","grain","unit"]) document.getElementById(id).addEventListener("change", draw);
 document.getElementById("file").addEventListener("change", async e => {
   try { load(JSON.parse(await e.target.files[0].text())); }
   catch { fail("not JSON"); }

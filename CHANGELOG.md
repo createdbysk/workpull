@@ -12,6 +12,16 @@ they pull.
 
 ## Unreleased
 
+### Changed
+
+- Histogram grain is configurable (#72,
+  configurable histogram grain). The stakeholder
+  sets a grain of a number of hours or a number of
+  days; one grain runs throughout, with no switch
+  at one day. Only buckets holding lead times
+  show, each labeled on the x axis; the y axis
+  shows counts in normal order. Action: none.
+
 ## [0.5.0]
 
 ### Added
