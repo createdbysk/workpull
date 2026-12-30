@@ -239,8 +239,8 @@ def _expedite_describe_invalid_case_id(case: ExpediteDescribeInvalidCase) -> str
             case_name="expedite_lane_limit_inf",
             body=EXPEDITE_VIEW.replace("Expedite = 1", "Expedite = inf"),
             expected_output=(
-                "invalid describe output: wip_limit must be finite when "
-                "swimlanes are declared: 'Expedite'\n"
+                "invalid describe output: expedite lane limit must "
+                "be 1: 'Expedite'\n"
             ),
         ),
         ExpediteDescribeInvalidCase(
@@ -260,15 +260,6 @@ Expedite = 2
             expected_output=(
                 "invalid describe output: expedite lane limit must "
                 "be 1: 'Expedite'\n"
-            ),
-        ),
-        ExpediteDescribeInvalidCase(
-            case_name="expedite_sum_mismatch",
-            body=EXPEDITE_VIEW.replace("Bug = 1", "Bug = 2"),
-            expected_output=(
-                "invalid describe output: sum of lane limits excluding "
-                "the expedite lane (4) must equal sum of "
-                "working-state limits (3)\n"
             ),
         ),
     ],

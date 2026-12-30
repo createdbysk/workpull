@@ -134,7 +134,9 @@ a positive integer for a finite limit, or `inf` for unlimited.
 It may also carry a `swimlanes` list, a `default_lane`,
 an `expedite_lane`, and
 a `[lane_limits]` table with one limit per lane —
-or, in place of `[lane_limits]`, `[lane_capacities]`
+tickets in the lane at any time, independent of
+the per-column limits, `inf` for no limit — and,
+optionally alongside it, `[lane_capacities]`
 tables giving each lane a dedicated slice of every
 working state — the slices in a state summing to
 its limit — plus a `[slack]` table of column slack
@@ -164,7 +166,8 @@ see `design/023-three-substate-model.md`,
 `design/040-single-backend-config.md`,
 `design/041-column-policies.md`, and
 `design/045-lane-policies.md`, and
-`design/047-lane-slack-modes.md`. A claim whose
+`design/047-lane-slack-modes.md`, and
+`design/050-independent-lane-limits.md`. A claim whose
 token is lost is released, without the token, by
 `release`, through `RELEASE_HOOK`; see
 `design/039-lost-claim-token.md`.

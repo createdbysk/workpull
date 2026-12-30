@@ -12,6 +12,28 @@ they pull.
 
 ## Unreleased
 
+## [0.6.0]
+
+### Breaking / Action required
+
+- Lane limits stand independent of the per-column
+  limits (design 050, #73, lane limits independent
+  of per-column limits). Each lane holds its own
+  limit on tickets in the lane at any time, like
+  the expedite lane at one, so a low-priority lane
+  cannot build inventory ahead of the bottleneck.
+  The sum rule is gone: lane limits no longer sum
+  to the working-state limits, and `inf` declares
+  no limit, consistent with columns. Action:
+  re-read every `[lane_limits]` number before
+  pulling this version — the same numbers change
+  meaning from a share of working room to a hard
+  lane ceiling, and a lane whose share was smaller
+  than its real inventory now refuses pulls.
+  Capacities boards may add `[lane_limits]` as a
+  ceiling on top of the slices; declaring none
+  keeps the old behavior.
+
 ## [0.5.1]
 
 ### Changed

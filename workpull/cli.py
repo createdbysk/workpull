@@ -512,10 +512,9 @@ def validate_describe(view: dict[str, Any]) -> str | None:
       A ticket with no lane of its own is in the default lane.
     - expedite_lane (optional): one of the declared swimlanes,
       never the default lane. The expedite lane's limit is
-      exactly 1, and it stands outside the sum equality: the
-      other lanes' limits sum to the working states' limits.
-      An expedite ticket is exempt from state WIP limits and
-      does not count in a state's count (design 025).
+      exactly 1. An expedite ticket is exempt from state
+      WIP limits and does not count in a state's count
+      (design 025).
     - wip_limits: table with exactly one entry per state.
       Each entry is a single value: a positive integer, or
       inf for unlimited. There is no other constraint on
@@ -525,20 +524,23 @@ def validate_describe(view: dict[str, Any]) -> str | None:
       terminal for all tickets, and routing between them
       is the backend's own knowledge, never described
       (design 026).
-    - lane_limits: present exactly when swimlanes is present
-      and lane_capacities is absent. A table with exactly
-      one entry per declared lane, each a single
-      non-negative integer; zero is allowed, and inf is
-      rejected. A working state is a state that is neither
-      the first state nor the last state. When swimlanes
-      are declared, lane limits and working-state limits
-      are finite, and the working states' limits sum to
-      the lanes' limits, the expedite lane excluded when
-      one is declared. First-state and last-state limits
-      may be inf and are excluded from the sum. With no
-      working state the sum does not apply.
+    - lane_limits: present exactly when swimlanes is
+      present without lane_capacities; with
+      lane_capacities it may accompany them as the
+      lane ceiling, and absent means no ceiling. A
+      table with exactly one entry per
+      declared lane, each a single non-negative integer
+      or inf; zero holds no tickets, and inf admits
+      without a limit, consistent with column limits
+      (design 050). The lane limit is the tickets in
+      the lane at any time, counted over the working
+      states, and stands independent of the per-column
+      limits: no sum ties lane limits to working-state
+      limits, and a lane limit above the column sum is
+      benign. A working state is a state that is
+      neither the first state nor the last state.
     - lane_capacities (optional, design 027): dedicated
-      per-lane capacity per working state, in place of
+      per-lane capacity per working state, alongside
       lane_limits. A table with exactly one entry per
       working state, each a table with exactly one entry
       per non-expedite swimlane, each entry a single
@@ -546,10 +548,9 @@ def validate_describe(view: dict[str, Any]) -> str | None:
       rejected. The slices in a working state sum to
       that state's wip limit, which is therefore finite:
       the limit is the state's dedicated WIP, what the
-      lanes add up to. A lane's total is the sum of its
-      slices; there is no separate lane-total cap.
-      lane_limits and lane_capacities must not both be
-      declared.
+      lanes add up to. Slices need not sum to the lane
+      limit; the lane limit caps the lane total on top
+      of the slices (design 050).
     - slack (optional): column slack, excess capacity
       on top of the slices, present exactly when
       lane_capacities is present. A table with exactly
@@ -715,8 +716,6 @@ def validate_describe(view: dict[str, Any]) -> str | None:
         return "lane_slack requires swimlanes"
     if "lane_slack" in view and "lane_capacities" not in view:
         return "lane_slack requires lane_capacities"
-    if "lane_limits" in view and "lane_capacities" in view:
-        return "lane_limits and lane_capacities must not both be declared"
     if "lane_limits" in view and "swimlanes" not in view:
         return "lane_limits requires swimlanes"
     if "lane_policies" in view and "swimlanes" not in view:
@@ -774,6 +773,23 @@ def validate_describe(view: dict[str, Any]) -> str | None:
     if "swimlanes" in view:
         expedite_lane = view.get("expedite_lane")
         working_states = _working_states(view)
+        lane_limits = view.get("lane_limits", {})
+        if "lane_limits" in view and not isinstance(lane_limits, dict):
+            return "lane_limits must be a table"
+        if "lane_limits" in view and set(lane_limits) != set(swimlanes):
+            return "lane_limits must contain exactly one entry per swimlane" + (
+                _unknown_keys_suffix(set(lane_limits), set(swimlanes))
+            )
+        for lane in swimlanes if "lane_limits" in view else []:
+            error = _limit_error(lane, lane_limits[lane], 0, True)
+            if error is not None:
+                return error
+        if (
+            expedite_lane is not None
+            and "lane_limits" in view
+            and lane_limits[expedite_lane] != 1
+        ):
+            return f"expedite lane limit must be 1: {expedite_lane!r}"
         if "lane_capacities" in view:
             for state in working_states:
                 if wip_limits[state] == float("inf"):
@@ -902,48 +918,7 @@ def validate_describe(view: dict[str, Any]) -> str | None:
                         f"({slice_sum}) must equal the state's wip "
                         f"limit ({wip_limits[state]})"
                     )
-            return None
-        lane_limits = view["lane_limits"]
-        if not isinstance(lane_limits, dict):
-            return "lane_limits must be a table"
-        if set(lane_limits) != set(swimlanes):
-            return "lane_limits must contain exactly one entry per swimlane" + (
-                _unknown_keys_suffix(set(lane_limits), set(swimlanes))
-            )
-        for lane in swimlanes:
-            entry = lane_limits[lane]
-            if entry == float("inf"):
-                return (
-                    "wip_limit must be finite when swimlanes are " f"declared: {lane!r}"
-                )
-            error = _limit_error(lane, entry, 0, False)
-            if error is not None:
-                return error
-        if expedite_lane is not None and lane_limits[expedite_lane] != 1:
-            return f"expedite lane limit must be 1: {expedite_lane!r}"
-        for state in working_states:
-            if wip_limits[state] == float("inf"):
-                return (
-                    "wip_limit must be finite when swimlanes are "
-                    f"declared: {state!r}"
-                )
-        if working_states:
-            lane_sum = sum(
-                lane_limits[lane] for lane in swimlanes if lane != expedite_lane
-            )
-            state_sum = sum(wip_limits[state] for state in working_states)
-            if lane_sum != state_sum:
-                if expedite_lane is not None:
-                    return (
-                        "sum of lane limits excluding the expedite lane "
-                        f"({lane_sum}) must equal sum of working-state "
-                        f"limits ({state_sum})"
-                    )
-                return (
-                    f"sum of lane limits ({lane_sum}) must equal "
-                    f"sum of working-state limits ({state_sum})"
-                )
-    return None
+        return None
 
 
 def _working_states(view: dict[str, Any]) -> list[str]:
@@ -1056,11 +1031,13 @@ def format_describe(view: dict[str, Any]) -> str:
                 lines.append(f'mode = "{entry["mode"]}"')
                 if entry["mode"] == "lane":
                     lines.append(f'amount = {entry["amount"]}')
-    elif "swimlanes" in view:
+    if "lane_limits" in view:
         lines.append("")
         lines.append("[lane_limits]")
         for lane in view["swimlanes"]:
-            lines.append(f'"{lane}" = {view["lane_limits"][lane]}')
+            limit = view["lane_limits"][lane]
+            rendered = "inf" if limit == float("inf") else str(limit)
+            lines.append(f'"{lane}" = {rendered}')
     if "features" in view:
         lines.append("")
         lines.append("[features]")
@@ -1252,10 +1229,16 @@ def _adopt_target_state(
                     err=True,
                 )
                 raise click.exceptions.Exit(2)
+            totals = _lane_totals(view, {state: counts}, run_hook_fn)
+            if "lane_limits" in view and not totals[lane] < view["lane_limits"][lane]:
+                click.echo(
+                    f"adopt refused: lane {lane!r} is at its limit",
+                    err=True,
+                )
+                raise click.exceptions.Exit(2)
         else:
             totals = _lane_totals(view, {state: counts}, run_hook_fn)
-            lane_limit = 1 if "lane_capacities" in view else view["lane_limits"][lane]
-            if not totals[lane] < lane_limit:
+            if not totals[lane] < _lane_limit(view, lane):
                 click.echo(
                     f"adopt refused: lane {lane!r} is at its limit",
                     err=True,
@@ -1379,14 +1362,15 @@ def validate_count(counts: dict[str, Any], view: dict[str, Any]) -> str | None:
     per-lane counts within that state when describe
     declares swimlanes, the expedite lane's count
     included. The breakdown names exactly the declared
-    swimlanes. With lane_limits, the lane limit binds
-    the sum of a lane's counts over the working states,
-    which core computes. With lane_capacities there is
-    no lane limit: core reads a lane's count in a
-    working state against its capacity slice there and
-    derives the seats borrowed from each slack pool
-    from counts over the slices, split by mode
-    (designs 027, 047). Shape is
+    swimlanes. The lane limit binds the sum of a
+    lane's counts over the working states, which core
+    computes, independent of the per-column limits
+    (design 050). With lane_capacities core also reads
+    a lane's count in a working state against its
+    capacity slice there and derives the seats
+    borrowed from each slack pool from counts over
+    the slices, split by mode (designs 027, 047).
+    Shape is
     validated; the numbers are the backend's, and no
     sum against the total is checked.
     An empty view means no describe was fetched, and only
@@ -1855,12 +1839,15 @@ _SUBSTATE_NAMES = {"wait": "wait", "in_work": "in work", "done": "done"}
 _SUBSTATE_CLASSES = {"wait": "wait", "in_work": "in-work", "done": "done"}
 
 
-def _lane_limit(view: dict[str, Any], lane: str) -> int:
+def _lane_limit(view: dict[str, Any], lane: str) -> float:
     # The number a lane's working-state total counts
-    # against on the board: its declared lane limit, or
-    # under lane capacities the sum of its slices over
-    # the working states (design 027). The expedite lane
-    # has no slice; its limit is 1.
+    # against on the board: its declared lane limit,
+    # independent of the per-column limits and of any
+    # capacity slices (design 050). Inf admits without
+    # a limit. A capacities board declaring no
+    # lane_limits has no ceiling; the board counts
+    # against the slice sum, the expedite lane
+    # against 1.
     if "lane_limits" in view:
         return view["lane_limits"][lane]
     if lane == view.get("expedite_lane"):
@@ -2031,7 +2018,8 @@ def _board_lane_row(
             slack_span = f'<span class="lane-slack">slack: {"; ".join(parts)}</span>'
         cells.append(
             f'<th class="{cls}">{html.escape(lane)} '
-            f'<span class="wip">{lane_totals[lane]}/{limit}</span>'
+            f'<span class="wip">{lane_totals[lane]}/'
+            f'{"inf" if limit == float("inf") else int(limit)}</span>'
             f"{slack_span}{policies}</th>"
         )
     for state in view["states"]:
@@ -2143,13 +2131,12 @@ def _board_breaches(
     # borrowing inside a declared pool is not a breach
     # at any grain, named by the borrowed figures split
     # by pool, and a lane past its pool breaches even
-    # in a state inside its hard cap. The
-    # lane limit is a real cap only under
-    # lane_limits; under lane capacities a lane's
-    # total over its slice sum is borrowing, already
-    # named per state, except the expedite lane,
-    # which has no slice and a limit of one in both
-    # regimes.
+    # in a state inside its hard cap.
+    # A declared lane limit caps the lane total in
+    # both regimes (design 050); under lane
+    # capacities with no lane_limits declared, a
+    # total over the slice sum is borrowing, named
+    # per state, except the expedite lane at one.
     breaches: list[dict[str, Any]] = []
     for state in view["states"]:
         cap = _state_cap(state, view)
@@ -2213,7 +2200,7 @@ def _board_breaches(
                 )
     if "swimlanes" in view:
         for lane in view["swimlanes"]:
-            if "lane_capacities" in view and lane != view.get("expedite_lane"):
+            if "lane_limits" not in view and lane != view.get("expedite_lane"):
                 continue
             limit = _lane_limit(view, lane)
             if lane_totals[lane] > limit:
@@ -2222,7 +2209,7 @@ def _board_breaches(
                         "kind": "lane_over_limit",
                         "lane": lane,
                         "total": lane_totals[lane],
-                        "limit": limit,
+                        "limit": _model_limit(limit),
                     }
                 )
     return breaches
@@ -2318,7 +2305,7 @@ def format_board_model(
             limit = _lane_limit(view, lane)
             lane_entry: dict[str, Any] = {
                 "name": lane,
-                "limit": limit,
+                "limit": _model_limit(limit),
                 "total": lane_totals[lane],
                 "at_limit": not lane_totals[lane] < limit,
                 "default": lane == view.get("default_lane"),
@@ -2569,18 +2556,19 @@ def _pull_one_candidate_into(
         if source_state == view["states"][0] and lane == view.get("default_lane"):
             continue
         if "lane_capacities" in view:
-            if lane == expedite_lane:
-                if source_state not in working_states:
-                    if totals is None:
-                        totals = _lane_totals(view, {state: counts}, run_hook_fn)
-                    if not totals[lane] < 1:
-                        continue
-            elif not _slice_room(state, lane, counts, view):
+            if lane != expedite_lane and not _slice_room(state, lane, counts, view):
                 continue
+            if source_state not in working_states and (
+                "lane_limits" in view or lane == expedite_lane
+            ):
+                if totals is None:
+                    totals = _lane_totals(view, {state: counts}, run_hook_fn)
+                if not totals[lane] < _lane_limit(view, lane):
+                    continue
         elif source_state not in working_states:
             if totals is None:
                 totals = _lane_totals(view, {state: counts}, run_hook_fn)
-            if not totals[lane] < view["lane_limits"][lane]:
+            if not totals[lane] < _lane_limit(view, lane):
                 continue
         if _depends_on_behind(candidate, state, run_hook_fn, refused):
             continue
@@ -2757,17 +2745,15 @@ def set_lane(
                         err=True,
                     )
                     raise click.exceptions.Exit(2)
-            else:
-                totals = _lane_totals(view, {current_state: counts}, run_hook_fn)
-                lane_limit = (
-                    1 if "lane_capacities" in view else view["lane_limits"][lane]
+            totals = _lane_totals(view, {current_state: counts}, run_hook_fn)
+            if ("lane_limits" in view or lane == view.get("expedite_lane")) and not (
+                totals[lane] < _lane_limit(view, lane)
+            ):
+                click.echo(
+                    f"set-lane refused: lane {lane!r} is at its limit",
+                    err=True,
                 )
-                if not totals[lane] < lane_limit:
-                    click.echo(
-                        f"set-lane refused: lane {lane!r} is at its limit",
-                        err=True,
-                    )
-                    raise click.exceptions.Exit(2)
+                raise click.exceptions.Exit(2)
     hook = _hook_command("set-lane")
     if not hook:
         click.echo("SET_LANE_HOOK is not set", err=True)

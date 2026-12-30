@@ -441,25 +441,6 @@ Bug = 1
             ),
         ),
         DescribeInvalidCase(
-            case_name="lane_limit_inf",
-            body=LANE_VIEW.replace("Bug = 1", "Bug = inf"),
-            expected_output=(
-                "invalid describe output: wip_limit must be finite when "
-                "swimlanes are declared: 'Bug'\n"
-            ),
-        ),
-        DescribeInvalidCase(
-            case_name="working_state_inf_with_lanes",
-            body=LANE_VIEW.replace(
-                '"In Progress" = 3',
-                '"In Progress" = inf',
-            ),
-            expected_output=(
-                "invalid describe output: wip_limit must be finite when "
-                "swimlanes are declared: 'In Progress'\n"
-            ),
-        ),
-        DescribeInvalidCase(
             case_name="lane_entry_invalid_and_working_state_inf",
             body=LANE_VIEW.replace("Bug = 1", "Bug = -1").replace(
                 '"In Progress" = 3',
@@ -467,14 +448,6 @@ Bug = 1
             ),
             expected_output=(
                 "invalid describe output: invalid wip_limit: 'Bug' -> -1\n"
-            ),
-        ),
-        DescribeInvalidCase(
-            case_name="lane_sum_mismatch",
-            body=LANE_VIEW.replace("Bug = 1", "Bug = 2"),
-            expected_output=(
-                "invalid describe output: sum of lane limits (4) "
-                "must equal sum of working-state limits (3)\n"
             ),
         ),
         DescribeInvalidCase(

@@ -378,18 +378,6 @@ Review = 0
             ),
         ),
         DescribeInvalidCase(
-            case_name="capacities_and_lane_limits_together",
-            body=SLICE_VIEW + """
-[lane_limits]
-Bug = 2
-Feature = 2
-""",
-            expected_output=(
-                "invalid describe output: lane_limits and "
-                "lane_capacities must not both be declared\n"
-            ),
-        ),
-        DescribeInvalidCase(
             case_name="slack_not_a_table",
             body="""states = ["Backlog", "In Progress", "Done"]
 swimlanes = ["Bug", "Feature"]

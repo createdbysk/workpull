@@ -189,9 +189,23 @@ routing. Do not assume them.
    - If you need the routing contract, read
      `../../design/026-backend-decided-routing.md`,
      then stop and return to this file.
-7. If lanes need dedicated capacity in each column,
-   declare slices and slack.
-   - In `workpull.toml`, replace `[lane_limits]` with
+7. Cap each lane's total inventory, and declare
+   slices and slack if lanes need dedicated
+   capacity in each column.
+   - `[lane_limits]` holds one limit per lane: how
+     many tickets can be in the lane at any time,
+     counted over the working states, independent
+     of the per-column limits. No sum ties lane
+     limits to column limits. Declare a number, or
+     `inf` for no limit, consistent with columns;
+     zero holds no tickets; the expedite lane
+     declares exactly 1. A lane at its limit admits
+     nothing on pull, and a ticket switching lanes
+     into a lane at its limit refuses. Cap a
+     low-priority lane so it cannot build inventory
+     ahead of the bottleneck and starve attention
+     from higher-priority work.
+   - For dedicated capacity, in `workpull.toml` add
      one `[lane_capacities."State"]` table per working
      state, a `[slack]` table of column slack, and a
      `[lane_slack."State"]` table declaring every
@@ -227,16 +241,20 @@ routing. Do not assume them.
      declared, rejected without them. Every
      non-expedite lane declares a mode in every
      working state; undeclared refuses naming the
-     lane and column. `lane_limits` and
-     `lane_capacities` must not both be declared.
-     Slices name exactly the non-expedite lanes,
+     lane and column. `[lane_limits]` may accompany
+     the slices as the lane ceiling on top of them;
+     slices need not sum to the lane limit, and a
+     capacities board declaring no `[lane_limits]`
+     has no ceiling. Slices name exactly the
+     non-expedite lanes,
      including the default lane, normally zero; the
      expedite lane has no slice, and its tickets
      consume no slice and no slack.
    - Adopt in progress and set-lane into a working
      state need the lane's own slice room or room in
      the one slack pool its mode names, for a
-     non-expedite lane. The expedite
+     non-expedite lane, and room under a declared
+     lane limit. The expedite
      lane has no slice: it needs its total below 1.
      Set-lane out of the expedite lane in a working
      state also needs room under the hard cap:
@@ -256,7 +274,8 @@ routing. Do not assume them.
      is not: a `lane`-mode lane still borrows its
      own amount.
    - If you need the capacities contract, read
-     `../../design/027-dedicated-lane-capacity.md` and
+     `../../design/050-independent-lane-limits.md`,
+     `../../design/027-dedicated-lane-capacity.md`, and
      `../../design/047-lane-slack-modes.md`,
      then stop and return to this file.
 8. If an upstream column must not run dry, declare a

@@ -15,21 +15,25 @@ state is intake; the last state is the single
 terminal for all tickets. To partition tickets into
 swimlanes, add a global `swimlanes` list, an optional
 `default_lane` naming one declared lane, and a
-`[lane_limits]` table with one limit per lane. To
+`[lane_limits]` table with one limit per lane:
+tickets in the lane at any time, independent of
+the per-column limits, `inf` for no limit. To
 declare an expedite class of service, add
 `expedite_lane` naming one declared lane, with limit
 1 in `[lane_limits]`; see `design/025-expedite.md`. To
 give each lane dedicated capacity in every working
-state instead of a lane total, replace
-`[lane_limits]` with a `[lane_capacities."State"]`
+state, add a `[lane_capacities."State"]`
 table per working state, one slice per lane, and a
 `[slack]` table of column slack per working state
 and a `[lane_slack."State"]` table declaring each
 lane's slack mode (`none`, `column`, or `lane` with
 a non-zero amount), the slices in a state summing
 to that state's limit; see
-`design/027-dedicated-lane-capacity.md` and
-`design/047-lane-slack-modes.md`. To route different tickets through different states,
+`design/027-dedicated-lane-capacity.md`,
+`design/047-lane-slack-modes.md`, and
+`design/050-independent-lane-limits.md`.
+`[lane_limits]` may stay beside the slices as the
+lane ceiling; omitting it declares no ceiling. To route different tickets through different states,
 declare named routes: a `[routes]` table mapping a
 route name to the ordered states its tickets pass
 through, each route starting at the first state and
